@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zefoks/ze-search/internal/api"
-	"github.com/zefoks/ze-search/internal/bangs"
-	"github.com/zefoks/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/bangs"
+	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 func (s *Server) userBangs(r *http.Request) []api.Bang {

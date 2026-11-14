@@ -1,4 +1,4 @@
-module github.com/zefoks/ze-search
+module github.com/IdioticRemi/ze-search
 
 go 1.27.4
 

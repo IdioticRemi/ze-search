@@ -14,12 +14,12 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/zefoks/ze-search/internal/api"
-	"github.com/zefoks/ze-search/internal/config"
-	"github.com/zefoks/ze-search/internal/favicon"
-	"github.com/zefoks/ze-search/internal/provider"
-	"github.com/zefoks/ze-search/internal/search"
-	"github.com/zefoks/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/config"
+	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/search"
+	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 type fakeProvider struct{ calls int }

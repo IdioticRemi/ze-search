@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/zefoks/ze-search/internal/fetch"
-	"github.com/zefoks/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/fetch"
+	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 const (

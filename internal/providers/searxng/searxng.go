@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zefoks/ze-search/internal/api"
-	"github.com/zefoks/ze-search/internal/provider"
-	"github.com/zefoks/ze-search/internal/search/urlnorm"
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/search/urlnorm"
 )
 
 const Type = "searxng"

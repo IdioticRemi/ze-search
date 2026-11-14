@@ -14,17 +14,33 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zefoks/ze-search/internal/config"
-	"github.com/zefoks/ze-search/internal/favicon"
-	"github.com/zefoks/ze-search/internal/providers/searxng"
-	"github.com/zefoks/ze-search/internal/search"
-	"github.com/zefoks/ze-search/internal/server"
-	"github.com/zefoks/ze-search/internal/store"
-	"github.com/zefoks/ze-search/internal/webui"
+	"github.com/IdioticRemi/ze-search/internal/config"
+	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/providers/searxng"
+	"github.com/IdioticRemi/ze-search/internal/search"
+	"github.com/IdioticRemi/ze-search/internal/server"
+	"github.com/IdioticRemi/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/webui"
 )
 
+// version is set at build time: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck())
+		case "version", "--version", "-v":
+			fmt.Println(version)
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "usage: ze-search [healthcheck|version]\n(configuration is read from ZE_* environment variables)\n")
+			os.Exit(2)
+		}
+	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	slog.Info("starting ze-search", "version", version)
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)

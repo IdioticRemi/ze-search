@@ -1,22 +1,28 @@
-# Example: run ze-search next to an existing SearXNG container.
-# ze-search talks to SearXNG over the internal network; only ze-search is published.
+# Example: ze-search next to SearXNG in the same compose project.
+# ze-search talks to SearXNG over the internal network.
 services:
   ze-search:
-    build: ..
+    image: ghcr.io/idioticremi/ze-search:latest # or pin a version / sha-xxxxxxx tag
     restart: unless-stopped
     environment:
-      ZE_AUTH: none                         # trusted network (Tailscale) only
-      ZE_PUBLIC_URL: https://search.example.ts.net
-      ZE_SEARXNG_URL: http://searxng:8080   # used once, to seed the first provider
+      ZE_AUTH: none # trusted network only (e.g. Tailscale)
+      ZE_PUBLIC_URL: https://ze-search.example.ts.net # used in the OpenSearch description
+      ZE_SEARXNG_URL: http://searxng:8080 # only used to seed the provider on first start
     volumes:
-      - ze-data:/data
+      - ze-data:/data # bind mount instead? chown it to 65532:65532 first
     ports:
       - "8080:8080"
-    networks: [search]
+    healthcheck:
+      test: ["CMD", "/ze-search", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - searxng
 
-networks:
-  search:
-    external: true   # the network your searxng container is attached to
+  # searxng:
+  #   image: searxng/searxng:latest
+  #   ...  # your existing service; `search.formats` must include `json`
 
 volumes:
   ze-data:

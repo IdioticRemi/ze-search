@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zefoks/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/api"
 )
 
 type Vertical string

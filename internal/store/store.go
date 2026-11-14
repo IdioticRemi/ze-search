@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/pressly/goose/v3"
-	"github.com/zefoks/ze-search/internal/api"
 	_ "modernc.org/sqlite"
 )
 

@@ -63,7 +63,8 @@ func parseNonTestGo(t *testing.T) []goFile {
 // intentionally configured services, may build HTTP clients or use
 // http.Get/Post/DefaultClient.
 func TestOutboundHTTPOnlyFromApprovedPackages(t *testing.T) {
-	allowed := []string{"internal/fetch/", "internal/providers/"}
+	// cmd/ze-search/healthcheck.go only probes 127.0.0.1 (container health checks).
+	allowed := []string{"internal/fetch/", "internal/providers/", "cmd/ze-search/healthcheck.go"}
 	banned := map[string]bool{"Get": true, "Post": true, "PostForm": true, "Head": true, "DefaultClient": true, "Client": true, "Transport": true}
 
 	for _, gf := range parseNonTestGo(t) {

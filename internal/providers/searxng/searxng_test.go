@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/zefoks/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/provider"
 )
 
 func fixtureServer(t *testing.T, status int, body string) *Client {

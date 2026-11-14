@@ -17,7 +17,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/zefoks/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/api"
 )
 
 //go:embed data/kagi-bangs.json.gz

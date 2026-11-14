@@ -13,11 +13,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/zefoks/ze-search/internal/api"
-	"github.com/zefoks/ze-search/internal/favicon"
-	"github.com/zefoks/ze-search/internal/provider"
-	"github.com/zefoks/ze-search/internal/search"
-	"github.com/zefoks/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/search"
+	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 const maxQueryLen = 512

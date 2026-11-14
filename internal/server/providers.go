@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zefoks/ze-search/internal/api"
-	"github.com/zefoks/ze-search/internal/provider"
-	"github.com/zefoks/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 // LoadInstances builds runtime providers from enabled database rows.

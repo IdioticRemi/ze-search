@@ -36,7 +36,12 @@ SearXNG must have the `json` format enabled (`search.formats` in `settings.yml`)
 ze-search caches results for 10 minutes, deduplicates identical in-flight
 requests, limits concurrency to 4, and never retries upstream errors.
 
-Docker: see [`Dockerfile`](Dockerfile) and [`deploy/compose.yaml`](deploy/compose.yaml).
+### Docker
+
+Images are published to `ghcr.io/idioticremi/ze-search` (linux/amd64) by CI after every green build on `main` (`latest`, `sha-xxxxxxx`) and for version tags (`v1.2.3` → `1.2.3`, `1.2`). See [`deploy/compose.yaml`](deploy/compose.yaml) for a compose example next to SearXNG.
+
+- Data lives in `/data` (`ze-search.db`). The container runs as uid 65532, so chown bind mounts to `65532:65532`.
+- Container health check: `/ze-search healthcheck`. Version: `/ze-search version`.
 
 ### Use it as your default search engine
 
