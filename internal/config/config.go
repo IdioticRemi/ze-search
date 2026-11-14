@@ -29,6 +29,9 @@ type Config struct {
 	// SearXNGURL seeds the first provider instance on an empty database.
 	SearXNGURL     string
 	TrustedProxies []netip.Prefix
+	// SecretKey encrypts stored secrets (AI API keys). Optional; without it
+	// API keys can't be saved.
+	SecretKey string
 }
 
 func Load() (*Config, error) {
@@ -37,6 +40,7 @@ func Load() (*Config, error) {
 		DataDir:    env("ZE_DATA_DIR", "./data"),
 		Auth:       AuthMode(env("ZE_AUTH", "")),
 		SearXNGURL: env("ZE_SEARXNG_URL", ""),
+		SecretKey:  os.Getenv("ZE_SECRET_KEY"),
 	}
 
 	pub := env("ZE_PUBLIC_URL", "http://localhost:8080")

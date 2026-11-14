@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
@@ -61,7 +63,11 @@ func newTestServer(t *testing.T) (http.Handler, *fakeProvider, *store.Store) {
 		"assets/app-abc.js": {Data: []byte("x")},
 		"favicon.svg":       {Data: []byte("<svg/>")},
 	}
-	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), assets)
+	aiSvc, err := ai.NewService(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +274,49 @@ func TestBangLookup(t *testing.T) {
 	}
 	if w := do(h, "GET", "/api/bangs/lookup?t=ai", "", nil); w.Code != 404 {
 		t.Errorf("reserved bang: %d", w.Code)
+	}
+}
+
+func TestAIAnswerSSE(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	// Disabled AI is a plain JSON 409, not a stream.
+	if w := do(h, "GET", "/api/ai/answer?q=hello%3F", "", nil); w.Code != http.StatusConflict {
+		t.Fatalf("disabled: %d", w.Code)
+	}
+
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Answer [1]\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer llm.Close()
+	body := `{"enabled":true,"baseUrl":"` + llm.URL + `/v1","model":"m","maxTokens":0}`
+	if w := do(h, "PUT", "/api/ai/config", body, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("config: %d %s", w.Code, w.Body)
+	}
+
+	for i, wantCached := range []bool{false, true} {
+		w := do(h, "GET", "/api/ai/answer?q=hello%3F", "", nil)
+		out := w.Body.String()
+		if w.Header().Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("run %d: content type %q", i, w.Header().Get("Content-Type"))
+		}
+		metaIdx, deltaIdx, doneIdx := strings.Index(out, "event: meta"), strings.Index(out, "event: delta"), strings.Index(out, "event: done")
+		if metaIdx < 0 || deltaIdx < metaIdx || doneIdx < deltaIdx || !strings.Contains(out, "Answer [1]") {
+			t.Fatalf("run %d: bad event order:\n%s", i, out)
+		}
+		if strings.Contains(out, `"cached":true`) != wantCached {
+			t.Errorf("run %d: cached flag wrong:\n%s", i, out)
+		}
+		if !strings.Contains(out, `"n":1`) {
+			t.Errorf("run %d: sources missing", i)
+		}
+	}
+}
+
+func TestAIBangRedirect(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	w := do(h, "GET", "/search?q=%21ai+why+is+the+sky+blue", "", nil)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&q=why+is+the+sky+blue" {
+		t.Fatalf("got %d %q", w.Code, w.Header().Get("Location"))
 	}
 }

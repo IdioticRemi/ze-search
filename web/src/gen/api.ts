@@ -115,6 +115,11 @@ export interface Prefs {
   openInNewTab: boolean;
   favicons: boolean;
   suggestions: boolean;
+  /**
+   * AIOnQuestion: queries ending in "?" get an AI answer automatically
+   * (Kagi-style). Off means AI only runs on demand.
+   */
+  aiOnQuestion: boolean;
 }
 export type DomainAction = string;
 export const DomainActionBlock: DomainAction = "block";
@@ -217,4 +222,74 @@ export interface ProviderTestResult {
   message: string;
   latencyMs: number /* int64 */;
   details?: string[];
+}
+/**
+ * AIConfig is the redacted AI configuration returned to the client.
+ */
+export interface AIConfig {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  /**
+   * MaxTokens caps answer length; 0 means the endpoint's default.
+   */
+  maxTokens: number /* int */;
+  hasApiKey: boolean;
+  /**
+   * APIKeyError is set when a stored key can't be decrypted (e.g. after
+   * ZE_SECRET_KEY changed); the key must be re-entered.
+   */
+  apiKeyError?: string;
+  /**
+   * EncryptionAvailable is false when ZE_SECRET_KEY is unset: API keys
+   * can't be stored (keyless endpoints such as a local Ollama still work).
+   */
+  encryptionAvailable: boolean;
+}
+/**
+ * AIConfigInput updates the AI configuration. APIKey: omit to keep the stored
+ * key, "" to remove it, any other value to replace it.
+ */
+export interface AIConfigInput {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  maxTokens: number /* int */;
+  apiKey?: string;
+}
+/**
+ * AIModelsRequest discovers models for a (possibly unsaved) endpoint. Omit
+ * APIKey to use the stored key.
+ */
+export interface AIModelsRequest {
+  baseUrl: string;
+  apiKey?: string;
+}
+export interface AIModelsResponse {
+  models: string[];
+}
+/**
+ * AISource is a numbered result the answer may cite as [N].
+ */
+export interface AISource {
+  n: number /* int */;
+  title: string;
+  url: string;
+  host: string;
+}
+/**
+ * Server-sent events of GET /api/ai/answer, in order:
+ * "meta" (AIAnswerMeta) → "delta"* (AIAnswerDelta) → "done" | "error" (AIAnswerError).
+ */
+export interface AIAnswerMeta {
+  model: string;
+  sources: AISource[];
+  cached: boolean;
+}
+export interface AIAnswerDelta {
+  text: string;
+}
+export interface AIAnswerError {
+  message: string;
+  code: string;
 }

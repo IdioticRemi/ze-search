@@ -105,6 +105,9 @@ type Prefs struct {
 	OpenInNewTab bool   `json:"openInNewTab"`
 	Favicons     bool   `json:"favicons"`
 	Suggestions  bool   `json:"suggestions"`
+	// AIOnQuestion: queries ending in "?" get an AI answer automatically
+	// (Kagi-style). Off means AI only runs on demand.
+	AIOnQuestion bool `json:"aiOnQuestion"`
 }
 
 type DomainAction string
@@ -216,4 +219,68 @@ type ProviderTestResult struct {
 	Message   string   `json:"message"`
 	LatencyMs int64    `json:"latencyMs"`
 	Details   []string `json:"details,omitempty"`
+}
+
+// ---- AI ----
+
+// AIConfig is the redacted AI configuration returned to the client.
+type AIConfig struct {
+	Enabled bool   `json:"enabled"`
+	BaseURL string `json:"baseUrl"`
+	Model   string `json:"model"`
+	// MaxTokens caps answer length; 0 means the endpoint's default.
+	MaxTokens int  `json:"maxTokens"`
+	HasAPIKey bool `json:"hasApiKey"`
+	// APIKeyError is set when a stored key can't be decrypted (e.g. after
+	// ZE_SECRET_KEY changed); the key must be re-entered.
+	APIKeyError string `json:"apiKeyError,omitempty"`
+	// EncryptionAvailable is false when ZE_SECRET_KEY is unset: API keys
+	// can't be stored (keyless endpoints such as a local Ollama still work).
+	EncryptionAvailable bool `json:"encryptionAvailable"`
+}
+
+// AIConfigInput updates the AI configuration. APIKey: omit to keep the stored
+// key, "" to remove it, any other value to replace it.
+type AIConfigInput struct {
+	Enabled   bool    `json:"enabled"`
+	BaseURL   string  `json:"baseUrl"`
+	Model     string  `json:"model"`
+	MaxTokens int     `json:"maxTokens"`
+	APIKey    *string `json:"apiKey,omitempty"`
+}
+
+// AIModelsRequest discovers models for a (possibly unsaved) endpoint. Omit
+// APIKey to use the stored key.
+type AIModelsRequest struct {
+	BaseURL string  `json:"baseUrl"`
+	APIKey  *string `json:"apiKey,omitempty"`
+}
+
+type AIModelsResponse struct {
+	Models []string `json:"models"`
+}
+
+// AISource is a numbered result the answer may cite as [N].
+type AISource struct {
+	N     int    `json:"n"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+	Host  string `json:"host"`
+}
+
+// Server-sent events of GET /api/ai/answer, in order:
+// "meta" (AIAnswerMeta) → "delta"* (AIAnswerDelta) → "done" | "error" (AIAnswerError).
+type AIAnswerMeta struct {
+	Model   string     `json:"model"`
+	Sources []AISource `json:"sources"`
+	Cached  bool       `json:"cached"`
+}
+
+type AIAnswerDelta struct {
+	Text string `json:"text"`
+}
+
+type AIAnswerError struct {
+	Message string `json:"message"`
+	Code    string `json:"code"`
 }

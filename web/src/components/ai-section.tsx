@@ -1,0 +1,254 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, KeyRound, Loader2, Search as SearchIcon, TriangleAlert } from "lucide-react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
+import type { AIConfig, AIConfigInput } from "../gen/api";
+import { aiConfigQuery } from "../lib/ai";
+import { ApiError, discoverAIModels, putAIConfig } from "../lib/api";
+import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
+import { Switch } from "./controls";
+import { Section } from "./settings-section";
+
+const inputCls =
+  "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg outline-none placeholder:text-muted focus:border-muted disabled:opacity-60";
+
+export function AISection() {
+  const { data: cfg, isError } = useQuery(aiConfigQuery);
+  const prefs = useQuery(prefsQuery).data ?? DEFAULT_PREFS;
+  const updatePrefs = useUpdatePrefs();
+
+  return (
+    <Section
+      id="ai"
+      title="AI answers"
+      description="Answers grounded on your search results, from any OpenAI-compatible API (OpenAI, OpenRouter, Ollama, LiteLLM…). Only the question and the top results' titles, URLs and snippets are sent, and only when an answer is requested."
+    >
+      {isError && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
+      {cfg && <AIForm cfg={cfg} />}
+      <Switch
+        label="Answer questions automatically"
+        description="Searches ending with “?” get an AI answer above the results. Otherwise, use “Ask AI” on the results page or the !ai bang."
+        checked={prefs.aiOnQuestion}
+        onChange={(v) => updatePrefs.mutate({ ...prefs, aiOnQuestion: v })}
+      />
+    </Section>
+  );
+}
+
+function AIForm({ cfg }: { cfg: AIConfig }) {
+  const qc = useQueryClient();
+  const ids = { base: useId(), key: useId(), model: useId(), models: useId(), tokens: useId() };
+  const [baseUrl, setBaseUrl] = useState(cfg.baseUrl);
+  const [model, setModel] = useState(cfg.model);
+  const [maxTokens, setMaxTokens] = useState(cfg.maxTokens ? String(cfg.maxTokens) : "");
+  const [enabled, setEnabled] = useState(cfg.enabled);
+  // undefined = keep stored key; "" = remove; anything else = replace.
+  const [apiKey, setApiKey] = useState<string | undefined>(undefined);
+
+  const save = useMutation({
+    mutationFn: (input: AIConfigInput) => putAIConfig(input),
+    onSuccess: (next) => {
+      qc.setQueryData(aiConfigQuery.queryKey, next);
+      setApiKey(undefined);
+    },
+  });
+  const discover = useMutation({
+    mutationFn: () => discoverAIModels({ baseUrl, ...(apiKey !== undefined ? { apiKey } : {}) }),
+  });
+  const models = discover.data?.models ?? [];
+
+  function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    save.mutate({
+      enabled,
+      baseUrl,
+      model,
+      maxTokens: maxTokens ? Number(maxTokens) : 0,
+      ...(apiKey !== undefined ? { apiKey } : {}),
+    });
+  }
+
+  const keyPlaceholder = cfg.hasApiKey
+    ? "Stored (encrypted). Type to replace"
+    : "sk-… (leave empty for keyless endpoints)";
+  const dirty =
+    baseUrl !== cfg.baseUrl ||
+    model !== cfg.model ||
+    enabled !== cfg.enabled ||
+    (maxTokens ? Number(maxTokens) : 0) !== cfg.maxTokens ||
+    apiKey !== undefined;
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-4 py-4">
+      {!cfg.encryptionAvailable && (
+        <Notice>
+          <code className="font-mono">ZE_SECRET_KEY</code> isn't set on the server, so API keys
+          can't be stored. Set it (e.g. <code className="font-mono">openssl rand -base64 32</code>)
+          and restart. Keyless endpoints such as a local Ollama work without it.
+        </Notice>
+      )}
+      {cfg.apiKeyError && (
+        <Notice>
+          The stored API key can't be decrypted (did{" "}
+          <code className="font-mono">ZE_SECRET_KEY</code> change?). Enter it again.
+        </Notice>
+      )}
+
+      <div>
+        <label htmlFor={ids.base} className="mb-1.5 block text-sm text-fg-soft">
+          Endpoint URL
+        </label>
+        <input
+          id={ids.base}
+          type="url"
+          inputMode="url"
+          placeholder="https://api.openai.com/v1"
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+          className={`${inputCls} font-mono`}
+        />
+        <p className="mt-1 text-[0.78rem] text-muted">
+          The OpenAI-compatible base URL, usually ending in /v1.
+        </p>
+      </div>
+
+      <div>
+        <label htmlFor={ids.key} className="mb-1.5 flex items-center gap-1.5 text-sm text-fg-soft">
+          <KeyRound aria-hidden className="size-3.5" /> API key
+        </label>
+        <div className="flex gap-2">
+          <input
+            id={ids.key}
+            type="password"
+            autoComplete="off"
+            disabled={!cfg.encryptionAvailable}
+            placeholder={keyPlaceholder}
+            value={apiKey ?? ""}
+            onChange={(e) => setApiKey(e.target.value)}
+            className={`${inputCls} font-mono`}
+          />
+          {cfg.hasApiKey && apiKey === undefined && (
+            <button
+              type="button"
+              onClick={() => setApiKey("")}
+              className="h-10 shrink-0 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger/10"
+            >
+              Remove
+            </button>
+          )}
+        </div>
+        <p className="mt-1 text-[0.78rem] text-muted">
+          {apiKey === "" && cfg.hasApiKey
+            ? "The stored key will be removed when you save."
+            : "Encrypted on the server with ZE_SECRET_KEY; never sent back to the browser."}
+        </p>
+      </div>
+
+      <div>
+        <label htmlFor={ids.model} className="mb-1.5 block text-sm text-fg-soft">
+          Model
+        </label>
+        <div className="flex gap-2">
+          <input
+            id={ids.model}
+            list={ids.models}
+            placeholder="gpt-4o-mini, llama3.1:8b…"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className={`${inputCls} font-mono`}
+          />
+          <datalist id={ids.models}>
+            {models.map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+          <button
+            type="button"
+            onClick={() => discover.mutate()}
+            disabled={!baseUrl || discover.isPending}
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-50"
+          >
+            {discover.isPending ? (
+              <Loader2 aria-hidden className="size-4 animate-spin" />
+            ) : (
+              <SearchIcon aria-hidden className="size-4" />
+            )}
+            Find models
+          </button>
+        </div>
+        <p aria-live="polite" className="mt-1 text-[0.78rem] text-muted">
+          {discover.isError ? (
+            <span className="text-danger">
+              {discover.error instanceof ApiError
+                ? discover.error.message
+                : "Couldn't list models."}
+            </span>
+          ) : discover.data ? (
+            <span className="inline-flex items-center gap-1 text-ok">
+              <CheckCircle2 aria-hidden className="size-3.5" /> Connected: {models.length} models.
+              Pick one from the field's suggestions.
+            </span>
+          ) : (
+            "“Find models” also checks the endpoint and key."
+          )}
+        </p>
+      </div>
+
+      <div className="max-w-[12rem]">
+        <label htmlFor={ids.tokens} className="mb-1.5 block text-sm text-fg-soft">
+          Max answer tokens
+        </label>
+        <input
+          id={ids.tokens}
+          type="number"
+          min={0}
+          max={32000}
+          placeholder="Default"
+          value={maxTokens}
+          onChange={(e) => setMaxTokens(e.target.value)}
+          className={inputCls}
+        />
+      </div>
+
+      <div className="border-t border-line">
+        <Switch
+          label="Enable AI answers"
+          description={!model || !baseUrl ? "Set an endpoint and a model first." : undefined}
+          checked={enabled}
+          onChange={(v) => setEnabled(v)}
+        />
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button
+          type="submit"
+          disabled={!dirty || save.isPending}
+          className="inline-flex h-9 items-center gap-2 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-50"
+        >
+          {save.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
+          Save
+        </button>
+        <span aria-live="polite" className="text-sm">
+          {save.isError ? (
+            <span className="text-danger">
+              {save.error instanceof ApiError ? save.error.message : "Couldn't save."}
+            </span>
+          ) : save.isSuccess && !dirty ? (
+            <span className="text-ok">Saved</span>
+          ) : null}
+        </span>
+      </div>
+    </form>
+  );
+}
+
+function Notice({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/8 px-3 py-2.5 text-[0.84rem] text-fg-soft">
+      <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+      <span>{children}</span>
+    </p>
+  );
+}

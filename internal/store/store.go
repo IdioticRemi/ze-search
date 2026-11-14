@@ -177,7 +177,7 @@ func (s *Store) NextProviderPosition(ctx context.Context) (int, error) {
 // ---- prefs ----
 
 func DefaultPrefs() api.Prefs {
-	return api.Prefs{SafeSearch: 0, Language: "auto", OpenInNewTab: false, Favicons: true, Suggestions: true}
+	return api.Prefs{SafeSearch: 0, Language: "auto", OpenInNewTab: false, Favicons: true, Suggestions: true, AIOnQuestion: true}
 }
 
 func (s *Store) Prefs(ctx context.Context, userID int64) (api.Prefs, error) {
@@ -352,4 +352,33 @@ func permissionHint(err error) string {
 		return " (check the directory's permissions)"
 	}
 	return fmt.Sprintf(" (running as uid %d: chown the directory to that uid, or in Docker run the container as the directory's owner with `user: \"UID:GID\"`)", uid)
+}
+
+// ---- app settings ----
+
+// Setting decodes the JSON document stored under key into dst. It returns
+// ErrNotFound (leaving dst untouched) when the key has never been saved.
+func (s *Store) Setting(ctx context.Context, key string, dst any) error {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(raw), dst)
+}
+
+// SetSetting stores v as JSON under key.
+func (s *Store) SetSetting(ctx context.Context, key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO app_settings (key, value) VALUES (?, ?)
+		 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()`,
+		key, string(b))
+	return err
 }

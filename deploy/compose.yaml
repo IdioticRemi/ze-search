@@ -8,6 +8,7 @@ services:
       ZE_AUTH: none # trusted network only (e.g. Tailscale)
       ZE_PUBLIC_URL: https://ze-search.example.ts.net # used in the OpenSearch description
       ZE_SEARXNG_URL: http://searxng:8080 # only used to seed the provider on first start
+      ZE_SECRET_KEY: ${ZE_SECRET_KEY} # encrypts stored AI API keys; keep it in a .env file
     volumes:
       - ze-data:/data # bind mount instead? chown it to 65532:65532 first
     ports:

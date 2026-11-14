@@ -8,6 +8,7 @@ export const DEFAULT_PREFS: Prefs = {
   openInNewTab: false,
   favicons: true,
   suggestions: true,
+  aiOnQuestion: true,
 };
 
 export const searchQuery = (p: SearchParams) =>

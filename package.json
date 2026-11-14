@@ -13,7 +13,7 @@
     "build": "vp run gen && vp run build:web && vp run build:server",
     "check:go": "go run ./tools/gofmt-check cmd internal tools && go vet ./... && go tool staticcheck ./... && go test ./...",
     "check:web": "vp run --filter web check",
-    "check:gen": "go tool tygo generate && git diff --exit-code -- web/src/gen",
+    "check:gen": "go run ./tools/gen-check",
     "check": "vp run check:gen && vp run check:go && vp run check:web"
   },
   "devEngines": {

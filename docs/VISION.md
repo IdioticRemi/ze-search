@@ -30,7 +30,8 @@ Android; any mainstream browser should work).
 | Stage | Scope |
 |-------|-------|
 | ✅ MVP | SearXNG web vertical; OpenSearch + suggestions; bangs (Kagi list + custom) with autocomplete and an active-bang chip; prefs; domain blocking; favicons; provider management; themes (light/dark/black). |
-| Next | AI summary via OpenAI-compatible APIs (on demand: button or `!ai`, streamed, cited, grounded on result snippets). |
+| ✅ AI v1 | Grounded answers from any OpenAI-compatible API: Kagi-style `?` trigger, Ask AI, `!ai`, streamed with citations, model discovery, API key encrypted with `ZE_SECRET_KEY`. |
+| Next | AI follow-ups (conversation on top of an answer), optionally reading the top pages (through `internal/fetch`) for deeper answers. |
 | Next | Images vertical: image proxy (reuses `internal/fetch`) and a grid layout. |
 | Later | News vertical; domain boost/pin; lenses. |
 | Later | Rich provider integrations with their own result kinds and renderers: YouTube (video), Spotify (track/album, OAuth per user), Crunchyroll (series). |
@@ -42,7 +43,7 @@ Android; any mainstream browser should work).
 - Tracking, ads, analytics, "personalization" built on behaviour.
 - Runtime plugins or dynamic code loading. Providers are compiled in.
 - Heavy client frameworks or visual flourish that slows down the results page.
-- Automatic AI calls. AI only runs when the user asks for it.
+- AI on every search. AI only runs when asked: a question ending in `?`, Ask AI, or `!ai`.
 
 ## Deployment assumptions (current)
 

@@ -14,10 +14,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/providers/searxng"
 	"github.com/IdioticRemi/ze-search/internal/search"
+	"github.com/IdioticRemi/ze-search/internal/secrets"
 	"github.com/IdioticRemi/ze-search/internal/server"
 	"github.com/IdioticRemi/ze-search/internal/store"
 	"github.com/IdioticRemi/ze-search/internal/webui"
@@ -72,7 +74,19 @@ func run() error {
 		slog.Warn("no search providers configured; set ZE_SEARXNG_URL on first start")
 	}
 
-	srv, err := server.New(cfg, st, search.NewService(instances), favicon.NewService(st), webui.FS())
+	box, err := secrets.New(cfg.SecretKey)
+	if err != nil {
+		return err
+	}
+	if box == nil {
+		slog.Warn("ZE_SECRET_KEY not set: AI API keys can't be stored (keyless endpoints still work)")
+	}
+	aiSvc, err := ai.NewService(ctx, st, box)
+	if err != nil {
+		return err
+	}
+
+	srv, err := server.New(cfg, st, search.NewService(instances), favicon.NewService(st), aiSvc, webui.FS())
 	if err != nil {
 		return err
 	}

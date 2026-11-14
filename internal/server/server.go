@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/bangs"
 	"github.com/IdioticRemi/ze-search/internal/config"
@@ -30,16 +31,17 @@ type Server struct {
 	favicon *favicon.Service
 	assets  fs.FS
 	bangs   *bangs.Index
+	ai      *ai.Service
 	shell   []byte // index.html, nil when the frontend is not built
 	csp     string
 }
 
-func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, assets fs.FS) (*Server, error) {
+func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, assets fs.FS) (*Server, error) {
 	bx, err := bangs.Builtin()
 	if err != nil {
 		return nil, fmt.Errorf("load bangs: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx}
+	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use the Vite dev server")
@@ -65,6 +67,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/domain-rules", s.handleListDomainRules)
 	mux.HandleFunc("POST /api/domain-rules", s.handleCreateDomainRule)
 	mux.HandleFunc("DELETE /api/domain-rules/{id}", s.handleDeleteDomainRule)
+	mux.HandleFunc("GET /api/ai/config", s.handleGetAIConfig)
+	mux.HandleFunc("PUT /api/ai/config", s.handlePutAIConfig)
+	mux.HandleFunc("POST /api/ai/models", s.handleAIModels)
+	mux.HandleFunc("GET /api/ai/answer", s.handleAIAnswer)
 	mux.HandleFunc("GET /api/bangs", s.handleSearchBangs)
 	mux.HandleFunc("GET /api/bangs/lookup", s.handleLookupBang)
 	mux.HandleFunc("GET /api/bangs/custom", s.handleListCustomBangs)

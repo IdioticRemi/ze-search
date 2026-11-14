@@ -23,6 +23,8 @@ browser ──► ze-search (Go)
 | `providers/searxng` | SearXNG adapter. Bounded concurrency (default 4), 8s timeout, no retries. Cursor = page number. |
 | `search` | Fan-out to instances for a vertical, per-provider deadline, merge (interleave in configured order), conservative dedup (`search/urlnorm`), domain rules applied **after** the cache, LRU+TTL cache with singleflight, per-instance health status. Cursors are opaque base64 maps of instance → provider cursor. |
 | `bangs` | Embedded Kagi bang list (MIT, `data/`) plus user bangs. `Resolve` (redirect), `Suggest` (ranked prefix), `Lookup` (exact, for the chip), `Search` (settings). |
+| `ai` | OpenAI-compatible client (models, streaming chat), grounded prompt builder, `Service` (config in `app_settings["ai"]`, sealed API key, answer cache, concurrency cap 2). Talks to the **owner-configured** endpoint, so it does not use `fetch`. |
+| `secrets` | AES-256-GCM sealing keyed from `ZE_SECRET_KEY`; purpose-bound. |
 | `fetch` | Hardened client for **untrusted public URLs**: https only, port 443, public unicast IPs checked at dial time (DNS-rebinding safe), ≤2 redirects, size and time caps. Never use it for configured internal services. |
 | `favicon` | `/favicon.ico` only. Validates bytes (ICO/PNG/GIF/JPEG/WebP, ≤512px, no SVG). SQLite cache with negative caching. `Cached()` never fetches. |
 | `server` | Routes, CSP (inline boot script allowed by **sha256 hash computed from the built index.html**), same-origin check for mutations (CSRF), request logs **without query strings**, SPA fallback. |
@@ -49,6 +51,7 @@ browser ──► ze-search (Go)
   `/api/search`, and the SPA renders.
 - **Search API:** load prefs and domain rules → `search.Service.Search` → cache
   hit, or singleflight fan-out → merge → filter blocked domains → JSON.
+- **AI answer:** the page decides (`?` suffix + pref, `ai=1`, or Ask AI) → after results render, an `EventSource` opens `/api/ai/answer` → the server reuses the cached search, sends `meta` (numbered sources), then `delta`* and `done`/`error` → the panel renders safe mini-markdown with validated `[n]` citations.
 - **Provider change** (settings): validate by constructing the provider →
   persist → `server.reloadProviders` swaps instances and purges caches.
 
@@ -57,7 +60,8 @@ browser ──► ze-search (Go)
 - The browser never contacts third parties. Any new external asset goes through
   a server proxy using `internal/fetch`.
 - Search terms never appear in logs (`server.logRequests` strips query strings).
-- Never send secrets to the client. `ProviderInstance` only exposes `hasSecrets`.
+- Never send secrets to the client (`hasSecrets` / `hasApiKey` only). Store them sealed with `internal/secrets`, never in plaintext.
+- Never log AI prompts, questions or answers.
 - Upstream errors are never retried automatically. Caches must not store
   failures as empty results.
 - The CSP stays `'self'` + hash. No inline scripts or styles besides the boot

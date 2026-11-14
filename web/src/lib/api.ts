@@ -1,4 +1,8 @@
 import type {
+  AIConfig,
+  AIConfigInput,
+  AIModelsRequest,
+  AIModelsResponse,
   Bang,
   BangInput,
   ProviderInput,
@@ -144,3 +148,14 @@ export async function lookupBang(trigger: string, signal?: AbortSignal): Promise
     throw err;
   }
 }
+
+// ---- AI ----
+
+export const getAIConfig = () => request<AIConfig>("/api/ai/config");
+export const putAIConfig = (c: AIConfigInput) =>
+  request<AIConfig>("/api/ai/config", { method: "PUT", body: JSON.stringify(c) });
+export const discoverAIModels = (r: AIModelsRequest) =>
+  request<AIModelsResponse>("/api/ai/models", { method: "POST", body: JSON.stringify(r) });
+
+/** URL of the server-sent event stream for an AI answer (see api.AIAnswerMeta). */
+export const aiAnswerURL = (p: SearchParams) => `/api/ai/answer?${searchQueryString(p)}`;

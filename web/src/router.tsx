@@ -15,7 +15,7 @@ const homeRoute = createRoute({
   component: HomePage,
 });
 
-export type SearchRouteParams = { q: string; page?: string; time?: string };
+export type SearchRouteParams = { q: string; page?: string; time?: string; ai?: "1" };
 
 const TIME_RANGES = new Set(["day", "week", "month", "year"]);
 
@@ -29,6 +29,7 @@ export const searchRoute = createRoute({
       q: (str(raw.q) ?? "").slice(0, 512),
       page: str(raw.page) || undefined,
       time: time && TIME_RANGES.has(time) ? time : undefined,
+      ai: raw.ai === "1" || raw.ai === 1 ? "1" : undefined,
     };
   },
   component: SearchPage,

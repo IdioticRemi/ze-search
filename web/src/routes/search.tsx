@@ -1,7 +1,9 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ChevronDown, Clock, X } from "lucide-react";
-import { useEffect } from "react";
+import { ChevronDown, Clock, Sparkles, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AIAnswer } from "../components/ai-answer";
+import { aiConfigQuery, isQuestion } from "../lib/ai";
 import { Logo, SettingsLink } from "../components/chrome";
 import {
   AnswerCard,
@@ -50,6 +52,15 @@ export function SearchPage() {
   const navigate = useNavigate();
   const prefs = usePrefs();
   const { q, time, page } = params;
+  const aiConfig = useQuery(aiConfigQuery).data;
+  const aiReady = !!aiConfig?.enabled && !!aiConfig.model;
+  // Manual "Ask AI" for queries that aren't questions, remembered per query.
+  const [askedFor, setAskedFor] = useState<string | null>(null);
+  const aiKey = `${q}|${time ?? ""}`;
+  const showAI =
+    aiReady &&
+    !page &&
+    (params.ai === "1" || (prefs.aiOnQuestion && isQuestion(q)) || askedFor === aiKey);
 
   const query = useQuery({
     ...searchQuery(params),
@@ -134,6 +145,16 @@ export function SearchPage() {
                 <X aria-hidden className="size-4" />
               </Link>
             )}
+            {aiReady && !showAI && !page && data && data.results.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setAskedFor(aiKey)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg"
+              >
+                <Sparkles aria-hidden className="size-3.5 text-accent" />
+                Ask AI
+              </button>
+            )}
             {data && !stale && (
               <span className="ml-auto text-[0.8125rem] text-muted tabular-nums">
                 {data.tookMs > 0 ? `${(data.tookMs / 1000).toFixed(2)} s` : "cached"}
@@ -144,6 +165,16 @@ export function SearchPage() {
           <p className="sr-only" role="status" aria-live="polite">
             {isPending ? "Searching…" : data ? `${data.results.length} results` : ""}
           </p>
+
+          {showAI && (
+            <AIAnswer
+              key={aiKey}
+              params={{ q, time }}
+              ready={!!data && !isPlaceholderData}
+              favicons={prefs.favicons}
+              newTab={prefs.openInNewTab}
+            />
+          )}
 
           {data?.infobox && (
             <div className="mb-6 xl:hidden">

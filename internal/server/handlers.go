@@ -30,6 +30,16 @@ func (s *Server) userID(*http.Request) int64 { return store.OwnerID }
 // everything else gets the SPA shell (whose boot script starts the API call).
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
+	if rest, ok := stripAIBang(q); ok {
+		// `!ai` is handled in-app: search for the rest and ask for an answer.
+		w.Header().Set("Cache-Control", "no-store")
+		target := "/"
+		if rest != "" {
+			target = "/search?" + url.Values{"q": {rest}, "ai": {"1"}}.Encode()
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+		return
+	}
 	if strings.Contains(q, "!") {
 		user, err := s.store.Bangs(r.Context(), s.userID(r))
 		if err != nil {
@@ -44,27 +54,37 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	s.serveShell(w)
 }
 
-// GET /api/search?q=&page=&time=
-func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+// searchInput is the validated query of /api/search and /api/ai/answer.
+type searchInput struct {
+	text   string
+	cursor string
+	time   api.TimeRange
+}
+
+// parseSearchInput validates q, page and time; on failure it writes a 400.
+func parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
 	qs := r.URL.Query()
-	text := strings.TrimSpace(qs.Get("q"))
-	if text == "" {
+	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time"))}
+	if in.text == "" {
 		writeError(w, http.StatusBadRequest, "missing_query", "q is required")
-		return
+		return in, false
 	}
-	if len(text) > maxQueryLen || !utf8.ValidString(text) {
+	if len(in.text) > maxQueryLen || !utf8.ValidString(in.text) {
 		writeError(w, http.StatusBadRequest, "invalid_query", "query too long or not valid UTF-8")
-		return
+		return in, false
 	}
-	tr := api.TimeRange(qs.Get("time"))
-	switch tr {
+	switch in.time {
 	case api.TimeRangeAny, api.TimeRangeDay, api.TimeRangeWeek, api.TimeRangeMonth, api.TimeRangeYear:
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_time", "time must be day, week, month or year")
-		return
+		return in, false
 	}
+	return in, true
+}
 
+// runSearch applies the user's prefs and domain rules. Responses are cached
+// by the search service, so the AI answer reuses the results the page shows.
+func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput) (*api.SearchResponse, error) {
 	uid := s.userID(r)
 	prefs, err := s.store.Prefs(ctx, uid)
 	if err != nil {
@@ -81,20 +101,19 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 			blocked = append(blocked, rule.Domain)
 		}
 	}
-
-	resp, err := s.search.Search(ctx, search.Request{
-		Text:           text,
+	return s.search.Search(ctx, search.Request{
+		Text:           in.text,
 		Vertical:       provider.VerticalWeb,
-		Cursor:         qs.Get("page"),
+		Cursor:         in.cursor,
 		Language:       prefs.Language,
 		SafeSearch:     prefs.SafeSearch,
-		TimeRange:      tr,
+		TimeRange:      in.time,
 		BlockedDomains: blocked,
 	})
+}
+
+func writeSearchError(w http.ResponseWriter, err error) {
 	switch {
-	case err == nil:
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, resp)
 	case errors.Is(err, search.ErrBadCursor):
 		writeError(w, http.StatusBadRequest, "invalid_page", "invalid page cursor")
 	case errors.Is(err, search.ErrNoProviders):
@@ -105,6 +124,21 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("search failed", "err", err)
 		writeError(w, http.StatusBadGateway, "upstream_unavailable", "search providers are not responding")
 	}
+}
+
+// GET /api/search?q=&page=&time=
+func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
+	in, ok := parseSearchInput(w, r)
+	if !ok {
+		return
+	}
+	resp, err := s.runSearch(r.Context(), r, in)
+	if err != nil {
+		writeSearchError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // GET /suggest?q= — OpenSearch suggestions format, also used by the app.
@@ -286,4 +320,19 @@ func normalizeDomainInput(s string) string {
 		}
 	}
 	return strings.TrimPrefix(favicon.NormalizeHost(s), "www.")
+}
+
+// stripAIBang removes a leading or trailing `!ai` token.
+func stripAIBang(q string) (string, bool) {
+	words := strings.Fields(q)
+	if len(words) == 0 {
+		return "", false
+	}
+	switch {
+	case strings.EqualFold(words[0], "!ai"):
+		return strings.Join(words[1:], " "), true
+	case strings.EqualFold(words[len(words)-1], "!ai"):
+		return strings.Join(words[:len(words)-1], " "), true
+	}
+	return "", false
 }

@@ -1,0 +1,238 @@
+package ai
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/cache"
+	"github.com/IdioticRemi/ze-search/internal/secrets"
+	"github.com/IdioticRemi/ze-search/internal/store"
+)
+
+const (
+	settingsKey   = "ai"
+	apiKeyPurpose = "ai.apiKey"
+	answerTTL     = 30 * time.Minute
+	maxConcurrent = 2
+)
+
+var (
+	ErrDisabled      = errors.New("AI answers are not enabled")
+	ErrNotConfigured = errors.New("AI endpoint or model is not configured")
+	ErrBusy          = errors.New("too many AI requests in progress")
+)
+
+// settings is the persisted form (app_settings["ai"]).
+type settings struct {
+	Enabled      bool   `json:"enabled"`
+	BaseURL      string `json:"baseUrl"`
+	Model        string `json:"model"`
+	MaxTokens    int    `json:"maxTokens,omitempty"`
+	APIKeySealed string `json:"apiKeySealed,omitempty"`
+}
+
+// Service owns AI configuration, the encrypted API key, a small answer
+// cache (so back-navigation replays instantly) and a concurrency cap.
+type Service struct {
+	store *store.Store
+	box   *secrets.Box
+
+	mu  sync.RWMutex
+	cfg settings
+
+	answers *cache.LRU[string]
+	sem     chan struct{}
+}
+
+func NewService(ctx context.Context, st *store.Store, box *secrets.Box) (*Service, error) {
+	s := &Service{store: st, box: box, answers: cache.NewLRU[string](200), sem: make(chan struct{}, maxConcurrent)}
+	if err := st.Setting(ctx, settingsKey, &s.cfg); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Config returns the redacted configuration.
+func (s *Service) Config() api.AIConfig {
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	out := api.AIConfig{
+		Enabled: cfg.Enabled, BaseURL: cfg.BaseURL, Model: cfg.Model, MaxTokens: cfg.MaxTokens,
+		HasAPIKey:           cfg.APIKeySealed != "",
+		EncryptionAvailable: s.box != nil,
+	}
+	if cfg.APIKeySealed != "" {
+		if _, err := s.box.Open(apiKeyPurpose, cfg.APIKeySealed); err != nil {
+			out.APIKeyError = err.Error()
+		}
+	}
+	return out
+}
+
+// Ready reports whether answers can be requested.
+func (s *Service) Ready() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.Enabled && s.cfg.BaseURL != "" && s.cfg.Model != ""
+}
+
+// Update validates and persists new settings.
+func (s *Service) Update(ctx context.Context, in api.AIConfigInput) (api.AIConfig, error) {
+	s.mu.Lock()
+	next := s.cfg
+	s.mu.Unlock()
+
+	next.Enabled = in.Enabled
+	next.BaseURL = strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+	next.Model = strings.TrimSpace(in.Model)
+	if in.MaxTokens < 0 || in.MaxTokens > 32000 {
+		return api.AIConfig{}, errors.New("max tokens must be between 0 and 32000")
+	}
+	next.MaxTokens = in.MaxTokens
+	if next.BaseURL != "" {
+		if _, err := NewClient(next.BaseURL, "", 0); err != nil {
+			return api.AIConfig{}, err
+		}
+	}
+	if next.Enabled && (next.BaseURL == "" || next.Model == "") {
+		return api.AIConfig{}, errors.New("set an endpoint URL and a model before enabling AI answers")
+	}
+	if in.APIKey != nil {
+		key := strings.TrimSpace(*in.APIKey)
+		if key == "" {
+			next.APIKeySealed = ""
+		} else {
+			sealed, err := s.box.Seal(apiKeyPurpose, []byte(key))
+			if err != nil {
+				return api.AIConfig{}, err
+			}
+			next.APIKeySealed = sealed
+		}
+	}
+	if err := s.store.SetSetting(ctx, settingsKey, next); err != nil {
+		return api.AIConfig{}, err
+	}
+	s.mu.Lock()
+	s.cfg = next
+	s.mu.Unlock()
+	s.answers.Purge()
+	return s.Config(), nil
+}
+
+func (s *Service) storedKey(cfg settings) (string, error) {
+	if cfg.APIKeySealed == "" {
+		return "", nil
+	}
+	b, err := s.box.Open(apiKeyPurpose, cfg.APIKeySealed)
+	if err != nil {
+		return "", fmt.Errorf("stored API key unusable: %w", err)
+	}
+	return string(b), nil
+}
+
+// Models discovers models. With req == nil (or an empty BaseURL) the saved
+// endpoint is used; req.APIKey == nil means "use the stored key".
+func (s *Service) Models(ctx context.Context, req *api.AIModelsRequest) ([]string, error) {
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	base := cfg.BaseURL
+	if req != nil && strings.TrimSpace(req.BaseURL) != "" {
+		base = req.BaseURL
+	}
+	if base == "" {
+		return nil, ErrNotConfigured
+	}
+	var key string
+	if req != nil && req.APIKey != nil {
+		key = strings.TrimSpace(*req.APIKey)
+	} else {
+		k, err := s.storedKey(cfg)
+		if err != nil {
+			return nil, err
+		}
+		key = k
+	}
+	c, err := NewClient(base, key, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return c.Models(ctx)
+}
+
+// Model returns the configured model name.
+func (s *Service) Model() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.Model
+}
+
+// Cached returns a recent complete answer for the same question, sources
+// and configuration, if any.
+func (s *Service) Cached(question string, sources []Source) (string, bool) {
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	return s.answers.Get(cacheKey(cfg, question, sources))
+}
+
+// Answer streams a grounded answer to emit. Complete answers are cached
+// (see Cached); partial or failed answers never are.
+func (s *Service) Answer(ctx context.Context, question string, sources []Source, emit func(string) error) error {
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	if !cfg.Enabled {
+		return ErrDisabled
+	}
+	if cfg.BaseURL == "" || cfg.Model == "" {
+		return ErrNotConfigured
+	}
+	key := cacheKey(cfg, question, sources)
+
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second):
+		return ErrBusy
+	}
+
+	apiKey, err := s.storedKey(cfg)
+	if err != nil {
+		return err
+	}
+	c, err := NewClient(cfg.BaseURL, apiKey, 2*time.Minute)
+	if err != nil {
+		return err
+	}
+	var full strings.Builder
+	err = c.Stream(ctx, ChatOptions{Model: cfg.Model, MaxTokens: cfg.MaxTokens, Temperature: 0.2},
+		BuildMessages(question, sources, time.Now()),
+		func(delta string) error {
+			full.WriteString(delta)
+			return emit(delta)
+		})
+	if err == nil && full.Len() > 0 {
+		s.answers.Set(key, full.String(), answerTTL)
+	}
+	return err
+}
+
+func cacheKey(cfg settings, question string, sources []Source) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s", cfg.BaseURL, cfg.Model, cfg.MaxTokens, strings.TrimSpace(question))
+	for _, src := range sources {
+		fmt.Fprintf(h, "\x00%s", src.URL)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}

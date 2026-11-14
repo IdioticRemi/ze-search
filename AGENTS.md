@@ -38,7 +38,7 @@ don't add abstraction for providers that don't exist yet.
 5. **Hand-edit `web/src/gen/*`.** Change `internal/api`, then run `vp run gen`.
    CI fails on drift.
 6. **Edit an applied migration.** Add a new `internal/store/migrations/NNNNN_name.sql`.
-7. **Return secrets to the client.** Provider secrets are write-only (`hasSecrets` only).
+7. **Return or store secrets in plaintext.** Secrets are write-only (`hasSecrets`/`hasApiKey`) and sealed with `internal/secrets` (`ZE_SECRET_KEY`). Never log AI prompts or answers.
 8. **Add inline scripts or styles to `index.html`.** The CSP allows `'self'` plus
    the hash of the single `#ze-boot` script, computed at startup. Editing that
    script is fine; adding others is not.

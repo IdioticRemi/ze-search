@@ -87,3 +87,19 @@ func TestPermissionHintOnlyForPermissionErrors(t *testing.T) {
 		t.Error("permission errors need an actionable hint")
 	}
 }
+
+func TestSettingsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	defer s.Close()
+	var v struct{ A int }
+	if err := s.Setting(ctx, "x", &v); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing key: %v", err)
+	}
+	if err := s.SetSetting(ctx, "x", struct{ A int }{7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Setting(ctx, "x", &v); err != nil || v.A != 7 {
+		t.Fatalf("got %+v %v", v, err)
+	}
+}

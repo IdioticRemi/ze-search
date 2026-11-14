@@ -86,3 +86,39 @@ reliable:
 
 **Rejected for now:** a custom lint plugin, a context-budget CI check and eval
 suites. Those only pay off at a larger scale.
+
+## 2026-11-15: AI answers: Kagi-style `?` trigger (reverses the earlier "no `?` trigger")
+
+This reverses the earlier decision against a `?` trigger, at the owner's
+request.
+
+**How answers are triggered:**
+- A query ending in `?` gets an AI answer automatically, as on Kagi. The
+  `aiOnQuestion` pref (on by default) turns this off.
+- Other queries can use **Ask AI** on the results page, or the `!ai` bang,
+  which the server redirects to `/search?q=…&ai=1`.
+- There is still no automatic AI for ordinary queries.
+
+**How answers are built:**
+- They are grounded only on the top 8 results of the same cached search the
+  page shows, so asking AI costs no extra upstream search.
+- They stream over SSE (`GET /api/ai/answer`).
+- Citations are validated client-side.
+- Complete answers are cached in memory for 30 minutes.
+- At most 2 AI requests run concurrently.
+
+**Layout:** the panel reserves a fixed height from the first render and keeps
+it while streaming. Long answers collapse behind "Show more", so the results
+below don't jump.
+
+## 2026-11-15: Secrets encrypted with ZE_SECRET_KEY
+
+API keys are sealed with AES-256-GCM, using a key derived from `ZE_SECRET_KEY`
+(SHA-256, domain-separated). The ciphertext is bound to its field name
+(authenticated data).
+
+- Without the env var, keys can't be stored, but keyless endpoints such as a
+  local Ollama still work.
+- If the key changes, the UI says the stored key can't be decrypted and asks
+  for it again.
+- Provider secrets will move to the same mechanism once a provider needs them.

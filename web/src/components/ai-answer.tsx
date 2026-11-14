@@ -1,0 +1,230 @@
+import { ChevronDown, RotateCw, Sparkles, Square } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { AISource } from "../gen/api";
+import { parseMarkdown, useAIAnswer, type Inline } from "../lib/ai";
+import type { SearchParams } from "../lib/api";
+import { linkProps } from "../lib/links";
+import { Favicon } from "./favicon";
+
+/**
+ * AI answer panel. It reserves a fixed height from the first render (before
+ * results arrive) and keeps it while streaming, so results below don't jump;
+ * long answers stay collapsed behind "Show more". The request only starts
+ * once `ready` (search results loaded), so results always come first.
+ */
+export function AIAnswer({
+  params,
+  ready,
+  favicons,
+  newTab,
+}: {
+  params: SearchParams;
+  ready: boolean;
+  favicons: boolean;
+  newTab: boolean;
+}) {
+  const { state, retry, stop } = useAIAnswer(params, ready);
+  const [expanded, setExpanded] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [overflows, setOverflows] = useState(false);
+
+  const meta = state.status === "waiting" ? undefined : state.meta;
+  const sources = meta?.sources ?? [];
+  const text = state.status === "waiting" ? "" : state.text;
+  const blocks = useMemo(() => parseMarkdown(text, sources.length), [text, sources.length]);
+  const busy = state.status === "waiting" || state.status === "streaming";
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (el) setOverflows(el.scrollHeight > el.clientHeight + 2);
+  }, [text, expanded]);
+
+  return (
+    <section
+      aria-label="AI answer"
+      aria-busy={busy}
+      className="mb-6 rounded-2xl border border-line bg-surface px-5 pt-4 pb-3"
+    >
+      <header className="mb-2 flex items-center gap-2 text-[0.8125rem]">
+        <Sparkles aria-hidden className={`size-4 text-accent ${busy ? "animate-pulse" : ""}`} />
+        <span className="font-medium text-fg">AI answer</span>
+        {meta?.model && (
+          <span className="truncate font-mono text-[0.75rem] text-muted">{meta.model}</span>
+        )}
+        <span className="ml-auto flex items-center gap-1">
+          {state.status === "streaming" && (
+            <PanelButton onClick={stop} label="Stop generating">
+              <Square aria-hidden className="size-3 fill-current" /> Stop
+            </PanelButton>
+          )}
+          {state.status === "error" && (
+            <PanelButton onClick={retry} label="Try again">
+              <RotateCw aria-hidden className="size-3.5" /> Retry
+            </PanelButton>
+          )}
+        </span>
+      </header>
+
+      <div
+        ref={bodyRef}
+        className={[
+          "relative overflow-hidden text-[0.97rem] leading-[1.6rem] text-fg-soft",
+          // Fixed height while waiting/streaming (no layout shift); after that
+          // collapse long answers, or shrink once to fit short ones.
+          busy ? "h-[10.5rem]" : expanded ? "" : "max-h-[10.5rem]",
+        ].join(" ")}
+      >
+        {state.status === "waiting" ? (
+          <AnswerSkeleton label={ready ? "Thinking…" : "Waiting for results…"} />
+        ) : (
+          <div className="space-y-2.5" aria-live="polite">
+            {blocks.map((b, i) =>
+              b.t === "p" ? (
+                <p key={i}>{renderInline(b.parts, sources, newTab)}</p>
+              ) : (
+                <List key={i} ordered={b.t === "ol"}>
+                  {b.items.map((it, j) => (
+                    <li key={j}>{renderInline(it, sources, newTab)}</li>
+                  ))}
+                </List>
+              ),
+            )}
+            {state.status === "streaming" && (
+              <span
+                aria-hidden
+                className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-muted align-[-2px]"
+              />
+            )}
+          </div>
+        )}
+        {!expanded && overflows && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t from-surface"
+          />
+        )}
+      </div>
+
+      {state.status === "error" && (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          {state.message}
+        </p>
+      )}
+
+      {!busy && (overflows || expanded) && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="mt-1 inline-flex h-9 items-center gap-1 rounded-lg px-1 text-sm font-medium text-link hover:underline"
+        >
+          {expanded ? "Show less" : "Show more"}
+          <ChevronDown
+            aria-hidden
+            className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`}
+          />
+        </button>
+      )}
+
+      <footer className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
+        {sources.length === 0 ? (
+          <span className="h-7 text-[0.75rem] text-muted">Sources appear here</span>
+        ) : (
+          sources.map((s) => (
+            <a
+              key={s.n}
+              href={s.url}
+              {...linkProps(newTab)}
+              title={s.title}
+              className="inline-flex h-7 max-w-[12rem] items-center gap-1.5 rounded-md border border-line px-1.5 text-[0.75rem] text-fg-soft hover:border-line-strong hover:text-fg"
+            >
+              <span className="font-mono text-muted">{s.n}</span>
+              <Favicon host={s.host} enabled={favicons} size="sm" />
+              <span className="truncate">{s.host}</span>
+            </a>
+          ))
+        )}
+        <span className="ml-auto text-[0.72rem] text-muted">
+          AI can be wrong. Check the sources.
+        </span>
+      </footer>
+    </section>
+  );
+}
+
+function PanelButton({
+  onClick,
+  label,
+  children,
+}: {
+  onClick: () => void;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[0.8rem] text-muted hover:bg-hover hover:text-fg"
+    >
+      {children}
+    </button>
+  );
+}
+
+function List({ ordered, children }: { ordered: boolean; children: ReactNode }) {
+  return ordered ? (
+    <ol className="list-decimal space-y-1 pl-5">{children}</ol>
+  ) : (
+    <ul className="list-disc space-y-1 pl-5">{children}</ul>
+  );
+}
+
+function renderInline(parts: Inline[], sources: AISource[], newTab: boolean): ReactNode[] {
+  return parts.map((p, i) => {
+    switch (p.t) {
+      case "b":
+        return (
+          <strong key={i} className="font-semibold text-fg">
+            {p.v}
+          </strong>
+        );
+      case "i":
+        return <em key={i}>{p.v}</em>;
+      case "code":
+        return (
+          <code key={i} className="rounded bg-raised px-1 py-0.5 font-mono text-[0.85em]">
+            {p.v}
+          </code>
+        );
+      case "cite": {
+        const s = sources[p.n - 1];
+        return (
+          <a
+            key={i}
+            href={s.url}
+            {...linkProps(newTab)}
+            title={`${s.title} (${s.host})`}
+            className="mx-px inline-grid h-[1.15rem] min-w-[1.15rem] place-items-center rounded bg-raised px-1 align-[1px] font-mono text-[0.68rem] font-medium text-muted no-underline hover:bg-link hover:text-surface"
+          >
+            {p.n}
+          </a>
+        );
+      }
+      default:
+        return <span key={i}>{p.v}</span>;
+    }
+  });
+}
+
+function AnswerSkeleton({ label }: { label: string }) {
+  return (
+    <div aria-label={label} role="status" className="space-y-2.5 pt-1">
+      <div className="h-3.5 w-[92%] animate-pulse rounded bg-raised" />
+      <div className="h-3.5 w-[85%] animate-pulse rounded bg-raised" />
+      <div className="h-3.5 w-[64%] animate-pulse rounded bg-raised" />
+      <p className="pt-1 text-[0.8rem] text-muted">{label}</p>
+    </div>
+  );
+}

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
+import { AISection } from "../components/ai-section";
 import { BangsSection } from "../components/bangs-section";
 import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
@@ -33,6 +34,7 @@ const SECTIONS = [
   { id: "appearance", label: "Appearance" },
   { id: "search", label: "Search" },
   { id: "providers", label: "Providers" },
+  { id: "ai", label: "AI answers" },
   { id: "domains", label: "Blocked sites" },
   { id: "bangs", label: "Bangs" },
   { id: "browser", label: "Browser setup" },
@@ -88,6 +90,7 @@ export function SettingsPage() {
           <AppearanceSection />
           <SearchSection />
           <ProvidersSection />
+          <AISection />
           <DomainsSection />
           <BangsSection />
           <BrowserSection />

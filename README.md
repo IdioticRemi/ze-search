@@ -30,6 +30,7 @@ ZE_PUBLIC_URL=http://localhost:8080 \
 | `ZE_LISTEN`          | `:8080`                 | Listen address.                                                                  |
 | `ZE_DATA_DIR`        | `./data`                | SQLite database location. Back up `ze-search.db`.                                |
 | `ZE_SEARXNG_URL`     |                         | Seeds the first SearXNG provider on an empty database.                           |
+| `ZE_SECRET_KEY`      |                         | Encrypts stored API keys (AI). Use `openssl rand -base64 32`; changing it means re-entering keys. |
 | `ZE_TRUSTED_PROXIES` |                         | CIDRs allowed to set identity headers (for the future `proxy` auth mode).        |
 
 SearXNG must have the `json` format enabled (`search.formats` in `settings.yml`).
