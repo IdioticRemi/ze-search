@@ -33,18 +33,15 @@ type Message struct {
 	Content string `json:"content"`
 }
 
-// ErrStatus is returned for non-2xx upstream responses.
+// ErrStatus is returned for non-2xx upstream responses. Error() carries only
+// the status code so it is always safe to log; Detail is the endpoint's own
+// message (API key redacted, truncated) for showing to the owner in the UI.
 type ErrStatus struct {
-	Code    int
-	Message string
+	Code   int
+	Detail string
 }
 
-func (e *ErrStatus) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("AI endpoint returned %d: %s", e.Code, e.Message)
-	}
-	return fmt.Sprintf("AI endpoint returned %d", e.Code)
-}
+func (e *ErrStatus) Error() string { return fmt.Sprintf("AI endpoint returned HTTP %d", e.Code) }
 
 // NewClient validates baseURL. timeout bounds the whole request including
 // streaming; zero means 2 minutes.
@@ -86,7 +83,7 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any) 
 	return req, nil
 }
 
-func statusError(res *http.Response) error {
+func (c *Client) statusError(res *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
 	var e struct {
 		Error any `json:"error"`
@@ -102,10 +99,12 @@ func statusError(res *http.Response) error {
 			}
 		}
 	}
-	if len(msg) > 300 {
-		msg = msg[:300] + "…"
+	// Redact before truncating so a key straddling the cut can't leak.
+	if c.apiKey != "" {
+		msg = strings.ReplaceAll(msg, c.apiKey, "[redacted]")
 	}
-	return &ErrStatus{Code: res.StatusCode, Message: msg}
+	msg = clip(oneLine(msg), 300)
+	return &ErrStatus{Code: res.StatusCode, Detail: msg}
 }
 
 // Models lists model IDs (GET {base}/models), sorted.
@@ -120,7 +119,7 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return nil, statusError(res)
+		return nil, c.statusError(res)
 	}
 	var out struct {
 		Data []struct {
@@ -179,7 +178,7 @@ func (c *Client) Stream(ctx context.Context, opts ChatOptions, msgs []Message, o
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return statusError(res)
+		return c.statusError(res)
 	}
 
 	// Some servers ignore stream=true and answer with a single JSON body.
@@ -206,16 +205,27 @@ type chatChunk struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
 
-// readSSE parses an OpenAI-style server-sent event stream.
+// ErrIncomplete means the stream ended without a completion marker
+// ([DONE] or a finish_reason), e.g. a proxy cut the connection cleanly.
+var ErrIncomplete = errors.New("the AI response ended before it was complete")
+
+// ErrUpstream is an error reported inside the stream by the endpoint. Its
+// text is never surfaced verbatim (it may echo the prompt or credentials).
+var ErrUpstream = errors.New("the AI endpoint reported an error")
+
+// readSSE parses an OpenAI-style server-sent event stream. It only returns
+// nil when the stream explicitly completed.
 func readSSE(r io.Reader, onDelta func(string) error) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	finished := false
 	for sc.Scan() {
 		line := sc.Text()
 		data, ok := strings.CutPrefix(line, "data:")
@@ -234,7 +244,7 @@ func readSSE(r io.Reader, onDelta func(string) error) error {
 			continue // tolerate vendor-specific non-JSON frames
 		}
 		if chunk.Error != nil {
-			return errors.New("AI endpoint error: " + chunk.Error.Message)
+			return ErrUpstream
 		}
 		for _, ch := range chunk.Choices {
 			if t := ch.Delta.Content; t != "" {
@@ -242,7 +252,16 @@ func readSSE(r io.Reader, onDelta func(string) error) error {
 					return err
 				}
 			}
+			if ch.FinishReason != nil && *ch.FinishReason != "" {
+				finished = true // some servers omit [DONE] after the final chunk
+			}
 		}
 	}
-	return sc.Err()
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	if !finished {
+		return ErrIncomplete
+	}
+	return nil
 }

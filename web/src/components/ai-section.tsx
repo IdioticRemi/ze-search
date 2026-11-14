@@ -48,6 +48,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
     mutationFn: (input: AIConfigInput) => putAIConfig(input),
     onSuccess: (next) => {
       qc.setQueryData(aiConfigQuery.queryKey, next);
+      qc.removeQueries({ queryKey: ["ai", "answer"] });
       setApiKey(undefined);
     },
   });

@@ -79,7 +79,7 @@ func TestClientModelsAndStream(t *testing.T) {
 	bad, _ := NewClient(srv.URL+"/v1", "wrong", time.Second)
 	_, err = bad.Models(context.Background())
 	var st *ErrStatus
-	if !errors.As(err, &st) || st.Code != 401 || st.Message != "bad key" {
+	if !errors.As(err, &st) || st.Code != 401 || st.Detail != "bad key" || strings.Contains(st.Error(), "bad key") {
 		t.Errorf("auth error = %v", err)
 	}
 }

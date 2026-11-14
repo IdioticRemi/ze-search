@@ -27,7 +27,11 @@ var (
 	ErrDisabled      = errors.New("AI answers are not enabled")
 	ErrNotConfigured = errors.New("AI endpoint or model is not configured")
 	ErrBusy          = errors.New("too many AI requests in progress")
+	// ErrKeyEndpointChanged: the endpoint changed but no key was given for it.
+	ErrKeyEndpointChanged = errors.New("the endpoint changed: enter the API key for the new endpoint, or remove the stored key")
 )
+
+func normalizeBase(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
 
 // settings is the persisted form (app_settings["ai"]).
 type settings struct {
@@ -90,8 +94,13 @@ func (s *Service) Update(ctx context.Context, in api.AIConfigInput) (api.AIConfi
 	next := s.cfg
 	s.mu.Unlock()
 
+	prevBase := next.BaseURL
 	next.Enabled = in.Enabled
-	next.BaseURL = strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+	next.BaseURL = normalizeBase(in.BaseURL)
+	if next.BaseURL != prevBase && next.APIKeySealed != "" && in.APIKey == nil {
+		// Never carry a key over to a different endpoint implicitly.
+		return api.AIConfig{}, ErrKeyEndpointChanged
+	}
 	next.Model = strings.TrimSpace(in.Model)
 	if in.MaxTokens < 0 || in.MaxTokens > 32000 {
 		return api.AIConfig{}, errors.New("max tokens must be between 0 and 32000")
@@ -146,15 +155,17 @@ func (s *Service) Models(ctx context.Context, req *api.AIModelsRequest) ([]strin
 	s.mu.RUnlock()
 	base := cfg.BaseURL
 	if req != nil && strings.TrimSpace(req.BaseURL) != "" {
-		base = req.BaseURL
+		base = normalizeBase(req.BaseURL)
 	}
 	if base == "" {
 		return nil, ErrNotConfigured
 	}
 	var key string
-	if req != nil && req.APIKey != nil {
+	switch {
+	case req != nil && req.APIKey != nil:
 		key = strings.TrimSpace(*req.APIKey)
-	} else {
+	case base == cfg.BaseURL:
+		// The stored key is only ever sent to the endpoint it was saved for.
 		k, err := s.storedKey(cfg)
 		if err != nil {
 			return nil, err
@@ -231,8 +242,13 @@ func (s *Service) Answer(ctx context.Context, question string, sources []Source,
 func cacheKey(cfg settings, question string, sources []Source) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s", cfg.BaseURL, cfg.Model, cfg.MaxTokens, strings.TrimSpace(question))
-	for _, src := range sources {
-		fmt.Fprintf(h, "\x00%s", src.URL)
+	// Key on the exact evidence given to the model, not just URLs: snippets
+	// change over time and different filters can return the same URLs.
+	for i, src := range sources {
+		if i >= MaxSources {
+			break
+		}
+		fmt.Fprintf(h, "\x00%s\x01%s\x01%s", src.URL, src.Title, src.Snippet)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

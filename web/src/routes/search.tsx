@@ -16,7 +16,7 @@ import {
 } from "../components/results";
 import { SearchBox } from "../components/search-box";
 import { ApiError } from "../lib/api";
-import { searchQuery, usePrefs } from "../lib/queries";
+import { prefsQuery, searchQuery, usePrefs } from "../lib/queries";
 import { searchRoute } from "../router";
 
 const TIME_OPTIONS = [
@@ -52,15 +52,23 @@ export function SearchPage() {
   const navigate = useNavigate();
   const prefs = usePrefs();
   const { q, time, page } = params;
-  const aiConfig = useQuery(aiConfigQuery).data;
+  const aiConfigQ = useQuery(aiConfigQuery);
+  const prefsQ = useQuery(prefsQuery);
+  const aiConfig = aiConfigQ.data;
   const aiReady = !!aiConfig?.enabled && !!aiConfig.model;
   // Manual "Ask AI" for queries that aren't questions, remembered per query.
   const [askedFor, setAskedFor] = useState<string | null>(null);
   const aiKey = `${q}|${time ?? ""}`;
-  const showAI =
-    aiReady &&
-    !page &&
-    (params.ai === "1" || (prefs.aiOnQuestion && isQuestion(q)) || askedFor === aiKey);
+  // The `?` trigger only fires once the saved preference is actually known:
+  // never on defaults while prefs load (or if they failed to load).
+  const autoQuestion = prefsQ.isSuccess && prefsQ.data.aiOnQuestion && isQuestion(q);
+  const showAI = aiReady && !page && (params.ai === "1" || autoQuestion || askedFor === aiKey);
+  // For queries that might get an AI panel, hold the results back until we
+  // know (two tiny local requests) so the panel never pops in above them.
+  const mayShowAI = !page && (params.ai === "1" || isQuestion(q));
+  const aiDecided =
+    !mayShowAI ||
+    ((aiConfigQ.isFetched || aiConfigQ.isError) && (prefsQ.isFetched || prefsQ.isError));
 
   const query = useQuery({
     ...searchQuery(params),
@@ -173,23 +181,24 @@ export function SearchPage() {
               ready={!!data && !isPlaceholderData}
               favicons={prefs.favicons}
               newTab={prefs.openInNewTab}
+              model={aiConfig?.model ?? ""}
             />
           )}
 
-          {data?.infobox && (
+          {data?.infobox && aiDecided && (
             <div className="mb-6 xl:hidden">
               <InfoboxCard box={data.infobox} newTab={prefs.openInNewTab} />
             </div>
           )}
 
           <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
-            {isPending && <ResultSkeleton />}
+            {(isPending || !aiDecided) && <ResultSkeleton />}
 
-            {error && !data && (
+            {error && !data && aiDecided && (
               <ErrorState message={errMsg} onRetry={() => void refetch()} retrying={isFetching} />
             )}
 
-            {data && (
+            {data && aiDecided && (
               <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
                 {data.corrections.length > 0 && (
                   <p className="text-[0.95rem] text-fg-soft">

@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { AIAnswerDelta, AIAnswerError, AIAnswerMeta } from "../gen/api";
 import { aiAnswerURL, getAIConfig, type SearchParams } from "./api";
@@ -18,25 +18,38 @@ export type AnswerState =
   | { status: "done"; meta: AIAnswerMeta; text: string }
   | { status: "error"; meta?: AIAnswerMeta; text: string; message: string };
 
-// Finished answers for this tab, so back/forward re-renders instantly
-// without a new request (the server also caches for 30 minutes).
-const finished = new Map<string, AnswerState>();
+// Finished answers live in the query cache (bounded by gcTime, keyed by URL
+// and model) so back/forward re-renders instantly. They are dropped together
+// with search results whenever settings change: see invalidateResults.
+const answerKey = (url: string, model: string) => ["ai", "answer", url, model] as const;
+
+/** Drops cached search results and AI answers (prefs, rules, providers or AI config changed). */
+export function invalidateResults(qc: QueryClient) {
+  qc.removeQueries({ queryKey: ["search"] });
+  qc.removeQueries({ queryKey: ["ai", "answer"] });
+}
 
 /**
  * Streams an AI answer over server-sent events once `enabled` is true.
- * `restart` re-runs it (retry). Closing/unmounting cancels the upstream call.
+ * Closing/unmounting cancels the upstream call. Never auto-reconnects:
+ * the stream is closed on done, on server "error" events and on transport
+ * errors alike, so a failure costs exactly one upstream request.
  */
-export function useAIAnswer(params: SearchParams, enabled: boolean) {
-  // Callers key the component by query, so `key` is stable for its lifetime.
-  const key = aiAnswerURL(params);
-  const [state, setState] = useState<AnswerState>(() => finished.get(key) ?? { status: "waiting" });
+export function useAIAnswer(params: SearchParams, enabled: boolean, model: string) {
+  const qc = useQueryClient();
+  // Callers key the component by query, so these are stable for its lifetime.
+  const url = aiAnswerURL(params);
+  const cacheKey = answerKey(url, model);
+  const [state, setState] = useState<AnswerState>(
+    () => qc.getQueryData<AnswerState>(cacheKey) ?? { status: "waiting" },
+  );
   const [attempt, setAttempt] = useState(0);
   const sourceRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
-    if (attempt === 0 && finished.has(key)) return; // initial state already holds it
-    const es = new EventSource(key);
+    if (attempt === 0 && qc.getQueryData(cacheKey)) return; // initial state already holds it
+    const es = new EventSource(url);
     sourceRef.current = es;
     let meta: AIAnswerMeta | undefined;
     let text = "";
@@ -55,11 +68,12 @@ export function useAIAnswer(params: SearchParams, enabled: boolean) {
       es.close();
       if (!meta) return;
       const done: AnswerState = { status: "done", meta, text };
-      finished.set(key, done);
+      qc.setQueryData(cacheKey, done);
       setState(done);
     });
+    // The server's "error" event and the browser's transport error share
+    // this event name; the former carries JSON data, the latter none.
     es.addEventListener("error", (e) => {
-      // Both server "error" events (with data) and transport errors land here.
       if (settled) return;
       settled = true;
       es.close();
@@ -78,12 +92,14 @@ export function useAIAnswer(params: SearchParams, enabled: boolean) {
       es.close();
       sourceRef.current = null;
     };
-  }, [key, enabled, attempt]);
+    // cacheKey is derived from url + model (both stable for this instance).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, model, enabled, attempt, qc]);
 
   return {
     state,
     retry: () => {
-      finished.delete(key);
+      qc.removeQueries({ queryKey: cacheKey, exact: true });
       setState({ status: "waiting" });
       setAttempt((a) => a + 1);
     },

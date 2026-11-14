@@ -15,6 +15,8 @@ const queryClient = new QueryClient({
 // Start loading preferences immediately; UI uses defaults until they arrive.
 void queryClient.prefetchQuery(prefsQuery);
 void queryClient.prefetchQuery(aiConfigQuery);
+// Finished AI answers stay replayable for back/forward for 30 minutes.
+queryClient.setQueryDefaults(["ai", "answer"], { gcTime: 30 * 60_000 });
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

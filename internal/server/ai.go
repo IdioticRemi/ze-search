@@ -47,7 +47,17 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 	}
 	models, err := s.ai.Models(r.Context(), &in)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "models_failed", err.Error())
+		msg := "Couldn't list models: check the endpoint URL."
+		var st *ai.ErrStatus
+		switch {
+		case errors.As(err, &st):
+			msg = statusMessage(st)
+		case errors.Is(err, ai.ErrNotConfigured):
+			msg = "Enter an endpoint URL first."
+		case errors.Is(err, secrets.ErrDecrypt):
+			msg = "The stored API key can't be decrypted; enter it again."
+		}
+		writeError(w, http.StatusBadGateway, "models_failed", msg)
 		return
 	}
 	writeJSON(w, http.StatusOK, api.AIModelsResponse{Models: models})
@@ -120,19 +130,53 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		return // client went away; the upstream request was cancelled with it
 	}
 	if err != nil {
-		slog.Warn("ai answer failed", "err", err) // never log the question or answer
-		code, msg := "ai_failed", "The AI endpoint failed: "+err.Error()
-		var st *ai.ErrStatus
-		switch {
-		case errors.Is(err, ai.ErrBusy):
-			code, msg = "ai_busy", "Too many AI requests right now. Try again in a moment."
-		case errors.As(err, &st) && (st.Code == 401 || st.Code == 403):
-			code, msg = "ai_auth", "The AI endpoint rejected the API key. Check it in Settings → AI."
-		case errors.As(err, &st) && st.Code == 429:
-			code, msg = "ai_rate_limited", "The AI endpoint is rate limiting requests. Try again later."
-		}
+		code, msg := classifyAIError(err)
+		// Only the classification is logged: upstream text can echo the
+		// question, the answer or credentials.
+		slog.Warn("ai answer failed", "code", code, "status", aiStatus(err))
 		send("error", api.AIAnswerError{Code: code, Message: msg})
 		return
 	}
 	send("done", struct{}{})
+}
+
+// classifyAIError maps errors to a stable code and a message that is safe
+// to show (never raw upstream text, except a redacted status detail).
+func classifyAIError(err error) (code, msg string) {
+	var st *ai.ErrStatus
+	switch {
+	case errors.Is(err, ai.ErrBusy):
+		return "ai_busy", "Too many AI requests right now. Try again in a moment."
+	case errors.Is(err, ai.ErrIncomplete):
+		return "ai_incomplete", "The AI response was cut off before it finished."
+	case errors.Is(err, ai.ErrUpstream):
+		return "ai_upstream", "The AI endpoint reported an error while answering."
+	case errors.Is(err, context.DeadlineExceeded):
+		return "ai_timeout", "The AI endpoint took too long to answer."
+	case errors.As(err, &st) && (st.Code == 401 || st.Code == 403):
+		return "ai_auth", "The AI endpoint rejected the API key. Check it in Settings → AI answers."
+	case errors.As(err, &st) && st.Code == 429:
+		return "ai_rate_limited", "The AI endpoint is rate limiting requests. Try again later."
+	case errors.As(err, &st):
+		return "ai_status", statusMessage(st)
+	case errors.Is(err, secrets.ErrDecrypt), errors.Is(err, secrets.ErrNoKey):
+		return "ai_key", "The stored API key can't be used. Re-enter it in Settings → AI answers."
+	default:
+		return "ai_failed", "Couldn't reach the AI endpoint."
+	}
+}
+
+func statusMessage(st *ai.ErrStatus) string {
+	if st.Detail != "" {
+		return fmt.Sprintf("The AI endpoint returned HTTP %d: %s", st.Code, st.Detail)
+	}
+	return fmt.Sprintf("The AI endpoint returned HTTP %d.", st.Code)
+}
+
+func aiStatus(err error) int {
+	var st *ai.ErrStatus
+	if errors.As(err, &st) {
+		return st.Code
+	}
+	return 0
 }

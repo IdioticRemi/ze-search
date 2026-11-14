@@ -1,3 +1,4 @@
+import { invalidateResults } from "../lib/ai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
@@ -48,7 +49,7 @@ function useProviderMutation<T>(fn: (v: T) => Promise<ProvidersResponse>) {
     onSuccess: (data) => {
       qc.setQueryData(KEY, data);
       // Provider changes invalidate cached result pages.
-      qc.removeQueries({ queryKey: ["search"] });
+      invalidateResults(qc);
     },
   });
 }

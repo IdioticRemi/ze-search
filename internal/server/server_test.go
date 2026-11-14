@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -318,5 +319,33 @@ func TestAIBangRedirect(t *testing.T) {
 	w := do(h, "GET", "/search?q=%21ai+why+is+the+sky+blue", "", nil)
 	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&q=why+is+the+sky+blue" {
 		t.Fatalf("got %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestAIFailuresNeverLogPrivateData(t *testing.T) {
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+
+	h, _, _ := newTestServer(t)
+	// The endpoint echoes the user's question back in its error.
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, `{"error":{"message":"bad prompt: `+strings.ReplaceAll(string(body), `"`, `'`)+`"}}`)
+	}))
+	defer llm.Close()
+	do(h, "PUT", "/api/ai/config", `{"enabled":true,"baseUrl":"`+llm.URL+`/v1","model":"m","maxTokens":0}`, sameOriginHdr)
+
+	w := do(h, "GET", "/api/ai/answer?q=my+very+private+question%3F", "", nil)
+	if !strings.Contains(w.Body.String(), "event: error") {
+		t.Fatalf("expected an error event:\n%s", w.Body)
+	}
+	if strings.Contains(logs.String(), "private question") {
+		t.Errorf("question leaked into logs:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "code=ai_status") {
+		t.Errorf("failure should still be logged by classification:\n%s", logs.String())
 	}
 }

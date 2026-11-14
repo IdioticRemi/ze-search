@@ -1,3 +1,4 @@
+import { invalidateResults } from "./ai";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Prefs } from "../gen/api";
 import { ApiError, fetchSearch, getPrefs, putPrefs, type SearchParams } from "./api";
@@ -48,7 +49,7 @@ export function useUpdatePrefs() {
     onSuccess: (saved) => {
       qc.setQueryData(prefsQuery.queryKey, saved);
       // Safe search / language change results.
-      qc.removeQueries({ queryKey: ["search"] });
+      invalidateResults(qc);
     },
   });
 }

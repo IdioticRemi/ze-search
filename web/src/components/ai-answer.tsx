@@ -17,13 +17,15 @@ export function AIAnswer({
   ready,
   favicons,
   newTab,
+  model,
 }: {
   params: SearchParams;
   ready: boolean;
   favicons: boolean;
   newTab: boolean;
+  model: string;
 }) {
-  const { state, retry, stop } = useAIAnswer(params, ready);
+  const { state, retry, stop } = useAIAnswer(params, ready, model);
   const [expanded, setExpanded] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
@@ -65,19 +67,21 @@ export function AIAnswer({
         </span>
       </header>
 
+      {/* Every row below has a fixed height in the collapsed state, so the
+          panel's footprint never changes on its own (no layout shift for the
+          results below). Only the user expanding it changes its height. */}
       <div
         ref={bodyRef}
         className={[
           "relative overflow-hidden text-[0.97rem] leading-[1.6rem] text-fg-soft",
-          // Fixed height while waiting/streaming (no layout shift); after that
-          // collapse long answers, or shrink once to fit short ones.
-          busy ? "h-[10.5rem]" : expanded ? "" : "max-h-[10.5rem]",
+          expanded ? "min-h-[10.5rem]" : "h-[10.5rem]",
         ].join(" ")}
       >
         {state.status === "waiting" ? (
           <AnswerSkeleton label={ready ? "Thinking…" : "Waiting for results…"} />
         ) : (
-          <div className="space-y-2.5" aria-live="polite">
+          // Announce only completion/errors, not every streamed token.
+          <div className="space-y-2.5" aria-live="off">
             {blocks.map((b, i) =>
               b.t === "p" ? (
                 <p key={i}>{renderInline(b.parts, sources, newTab)}</p>
@@ -95,6 +99,11 @@ export function AIAnswer({
                 className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-muted align-[-2px]"
               />
             )}
+            {state.status === "error" && (
+              <p role="alert" className="text-sm text-danger">
+                {state.message}
+              </p>
+            )}
           </div>
         )}
         {!expanded && overflows && (
@@ -104,31 +113,33 @@ export function AIAnswer({
           />
         )}
       </div>
+      <p className="sr-only" role="status">
+        {state.status === "done" ? "AI answer ready." : ""}
+      </p>
 
-      {state.status === "error" && (
-        <p role="alert" className="mt-2 text-sm text-danger">
-          {state.message}
-        </p>
-      )}
+      <div className="mt-1 flex h-9 items-center gap-3">
+        {!busy && (overflows || expanded) && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={expanded}
+            className="inline-flex h-9 items-center gap-1 rounded-lg px-1 text-sm font-medium text-link hover:underline"
+          >
+            {expanded ? "Show less" : "Show more"}
+            <ChevronDown
+              aria-hidden
+              className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`}
+            />
+          </button>
+        )}
+        <span className="ml-auto truncate text-[0.72rem] text-muted">
+          AI can be wrong. Check the sources.
+        </span>
+      </div>
 
-      {!busy && (overflows || expanded) && (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          aria-expanded={expanded}
-          className="mt-1 inline-flex h-9 items-center gap-1 rounded-lg px-1 text-sm font-medium text-link hover:underline"
-        >
-          {expanded ? "Show less" : "Show more"}
-          <ChevronDown
-            aria-hidden
-            className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`}
-          />
-        </button>
-      )}
-
-      <footer className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
+      <footer className="flex h-10 items-center gap-1.5 overflow-x-auto border-t border-line pt-2 [scrollbar-width:none]">
         {sources.length === 0 ? (
-          <span className="h-7 text-[0.75rem] text-muted">Sources appear here</span>
+          <span className="text-[0.75rem] text-muted">Sources appear here</span>
         ) : (
           sources.map((s) => (
             <a
@@ -136,7 +147,7 @@ export function AIAnswer({
               href={s.url}
               {...linkProps(newTab)}
               title={s.title}
-              className="inline-flex h-7 max-w-[12rem] items-center gap-1.5 rounded-md border border-line px-1.5 text-[0.75rem] text-fg-soft hover:border-line-strong hover:text-fg"
+              className="inline-flex h-7 max-w-[12rem] shrink-0 items-center gap-1.5 rounded-md border border-line px-1.5 text-[0.75rem] text-fg-soft hover:border-line-strong hover:text-fg"
             >
               <span className="font-mono text-muted">{s.n}</span>
               <Favicon host={s.host} enabled={favicons} size="sm" />
@@ -144,9 +155,6 @@ export function AIAnswer({
             </a>
           ))
         )}
-        <span className="ml-auto text-[0.72rem] text-muted">
-          AI can be wrong. Check the sources.
-        </span>
       </footer>
     </section>
   );

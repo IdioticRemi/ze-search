@@ -1,3 +1,4 @@
+import { invalidateResults } from "../lib/ai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -260,7 +261,7 @@ function DomainsSection() {
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["domain-rules"] });
     // Rules are applied server-side; cached result pages must refresh.
-    qc.removeQueries({ queryKey: ["search"] });
+    invalidateResults(qc);
   };
   const add = useMutation({
     mutationFn: createDomainRule,
