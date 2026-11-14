@@ -42,6 +42,7 @@ Images are published to `ghcr.io/idioticremi/ze-search` (linux/amd64) by CI afte
 
 - Data lives in `/data` (`ze-search.db`). The container runs as uid 65532, so chown bind mounts to `65532:65532`.
 - Container health check: `/ze-search healthcheck`. Version: `/ze-search version`.
+- GHCR creates packages as **private**. After the first publish, set it to Public once (GitHub → Packages → ze-search → Package settings → Change visibility). Otherwise anonymous pulls fail.
 
 ### Use it as your default search engine
 
