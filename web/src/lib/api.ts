@@ -1,0 +1,146 @@
+import type {
+  Bang,
+  BangInput,
+  ProviderInput,
+  ProvidersResponse,
+  ProviderTestResult,
+  DomainRule,
+  DomainRuleInput,
+  ErrorResponse,
+  Prefs,
+  SearchResponse,
+} from "../gen/api";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const networkError = () =>
+  new ApiError(0, "network", "Can't reach ze-search. Check your connection and try again.");
+
+async function parse<T>(res: Response): Promise<T> {
+  if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T;
+  let body: Partial<ErrorResponse> = {};
+  try {
+    body = (await res.json()) as ErrorResponse;
+  } catch {
+    // non-JSON error body (e.g. reverse proxy page)
+  }
+  throw new ApiError(res.status, body.code ?? `http_${res.status}`, body.error ?? res.statusText);
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (init.body) headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw networkError();
+  }
+  return parse<T>(res);
+}
+
+// ---- search ----
+
+export type SearchParams = { q: string; page?: string; time?: string };
+
+declare global {
+  interface Window {
+    /** Set by the inline boot script in index.html on direct /search loads. */
+    __zeBoot?: { search: string; res: Promise<Response> };
+  }
+}
+
+/** Consumes the request the boot script started, if it matches exactly. */
+function takeBootRequest(p: SearchParams): Promise<Response> | undefined {
+  const boot = window.__zeBoot;
+  if (!boot) return undefined;
+  window.__zeBoot = undefined;
+  const b = new URLSearchParams(boot.search);
+  const same =
+    b.get("q") === p.q &&
+    (b.get("page") ?? "") === (p.page ?? "") &&
+    (b.get("time") ?? "") === (p.time ?? "");
+  return same ? boot.res : undefined;
+}
+
+export function searchQueryString(p: SearchParams): string {
+  const qs = new URLSearchParams({ q: p.q });
+  if (p.page) qs.set("page", p.page);
+  if (p.time) qs.set("time", p.time);
+  return qs.toString();
+}
+
+export async function fetchSearch(p: SearchParams, signal?: AbortSignal): Promise<SearchResponse> {
+  const boot = takeBootRequest(p);
+  if (boot) {
+    let res: Response;
+    try {
+      res = await boot;
+    } catch {
+      throw networkError();
+    }
+    return parse<SearchResponse>(res);
+  }
+  return request<SearchResponse>(`/api/search?${searchQueryString(p)}`, { signal });
+}
+
+export async function fetchSuggestions(q: string, signal?: AbortSignal): Promise<string[]> {
+  const res = await request<[string, string[]]>(`/suggest?q=${encodeURIComponent(q)}`, { signal });
+  return Array.isArray(res?.[1]) ? res[1] : [];
+}
+
+// ---- settings ----
+
+export const getPrefs = () => request<Prefs>("/api/prefs");
+export const putPrefs = (p: Prefs) =>
+  request<Prefs>("/api/prefs", { method: "PUT", body: JSON.stringify(p) });
+
+export const listDomainRules = () => request<DomainRule[]>("/api/domain-rules");
+export const createDomainRule = (r: DomainRuleInput) =>
+  request<DomainRule>("/api/domain-rules", { method: "POST", body: JSON.stringify(r) });
+export const deleteDomainRule = (id: number) =>
+  request<void>(`/api/domain-rules/${id}`, { method: "DELETE" });
+
+export const searchBangs = (q: string, limit = 8, signal?: AbortSignal) =>
+  request<Bang[]>(`/api/bangs?q=${encodeURIComponent(q)}&limit=${limit}`, { signal });
+export const listCustomBangs = () => request<Bang[]>("/api/bangs/custom");
+export const putCustomBang = (b: BangInput) =>
+  request<Bang[]>("/api/bangs/custom", { method: "PUT", body: JSON.stringify(b) });
+export const deleteCustomBang = (trigger: string) =>
+  request<void>(`/api/bangs/custom/${encodeURIComponent(trigger)}`, { method: "DELETE" });
+
+// ---- providers ----
+
+export const listProviders = () => request<ProvidersResponse>("/api/providers");
+export const createProvider = (p: ProviderInput) =>
+  request<ProvidersResponse>("/api/providers", { method: "POST", body: JSON.stringify(p) });
+export const updateProvider = (id: number, p: ProviderInput) =>
+  request<ProvidersResponse>(`/api/providers/${id}`, { method: "PUT", body: JSON.stringify(p) });
+export const deleteProvider = (id: number) =>
+  request<ProvidersResponse>(`/api/providers/${id}`, { method: "DELETE" });
+export const reorderProviders = (ids: number[]) =>
+  request<ProvidersResponse>("/api/providers/order", {
+    method: "PUT",
+    body: JSON.stringify({ ids }),
+  });
+export const testProvider = (p: ProviderInput & { id?: number }) =>
+  request<ProviderTestResult>("/api/providers/test", { method: "POST", body: JSON.stringify(p) });
+
+/** Resolves an exact bang trigger (or alias); null when unknown. */
+export async function lookupBang(trigger: string, signal?: AbortSignal): Promise<Bang | null> {
+  try {
+    return await request<Bang>(`/api/bangs/lookup?t=${encodeURIComponent(trigger)}`, { signal });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}

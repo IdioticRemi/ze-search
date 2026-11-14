@@ -1,0 +1,228 @@
+import { Link } from "@tanstack/react-router";
+import { AlertTriangle, ArrowLeft, ArrowRight, RotateCw } from "lucide-react";
+import { useId, useState } from "react";
+import type { Answer, Degraded, Infobox, Result } from "../gen/api";
+import { formatPublished, highlight } from "../lib/format";
+import { linkProps } from "../lib/links";
+import { Favicon } from "./favicon";
+
+/** Upstream engines that returned this result, across all providers. */
+function engines(r: Result): string[] {
+  return [...new Set(r.sources.flatMap((s) => (s.engines?.length ? s.engines : [s.provider])))];
+}
+
+export function ResultItem({
+  result,
+  query,
+  favicons,
+  newTab,
+}: {
+  result: Result;
+  query: string;
+  favicons: boolean;
+  newTab: boolean;
+}) {
+  const [showSources, setShowSources] = useState(false);
+  const sourcesId = useId();
+  const published = result.published ? formatPublished(result.published) : "";
+  const path = result.displayUrl.startsWith(result.host)
+    ? result.displayUrl.slice(result.host.length)
+    : "";
+  const src = engines(result);
+
+  return (
+    <article
+      data-result
+      className={[
+        "group/result relative -mx-3 rounded-xl px-3 py-2.5 transition-colors",
+        "hover:bg-hover has-[[data-result-link]:focus-visible]:bg-hover",
+        // Keyboard selection rail (j/k or Tab).
+        "before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-accent before:opacity-0",
+        "has-[[data-result-link]:focus-visible]:before:opacity-100",
+      ].join(" ")}
+    >
+      {/* Metadata + title form the click target; the snippet stays selectable. */}
+      <div className="relative">
+        <div className="mb-1 flex min-w-0 items-center gap-2 text-[0.8125rem] leading-[1.125rem]">
+          <Favicon host={result.host} enabled={favicons} size="sm" />
+          <span className="shrink-0 font-medium text-fg-soft">{result.host}</span>
+          {path && <span className="min-w-0 truncate text-muted">{path}</span>}
+          {src.length > 1 && (
+            <button
+              type="button"
+              aria-expanded={showSources}
+              aria-controls={sourcesId}
+              onClick={() => setShowSources((v) => !v)}
+              className="relative z-10 ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-[0.75rem] text-muted hover:bg-raised hover:text-fg"
+            >
+              {`${src.length} sources`}
+            </button>
+          )}
+        </div>
+        <h2 className="text-[1.125rem] leading-[1.5625rem] font-medium text-pretty sm:text-[1.25rem] sm:leading-[1.6875rem]">
+          <a
+            href={result.url}
+            {...linkProps(newTab)}
+            data-result-link
+            className="text-link decoration-1 underline-offset-[3px] visited:text-visited group-hover/result:underline focus-visible:underline focus-visible:outline-none after:absolute after:inset-0"
+          >
+            {result.title}
+          </a>
+        </h2>
+      </div>
+      {showSources && (
+        <p id={sourcesId} className="mt-1 font-mono text-[0.75rem] text-muted">
+          via {src.join(" · ")}
+        </p>
+      )}
+      {(result.snippet || published) && (
+        <p className="mt-1 line-clamp-3 text-base leading-[1.5625rem] text-fg-soft">
+          {published && <span className="text-muted">{published} — </span>}
+          {highlight(result.snippet, query).map((s, i) =>
+            s.hit ? (
+              <b key={i} className="font-semibold text-mark">
+                {s.text}
+              </b>
+            ) : (
+              <span key={i}>{s.text}</span>
+            ),
+          )}
+        </p>
+      )}
+    </article>
+  );
+}
+
+export function ResultSkeleton() {
+  return (
+    <div className="flex flex-col gap-(--ze-result-gap) py-2.5" aria-hidden>
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i} className="animate-pulse">
+          <div className="mb-2 flex items-center gap-2">
+            <div className="size-5 rounded-md bg-raised" />
+            <div className="h-3 w-40 rounded bg-raised" />
+          </div>
+          <div className="mb-2.5 h-5 w-[min(30rem,85%)] rounded bg-raised" />
+          <div className="mb-2 h-3.5 w-full rounded bg-raised" />
+          <div className="h-3.5 w-2/3 rounded bg-raised" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function AnswerCard({ answers }: { answers: Answer[] }) {
+  return (
+    <section aria-label="Answer" className="rounded-xl border border-line bg-surface px-5 py-4">
+      {answers.map((a, i) => (
+        <p key={i} className="text-[1.15rem] font-medium break-words text-fg">
+          {a.url ? (
+            <a href={a.url} rel="noreferrer" className="hover:underline">
+              {a.text}
+            </a>
+          ) : (
+            a.text
+          )}
+        </p>
+      ))}
+    </section>
+  );
+}
+
+export function InfoboxCard({ box, newTab }: { box: Infobox; newTab: boolean }) {
+  return (
+    <aside aria-label={box.title} className="rounded-xl border border-line bg-surface p-5">
+      <h2 className="text-lg font-semibold text-fg">{box.title}</h2>
+      {box.content && (
+        <p className="mt-2 line-clamp-[8] text-[0.9rem] leading-relaxed text-fg-soft">
+          {box.content}
+        </p>
+      )}
+      {box.links && box.links.length > 0 && (
+        <ul className="mt-4 flex flex-wrap gap-1.5">
+          {box.links.slice(0, 8).map((l) => (
+            <li key={l.url}>
+              <a
+                href={l.url}
+                {...linkProps(newTab)}
+                className="inline-block rounded-full border border-line px-2.5 py-1 text-[0.8rem] text-fg-soft hover:border-line-strong hover:text-fg"
+              >
+                {l.title}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </aside>
+  );
+}
+
+export function DegradedNote({ items }: { items: Degraded[] }) {
+  if (items.length === 0) return null;
+  const names = items.map(
+    (d) => `${d.engine ?? d.provider}${d.reason ? ` (${d.reason.toLowerCase()})` : ""}`,
+  );
+  return (
+    <p className="flex items-start gap-2 text-[0.8rem] text-muted">
+      <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+      <span>Some sources didn't respond: {names.join(", ")}.</span>
+    </p>
+  );
+}
+
+export function Pager({
+  q,
+  time,
+  prev,
+  next,
+}: {
+  q: string;
+  time?: string;
+  prev?: string;
+  next?: string;
+}) {
+  if (!prev && !next) return null;
+  const cls =
+    "inline-flex h-10 items-center gap-2 rounded-xl border border-line bg-surface px-4 text-sm font-medium text-fg-soft hover:border-line-strong hover:text-fg";
+  return (
+    <nav aria-label="Pagination" className="flex items-center justify-between gap-3">
+      {prev ? (
+        <Link to="/search" search={{ q, time, page: prev }} className={cls} rel="prev">
+          <ArrowLeft aria-hidden className="size-4" /> Previous
+        </Link>
+      ) : (
+        <span />
+      )}
+      {next && (
+        <Link to="/search" search={{ q, time, page: next }} className={cls} rel="next">
+          Next <ArrowRight aria-hidden className="size-4" />
+        </Link>
+      )}
+    </nav>
+  );
+}
+
+export function ErrorState({
+  message,
+  onRetry,
+  retrying,
+}: {
+  message: string;
+  onRetry: () => void;
+  retrying: boolean;
+}) {
+  return (
+    <div role="alert" className="rounded-xl border border-line bg-surface px-5 py-6">
+      <p className="font-medium text-fg">Search is unavailable right now</p>
+      <p className="mt-1 text-sm text-muted">{message}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        disabled={retrying}
+        className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60"
+      >
+        <RotateCw aria-hidden className={`size-4 ${retrying ? "animate-spin" : ""}`} /> Try again
+      </button>
+    </div>
+  );
+}

@@ -1,0 +1,140 @@
+@import "tailwindcss";
+/* Self-hosted variable fonts (OFL). unicode-range means only the subsets a
+   page actually uses are downloaded. */
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans:
+    "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", "Cascadia Code", Menlo, monospace;
+
+  --color-bg: var(--ze-bg);
+  --color-surface: var(--ze-surface);
+  --color-raised: var(--ze-raised);
+  --color-hover: var(--ze-hover);
+  --color-line: var(--ze-line);
+  --color-line-strong: var(--ze-line-strong);
+  --color-fg: var(--ze-fg);
+  --color-fg-soft: var(--ze-fg-soft);
+  --color-muted: var(--ze-muted);
+  --color-link: var(--ze-link);
+  --color-visited: var(--ze-visited);
+  --color-accent: var(--ze-accent);
+  --color-on-accent: var(--ze-on-accent);
+  --color-mark: var(--ze-mark);
+  --color-danger: var(--ze-danger);
+  --color-warn: var(--ze-warn);
+  --color-ok: var(--ze-ok);
+}
+
+/* Tokens agreed in design review: cool-neutral greys, vermilion brand accent
+   used sparingly, quiet blue for result titles (scan-ability), violet visited. */
+:root {
+  --ze-bg: oklch(0.985 0.003 85);
+  --ze-surface: oklch(1 0 0);
+  --ze-raised: oklch(0.965 0.004 260);
+  --ze-hover: oklch(0.955 0.005 260);
+  --ze-line: oklch(0.905 0.005 260);
+  --ze-line-strong: oklch(0.86 0.006 260);
+  --ze-fg: oklch(0.23 0.008 260);
+  --ze-fg-soft: oklch(0.36 0.01 260);
+  --ze-muted: oklch(0.49 0.012 260);
+  --ze-link: oklch(0.48 0.14 255);
+  --ze-visited: oklch(0.48 0.14 300);
+  --ze-accent: oklch(0.56 0.2 30);
+  --ze-on-accent: oklch(1 0 0);
+  --ze-mark: oklch(0.2 0.008 260);
+  --ze-danger: oklch(0.52 0.19 27);
+  --ze-warn: oklch(0.6 0.14 70);
+  --ze-ok: oklch(0.55 0.14 150);
+  --ze-shadow-sm: 0 1px 2px oklch(0.2 0.01 260 / 0.05);
+  --ze-shadow-lg: 0 12px 32px -14px oklch(0.2 0.01 260 / 0.25);
+  --ze-result-gap: 1.75rem;
+  color-scheme: light;
+}
+
+.dark {
+  --ze-bg: oklch(0.17 0.006 260);
+  --ze-surface: oklch(0.21 0.006 260);
+  --ze-raised: oklch(0.235 0.007 260);
+  --ze-hover: oklch(0.215 0.007 260);
+  --ze-line: oklch(0.27 0.008 260);
+  --ze-line-strong: oklch(0.33 0.008 260);
+  --ze-fg: oklch(0.94 0.005 260);
+  --ze-fg-soft: oklch(0.82 0.008 260);
+  --ze-muted: oklch(0.69 0.012 260);
+  --ze-link: oklch(0.78 0.1 255);
+  --ze-visited: oklch(0.74 0.1 300);
+  --ze-accent: oklch(0.66 0.19 30);
+  --ze-on-accent: oklch(1 0 0);
+  --ze-mark: oklch(0.98 0 0);
+  --ze-danger: oklch(0.7 0.16 25);
+  --ze-warn: oklch(0.8 0.14 80);
+  --ze-ok: oklch(0.75 0.15 150);
+  --ze-shadow-sm: 0 1px 2px oklch(0 0 0 / 0.3);
+  --ze-shadow-lg: 0 16px 40px -14px oklch(0 0 0 / 0.65);
+  color-scheme: dark;
+}
+
+/* OLED black: true-black canvas, surfaces separated by hairlines rather than
+   fills, so most of the screen stays fully off on OLED panels. */
+.dark.black {
+  --ze-bg: oklch(0 0 0);
+  --ze-surface: oklch(0.135 0.003 260);
+  --ze-raised: oklch(0.18 0.004 260);
+  --ze-hover: oklch(0.15 0.004 260);
+  --ze-line: oklch(0.23 0.005 260);
+  --ze-line-strong: oklch(0.3 0.006 260);
+  --ze-shadow-sm: 0 0 0 transparent;
+  --ze-shadow-lg: 0 16px 40px -14px oklch(0 0 0 / 0.9);
+}
+
+[data-density="compact"] {
+  --ze-result-gap: 1rem;
+}
+
+@layer base {
+  html {
+    background: var(--ze-bg);
+    color: var(--ze-fg);
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    font-feature-settings: "ss01", "cv11";
+  }
+
+  body {
+    font-family: var(--font-sans);
+    min-height: 100dvh;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--ze-link) 28%, transparent);
+  }
+
+  /* In @layer base so utilities (e.g. on the search input) can override it. */
+  :focus-visible {
+    outline: 2px solid var(--ze-link);
+    outline-offset: 2px;
+  }
+
+  /* Native search input chrome is inconsistent; we draw our own clear button. */
+  input[type="search"]::-webkit-search-cancel-button,
+  input[type="search"]::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

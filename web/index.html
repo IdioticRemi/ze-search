@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fafaf9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>ze-search</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link
+      rel="search"
+      type="application/opensearchdescription+xml"
+      title="ze-search"
+      href="/opensearch.xml"
+    />
+    <!-- Allowed by CSP hash (computed by the Go server). Applies the device theme
+         before first paint and starts the search request in parallel with the bundle. -->
+    <script id="ze-boot">
+      (function () {
+        try {
+          var t = localStorage.getItem("ze.theme") || "system",
+            d = localStorage.getItem("ze.density") || "comfortable",
+            e = document.documentElement;
+          if (
+            t === "dark" ||
+            t === "black" ||
+            (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
+          )
+            e.classList.add("dark");
+          if (t === "black") e.classList.add("black");
+          e.dataset.density = d;
+        } catch (_) {}
+        var l = location;
+        if (l.pathname === "/search" && /[?&]q=[^&]/.test(l.search)) {
+          var p = fetch("/api/search" + l.search, { headers: { Accept: "application/json" } });
+          p.catch(function () {});
+          window.__zeBoot = { search: l.search, res: p };
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

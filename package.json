@@ -1,0 +1,29 @@
+{
+  "name": "ze-search",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "vp config --no-agent",
+    "gen": "go tool tygo generate",
+    "dev:server": "go run ./cmd/ze-search",
+    "dev:web": "vp run --filter web dev",
+    "build:web": "vp run --filter web build",
+    "build:server": "go build -trimpath -ldflags=\"-s -w\" -o bin/ze-search ./cmd/ze-search",
+    "build": "vp run gen && vp run build:web && vp run build:server",
+    "check:go": "go run ./tools/gofmt-check cmd internal tools && go vet ./... && go tool staticcheck ./... && go test ./...",
+    "check:web": "vp run --filter web check",
+    "check:gen": "go tool tygo generate && git diff --exit-code -- web/src/gen",
+    "check": "vp run check:gen && vp run check:go && vp run check:web"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.18.0",
+      "onFail": "download"
+    }
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  }
+}

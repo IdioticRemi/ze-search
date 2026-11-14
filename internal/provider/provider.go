@@ -1,0 +1,130 @@
+// Package provider defines the contract between the search service and the
+// concrete provider implementations (SearXNG today; YouTube, Spotify, ...
+// later). Provider *types* are compiled in and registered here; provider
+// *instances* are configured rows in the database.
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/zefoks/ze-search/internal/api"
+)
+
+type Vertical string
+
+const (
+	VerticalWeb Vertical = "web"
+)
+
+type Query struct {
+	Text     string
+	Vertical Vertical
+	// Cursor is the opaque continuation token from a previous Response.
+	// Empty means the first page.
+	Cursor     string
+	Language   string // BCP 47 tag or "auto"
+	SafeSearch int    // 0 off, 1 moderate, 2 strict
+	TimeRange  api.TimeRange
+}
+
+type Response struct {
+	Results     []api.Result
+	Answers     []api.Answer
+	Infobox     *api.Infobox
+	Suggestions []string
+	Corrections []string
+	// Degraded lists upstream engines that failed while the provider as a
+	// whole still answered.
+	Degraded []api.Degraded
+	Next     string
+	Prev     string
+}
+
+// Provider is one configured search source.
+type Provider interface {
+	Verticals() []Vertical
+	Search(ctx context.Context, q Query) (*Response, error)
+}
+
+// Suggester is optionally implemented by providers that offer autocomplete.
+type Suggester interface {
+	Suggest(ctx context.Context, text string) ([]string, error)
+}
+
+// RateLimitedError reports an upstream quota or rate limit. Callers must not
+// retry before RetryAfter.
+type RateLimitedError struct {
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitedError) Error() string {
+	return fmt.Sprintf("rate limited (retry after %s)", e.RetryAfter)
+}
+
+// ErrUnavailable wraps transport-level failures (timeouts, 5xx, refused).
+var ErrUnavailable = errors.New("provider unavailable")
+
+// Instance is the runtime view of a configured provider.
+type Instance struct {
+	ID       int64
+	Name     string
+	Type     string
+	Provider Provider
+}
+
+// Tester is optionally implemented by providers that can verify their
+// configuration with a cheap, explicit check.
+type Tester interface {
+	Test(ctx context.Context) (*api.ProviderTestResult, error)
+}
+
+// Factory builds a provider from its stored config and secrets JSON.
+type Factory func(config, secrets json.RawMessage) (Provider, error)
+
+type registration struct {
+	info    api.ProviderType
+	factory Factory
+}
+
+var (
+	mu       sync.RWMutex
+	registry = map[string]registration{}
+)
+
+// Register makes a provider type available. Call it from an init function.
+func Register(info api.ProviderType, f Factory) {
+	mu.Lock()
+	defer mu.Unlock()
+	if _, dup := registry[info.Type]; dup {
+		panic("provider: duplicate type " + info.Type)
+	}
+	registry[info.Type] = registration{info, f}
+}
+
+func New(typ string, config, secrets json.RawMessage) (Provider, error) {
+	mu.RLock()
+	r, ok := registry[typ]
+	mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("unknown provider type %q", typ)
+	}
+	return r.factory(config, secrets)
+}
+
+// Types lists registered provider types, sorted by name.
+func Types() []api.ProviderType {
+	mu.RLock()
+	defer mu.RUnlock()
+	out := make([]api.ProviderType, 0, len(registry))
+	for _, r := range registry {
+		out = append(out, r.info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}

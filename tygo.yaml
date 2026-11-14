@@ -1,0 +1,5 @@
+packages:
+  - path: "github.com/zefoks/ze-search/internal/api"
+    output_path: "web/src/gen/api.ts"
+    type_mappings:
+      time.Time: "string /* RFC3339 */"

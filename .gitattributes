@@ -1,0 +1,7 @@
+# Keep LF everywhere: gofmt, the codegen drift check and shell hooks require it,
+# and Windows checkouts with core.autocrlf=true would otherwise get CRLF.
+* text=auto eol=lf
+*.gz binary
+*.png binary
+*.ico binary
+*.woff2 binary

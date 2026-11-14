@@ -1,0 +1,272 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/zefoks/ze-search/internal/api"
+	"github.com/zefoks/ze-search/internal/config"
+	"github.com/zefoks/ze-search/internal/favicon"
+	"github.com/zefoks/ze-search/internal/provider"
+	"github.com/zefoks/ze-search/internal/search"
+	"github.com/zefoks/ze-search/internal/store"
+)
+
+type fakeProvider struct{ calls int }
+
+func (f *fakeProvider) Verticals() []provider.Vertical {
+	return []provider.Vertical{provider.VerticalWeb}
+}
+
+func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Response, error) {
+	f.calls++
+	return &provider.Response{
+		Results: []api.Result{
+			{ID: "1", Kind: api.ResultKindWeb, Title: "A", URL: "https://a.example.com/", Host: "a.example.com"},
+			{ID: "2", Kind: api.ResultKindWeb, Title: "B", URL: "https://blocked.org/x", Host: "blocked.org"},
+		},
+		Next: "2",
+	}, nil
+}
+
+func (f *fakeProvider) Suggest(_ context.Context, text string) ([]string, error) {
+	return []string{text + " one", text + " two"}, nil
+}
+
+const bootJS = `console.log("boot")`
+
+func newTestServer(t *testing.T) (http.Handler, *fakeProvider, *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	fp := &fakeProvider{}
+	pub, _ := url.Parse("https://search.test")
+	cfg := &config.Config{PublicURL: pub, Auth: config.AuthNone}
+	assets := fstest.MapFS{
+		"index.html":        {Data: []byte(`<html><head><script id="ze-boot">` + bootJS + `</script></head></html>`)},
+		"assets/app-abc.js": {Data: []byte("x")},
+		"favicon.svg":       {Data: []byte("<svg/>")},
+	}
+	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv.Handler(), fp, st
+}
+
+func do(h http.Handler, method, target string, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	var r *http.Request
+	if body != "" {
+		r = httptest.NewRequest(method, target, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+	} else {
+		r = httptest.NewRequest(method, target, nil)
+	}
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestShellAndCSP(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	for _, p := range []string{"/", "/search?q=x", "/settings"} {
+		w := do(h, "GET", p, "", nil)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "ze-boot") {
+			t.Fatalf("%s: code %d", p, w.Code)
+		}
+		sum := sha256.Sum256([]byte(bootJS))
+		want := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, want) {
+			t.Fatalf("CSP %q missing boot hash %s", csp, want)
+		}
+	}
+	if w := do(h, "GET", "/assets/app-abc.js", "", nil); !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+		t.Errorf("assets should be immutable, got %q", w.Header().Get("Cache-Control"))
+	}
+	if w := do(h, "GET", "/missing.png", "", nil); w.Code != 404 {
+		t.Errorf("missing file: %d", w.Code)
+	}
+	if w := do(h, "POST", "/", "", nil); w.Code != 405 {
+		t.Errorf("POST /: %d", w.Code)
+	}
+}
+
+func TestBangRedirect(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	w := do(h, "GET", "/search?q=%21w+rust", "", nil)
+	if loc := w.Header().Get("Location"); w.Code != http.StatusFound || !strings.Contains(loc, "wikipedia.org") || !strings.Contains(loc, "rust") {
+		t.Fatalf("got %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestSearchAPIAppliesDomainRulesAndCaches(t *testing.T) {
+	h, fp, _ := newTestServer(t)
+
+	w := do(h, "POST", "/api/domain-rules", `{"domain":"https://www.blocked.org/page","action":"block"}`, map[string]string{"Sec-Fetch-Site": "same-origin"})
+	if w.Code != 200 {
+		t.Fatalf("create rule: %d %s", w.Code, w.Body)
+	}
+
+	for range 2 {
+		w = do(h, "GET", "/api/search?q=hello", "", nil)
+		if w.Code != 200 {
+			t.Fatalf("search: %d %s", w.Code, w.Body)
+		}
+	}
+	var resp api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	if len(resp.Results) != 1 || resp.Results[0].Host != "a.example.com" {
+		t.Fatalf("results = %+v", resp.Results)
+	}
+	if resp.Next == "" {
+		t.Error("expected next cursor")
+	}
+	if fp.calls != 1 {
+		t.Errorf("provider called %d times, want 1 (cache)", fp.calls)
+	}
+
+	if w := do(h, "GET", "/api/search?q=hello&page="+resp.Next, "", nil); w.Code != 200 || fp.calls != 2 {
+		t.Errorf("page 2: %d calls=%d", w.Code, fp.calls)
+	}
+	if w := do(h, "GET", "/api/search?q=hello&page=garbage!", "", nil); w.Code != 400 {
+		t.Errorf("bad cursor: %d", w.Code)
+	}
+	if w := do(h, "GET", "/api/search", "", nil); w.Code != 400 {
+		t.Errorf("missing q: %d", w.Code)
+	}
+}
+
+func TestCrossSiteMutationRejected(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	w := do(h, "PUT", "/api/prefs", `{"safeSearch":2,"language":"en","openInNewTab":true,"favicons":true,"suggestions":true}`,
+		map[string]string{"Sec-Fetch-Site": "cross-site"})
+	if w.Code != 403 {
+		t.Fatalf("cross-site PUT: %d", w.Code)
+	}
+	w = do(h, "PUT", "/api/prefs", `{"safeSearch":2,"language":"en","openInNewTab":true,"favicons":true,"suggestions":true}`,
+		map[string]string{"Sec-Fetch-Site": "same-origin"})
+	if w.Code != 200 {
+		t.Fatalf("same-origin PUT: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSuggestAndOpenSearch(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	w := do(h, "GET", "/suggest?q=go", "", nil)
+	if w.Header().Get("Content-Type") != "application/x-suggestions+json" || !strings.Contains(w.Body.String(), `["go",["go one","go two"]]`) {
+		t.Fatalf("suggest: %q %s", w.Header().Get("Content-Type"), w.Body)
+	}
+	w = do(h, "GET", "/opensearch.xml", "", nil)
+	if !strings.Contains(w.Body.String(), `template="https://search.test/search?q={searchTerms}"`) {
+		t.Fatalf("opensearch: %s", w.Body)
+	}
+}
+
+func init() {
+	provider.Register(api.ProviderType{Type: "fake", Name: "Fake", Verticals: []string{"web"}},
+		func(cfg, _ json.RawMessage) (provider.Provider, error) {
+			var c struct {
+				Fail bool `json:"fail"`
+			}
+			json.Unmarshal(cfg, &c)
+			if c.Fail {
+				return nil, errors.New("bad config")
+			}
+			return &fakeProvider{}, nil
+		})
+}
+
+var sameOriginHdr = map[string]string{"Sec-Fetch-Site": "same-origin"}
+
+func TestCustomBangsAndSuggest(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	if w := do(h, "PUT", "/api/bangs/custom", `{"trigger":"!Zz","name":"","url":"https://zz.example/?s={q}"}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("put bang: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, "PUT", "/api/bangs/custom", `{"trigger":"bad trigger","url":"https://x/"}`, sameOriginHdr); w.Code != 400 {
+		t.Errorf("invalid bang accepted: %d", w.Code)
+	}
+	w := do(h, "GET", "/search?q=hello+%21zz", "", nil)
+	if w.Header().Get("Location") != "https://zz.example/?s=hello" {
+		t.Errorf("custom bang redirect: %q", w.Header().Get("Location"))
+	}
+	w = do(h, "GET", "/api/bangs?q=%21z", "", nil)
+	var got []api.Bang
+	json.Unmarshal(w.Body.Bytes(), &got)
+	if len(got) == 0 || got[0].Trigger != "zz" || got[0].Source != api.BangSourceCustom {
+		t.Errorf("bang suggest: %+v", got)
+	}
+	w = do(h, "GET", "/suggest?q=%21yt", "", nil)
+	if !strings.Contains(w.Body.String(), `"!yt"`) {
+		t.Errorf("address-bar bang suggest: %s", w.Body)
+	}
+	if w := do(h, "DELETE", "/api/bangs/custom/zz", "", sameOriginHdr); w.Code != 204 {
+		t.Errorf("delete bang: %d", w.Code)
+	}
+}
+
+func TestProviderCRUD(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	w := do(h, "POST", "/api/providers", `{"type":"fake","name":"One","enabled":true,"config":{}}`, sameOriginHdr)
+	if w.Code != 200 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, "POST", "/api/providers", `{"type":"fake","name":"One","enabled":true,"config":{}}`, sameOriginHdr); w.Code != 409 {
+		t.Errorf("duplicate name: %d", w.Code)
+	}
+	if w := do(h, "POST", "/api/providers", `{"type":"fake","name":"Two","enabled":true,"config":{"fail":true}}`, sameOriginHdr); w.Code != 400 {
+		t.Errorf("invalid config accepted: %d", w.Code)
+	}
+	var resp api.ProvidersResponse
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	w = do(h, "GET", "/api/providers", "", nil)
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	if len(resp.Instances) != 1 || len(resp.Types) == 0 {
+		t.Fatalf("list: %+v", resp)
+	}
+	id := resp.Instances[0].ID
+	w = do(h, "PUT", "/api/providers/"+strconv.FormatInt(id, 10), `{"name":"Renamed","enabled":false,"config":{}}`, sameOriginHdr)
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	if w.Code != 200 || resp.Instances[0].Name != "Renamed" || resp.Instances[0].Status.State != api.ProviderStateDisabled {
+		t.Errorf("update: %d %+v", w.Code, resp.Instances)
+	}
+	if w := do(h, "POST", "/api/providers/test", `{"type":"fake","name":"x","config":{}}`, sameOriginHdr); !strings.Contains(w.Body.String(), `"ok":true`) {
+		t.Errorf("test endpoint: %s", w.Body)
+	}
+	if w := do(h, "DELETE", "/api/providers/"+strconv.FormatInt(id, 10), "", sameOriginHdr); w.Code != 200 {
+		t.Errorf("delete: %d", w.Code)
+	}
+}
+
+func TestBangLookup(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	w := do(h, "GET", "/api/bangs/lookup?t=yt", "", nil)
+	var b api.Bang
+	json.Unmarshal(w.Body.Bytes(), &b)
+	if w.Code != 200 || b.Trigger != "yt" || b.Name == "" {
+		t.Fatalf("lookup yt: %d %+v", w.Code, b)
+	}
+	if w := do(h, "GET", "/api/bangs/lookup?t=definitely-not-a-bang", "", nil); w.Code != 404 {
+		t.Errorf("unknown bang: %d", w.Code)
+	}
+	if w := do(h, "GET", "/api/bangs/lookup?t=ai", "", nil); w.Code != 404 {
+		t.Errorf("reserved bang: %d", w.Code)
+	}
+}

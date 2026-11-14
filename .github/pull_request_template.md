@@ -1,0 +1,17 @@
+## Problem
+
+<!-- What is wrong or missing, from the user's point of view. -->
+
+## Change
+
+<!-- What you changed and why this approach. Link docs/DECISIONS.md if you added an entry. -->
+
+## Verification
+
+<!-- Commands run (at least `vp run check`) and what you checked by hand.
+     UI changes: before/after screenshots (light + dark, desktop + mobile). -->
+
+## Notes
+
+<!-- Follow-ups, risks, anything reviewers should look at first.
+     If an AI agent did the work, name the model and harness. -->

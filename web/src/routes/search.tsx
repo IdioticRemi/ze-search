@@ -1,0 +1,253 @@
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { ChevronDown, Clock, X } from "lucide-react";
+import { useEffect } from "react";
+import { Logo, SettingsLink } from "../components/chrome";
+import {
+  AnswerCard,
+  DegradedNote,
+  ErrorState,
+  InfoboxCard,
+  Pager,
+  ResultItem,
+  ResultSkeleton,
+} from "../components/results";
+import { SearchBox } from "../components/search-box";
+import { ApiError } from "../lib/api";
+import { searchQuery, usePrefs } from "../lib/queries";
+import { searchRoute } from "../router";
+
+const TIME_OPTIONS = [
+  { value: "", label: "Any time" },
+  { value: "day", label: "Past day" },
+  { value: "week", label: "Past week" },
+  { value: "month", label: "Past month" },
+  { value: "year", label: "Past year" },
+];
+
+/** j/k move focus between results; Enter opens the focused one natively. */
+function useResultKeys() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== "j" && e.key !== "k")) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
+      const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-result-link]")];
+      if (links.length === 0) return;
+      e.preventDefault();
+      const i = links.indexOf(document.activeElement as HTMLAnchorElement);
+      const next = e.key === "j" ? Math.min(i + 1, links.length - 1) : Math.max(i - 1, 0);
+      links[next].focus();
+      links[next].scrollIntoView({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+}
+
+export function SearchPage() {
+  const params = searchRoute.useSearch();
+  const navigate = useNavigate();
+  const prefs = usePrefs();
+  const { q, time, page } = params;
+
+  const query = useQuery({
+    ...searchQuery(params),
+    enabled: q.trim() !== "",
+    placeholderData: keepPreviousData,
+  });
+  const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
+
+  useEffect(() => {
+    document.title = q ? `${q} – ze-search` : "ze-search";
+  }, [q]);
+  useResultKeys();
+  useEffect(() => {
+    if (!q.trim()) void navigate({ to: "/", replace: true });
+  }, [q, navigate]);
+
+  if (!q.trim()) return null;
+
+  const stale = isFetching && isPlaceholderData;
+  const errMsg =
+    error instanceof ApiError
+      ? error.message
+      : error
+        ? "Something went wrong while searching."
+        : "";
+
+  const timeLabel = TIME_OPTIONS.find((o) => o.value === (time ?? ""))?.label ?? "Any time";
+
+  return (
+    <div className="min-h-dvh">
+      <header className="sticky top-0 z-20 border-b border-line bg-bg/85 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[80rem] items-center gap-3 px-3 py-2.5 sm:px-6 md:gap-8">
+          <div className="shrink-0 md:w-40">
+            <Logo />
+          </div>
+          <div className="min-w-0 flex-1 md:max-w-[44rem]">
+            <SearchBox key={q} initial={q} />
+          </div>
+          <div className="ml-auto">
+            <SettingsLink />
+          </div>
+        </div>
+      </header>
+
+      <div className="mx-auto flex max-w-[80rem] gap-8 px-4 pt-4 pb-16 sm:px-6">
+        <div aria-hidden className="hidden shrink-0 md:block md:w-40" />
+        <div className="min-w-0 flex-1 md:max-w-[44rem]">
+          <div className="mb-3 flex min-h-11 items-center gap-3">
+            <label
+              className={[
+                "relative inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm",
+                time
+                  ? "border-link/40 bg-link/8 font-medium text-link"
+                  : "border-line text-fg-soft hover:border-line-strong hover:text-fg",
+              ].join(" ")}
+            >
+              <Clock aria-hidden className="size-3.5" />
+              <span aria-hidden>{timeLabel}</span>
+              <ChevronDown aria-hidden className="size-3.5 opacity-70" />
+              <select
+                aria-label="Time range"
+                value={time ?? ""}
+                onChange={(e) =>
+                  void navigate({ to: "/search", search: { q, time: e.target.value || undefined } })
+                }
+                className="absolute inset-0 cursor-pointer opacity-0"
+              >
+                {TIME_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {time && (
+              <Link
+                to="/search"
+                search={{ q }}
+                aria-label="Clear time filter"
+                className="grid size-9 place-items-center rounded-lg text-muted hover:bg-hover hover:text-fg"
+              >
+                <X aria-hidden className="size-4" />
+              </Link>
+            )}
+            {data && !stale && (
+              <span className="ml-auto text-[0.8125rem] text-muted tabular-nums">
+                {data.tookMs > 0 ? `${(data.tookMs / 1000).toFixed(2)} s` : "cached"}
+              </span>
+            )}
+          </div>
+
+          <p className="sr-only" role="status" aria-live="polite">
+            {isPending ? "Searching…" : data ? `${data.results.length} results` : ""}
+          </p>
+
+          {data?.infobox && (
+            <div className="mb-6 xl:hidden">
+              <InfoboxCard box={data.infobox} newTab={prefs.openInNewTab} />
+            </div>
+          )}
+
+          <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
+            {isPending && <ResultSkeleton />}
+
+            {error && !data && (
+              <ErrorState message={errMsg} onRetry={() => void refetch()} retrying={isFetching} />
+            )}
+
+            {data && (
+              <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
+                {data.corrections.length > 0 && (
+                  <p className="text-[0.95rem] text-fg-soft">
+                    Did you mean{" "}
+                    <Link
+                      to="/search"
+                      search={{ q: data.corrections[0] }}
+                      className="font-medium text-link italic hover:underline"
+                    >
+                      {data.corrections[0]}
+                    </Link>
+                    ?
+                  </p>
+                )}
+
+                {data.answers.length > 0 && <AnswerCard answers={data.answers} />}
+
+                {data.results.length === 0 ? (
+                  <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
+                ) : (
+                  data.results.map((r) => (
+                    <ResultItem
+                      key={r.id}
+                      result={r}
+                      query={q}
+                      favicons={prefs.favicons}
+                      newTab={prefs.openInNewTab}
+                    />
+                  ))
+                )}
+
+                {data.suggestions.length > 0 && (
+                  <section aria-labelledby="related" className="border-t border-line pt-5">
+                    <h2 id="related" className="mb-3 text-sm font-medium text-fg-soft">
+                      Related searches
+                    </h2>
+                    <ul className="flex flex-wrap gap-2">
+                      {data.suggestions.slice(0, 8).map((s) => (
+                        <li key={s}>
+                          <Link
+                            to="/search"
+                            search={{ q: s }}
+                            className="inline-block rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg"
+                          >
+                            {s}
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+
+                <Pager q={q} time={time} prev={data.prev} next={data.next} />
+                <DegradedNote items={data.degraded} />
+              </div>
+            )}
+          </main>
+        </div>
+        {data?.infobox && (
+          <aside className="hidden w-80 shrink-0 pt-14 xl:block">
+            <div className="sticky top-24">
+              <InfoboxCard box={data.infobox} newTab={prefs.openInNewTab} />
+            </div>
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function EmptyState({ q, hasTime, hasPage }: { q: string; hasTime: boolean; hasPage: boolean }) {
+  return (
+    <div className="py-6">
+      <p className="text-fg">
+        {hasPage ? "No more results for " : "No results for "}
+        <span className="font-semibold">“{q}”</span>
+      </p>
+      <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
+        {hasTime && (
+          <li>
+            <Link to="/search" search={{ q }} className="text-link hover:underline">
+              Search any time
+            </Link>{" "}
+            instead of the selected range.
+          </li>
+        )}
+        <li>Try fewer or more general words.</li>
+        <li>Check the spelling.</li>
+      </ul>
+    </div>
+  );
+}

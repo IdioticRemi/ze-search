@@ -1,0 +1,379 @@
+// Package search fans a query out to the configured provider instances,
+// merges and deduplicates their results, applies domain rules, and caches
+// responses so repeated searches never hit upstream twice.
+package search
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+
+	"github.com/zefoks/ze-search/internal/api"
+	"github.com/zefoks/ze-search/internal/cache"
+	"github.com/zefoks/ze-search/internal/provider"
+	"github.com/zefoks/ze-search/internal/search/urlnorm"
+)
+
+const (
+	providerDeadline = 7 * time.Second
+	resultTTL        = 10 * time.Minute
+	emptyResultTTL   = time.Minute
+	suggestTTL       = 30 * time.Minute
+)
+
+// ErrAllFailed is returned when no provider produced a response.
+var ErrAllFailed = errors.New("all providers failed")
+
+// ErrNoProviders is returned when nothing serves the requested vertical.
+var ErrNoProviders = errors.New("no provider configured for this vertical")
+
+type Service struct {
+	mu        sync.RWMutex
+	instances []provider.Instance
+	results   *cache.LRU[*api.SearchResponse]
+	suggest   *cache.LRU[[]string]
+	sf        singleflight.Group
+
+	statusMu sync.Mutex
+	status   map[int64]api.ProviderStatus
+}
+
+func NewService(instances []provider.Instance) *Service {
+	return &Service{
+		instances: instances,
+		results:   cache.NewLRU[*api.SearchResponse](500),
+		suggest:   cache.NewLRU[[]string](2000),
+		status:    map[int64]api.ProviderStatus{},
+	}
+}
+
+// SetInstances swaps the provider set and drops cached responses.
+func (s *Service) SetInstances(instances []provider.Instance) {
+	s.mu.Lock()
+	s.instances = instances
+	s.mu.Unlock()
+	s.results.Purge()
+	s.suggest.Purge()
+}
+
+func (s *Service) instancesFor(v provider.Vertical) []provider.Instance {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []provider.Instance
+	for _, in := range s.instances {
+		for _, pv := range in.Provider.Verticals() {
+			if pv == v {
+				out = append(out, in)
+				break
+			}
+		}
+	}
+	return out
+}
+
+type Request struct {
+	Text       string
+	Vertical   provider.Vertical
+	Cursor     string // opaque composite cursor from a previous response
+	Language   string
+	SafeSearch int
+	TimeRange  api.TimeRange
+	// BlockedDomains are removed from the (possibly cached) response.
+	BlockedDomains []string
+}
+
+func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, error) {
+	r.Text = strings.Join(strings.Fields(r.Text), " ")
+	key := strings.Join([]string{string(r.Vertical), r.Text, r.Cursor, r.Language, strconv.Itoa(r.SafeSearch), string(r.TimeRange)}, "\x00")
+
+	resp, ok := s.results.Get(key)
+	if !ok {
+		v, err, _ := s.sf.Do("s\x00"+key, func() (any, error) {
+			// Detach from the first caller's cancellation so a closed tab
+			// doesn't fail the shared request for everyone else.
+			ctx := context.WithoutCancel(ctx)
+			return s.fanOut(ctx, r)
+		})
+		if err != nil {
+			return nil, err
+		}
+		resp = v.(*api.SearchResponse)
+		ttl := resultTTL
+		if len(resp.Results) == 0 {
+			ttl = emptyResultTTL
+		}
+		s.results.Set(key, resp, ttl)
+	}
+	return applyDomainRules(resp, r.BlockedDomains), nil
+}
+
+func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, error) {
+	start := time.Now()
+	instances := s.instancesFor(r.Vertical)
+	if len(instances) == 0 {
+		return nil, ErrNoProviders
+	}
+	cursors, err := decodeCursor(r.Cursor)
+	if err != nil {
+		return nil, err
+	}
+
+	type outcome struct {
+		resp *provider.Response
+		err  error
+	}
+	outcomes := make([]outcome, len(instances))
+	var wg sync.WaitGroup
+	for i, in := range instances {
+		id := strconv.FormatInt(in.ID, 10)
+		cur, has := cursors[id]
+		if r.Cursor != "" && !has {
+			continue // this provider has no further pages
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(ctx, providerDeadline)
+			defer cancel()
+			started := time.Now()
+			resp, err := in.Provider.Search(ctx, provider.Query{
+				Text: r.Text, Vertical: r.Vertical, Cursor: cur,
+				Language: r.Language, SafeSearch: r.SafeSearch, TimeRange: r.TimeRange,
+			})
+			s.recordStatus(in.ID, time.Since(started), resp, err)
+			outcomes[i] = outcome{resp, err}
+		}()
+	}
+	wg.Wait()
+
+	out := &api.SearchResponse{
+		Query:       r.Text,
+		Results:     []api.Result{},
+		Answers:     []api.Answer{},
+		Suggestions: []string{},
+		Corrections: []string{},
+		Degraded:    []api.Degraded{},
+	}
+	next, prev := map[string]string{}, map[string]string{}
+	var lists [][]api.Result
+	answered := 0
+	var lastErr error
+	for i, o := range outcomes {
+		in := instances[i]
+		if o.resp == nil && o.err == nil {
+			continue // skipped (exhausted)
+		}
+		if o.err != nil {
+			lastErr = o.err
+			slog.Warn("provider failed", "provider", in.Name, "err", o.err)
+			out.Degraded = append(out.Degraded, api.Degraded{Provider: in.Name, Reason: describe(o.err)})
+			continue
+		}
+		answered++
+		lists = append(lists, o.resp.Results)
+		out.Answers = append(out.Answers, o.resp.Answers...)
+		if out.Infobox == nil {
+			out.Infobox = o.resp.Infobox
+		}
+		out.Suggestions = appendUnique(out.Suggestions, o.resp.Suggestions...)
+		out.Corrections = appendUnique(out.Corrections, o.resp.Corrections...)
+		out.Degraded = append(out.Degraded, o.resp.Degraded...)
+		id := strconv.FormatInt(in.ID, 10)
+		if o.resp.Next != "" {
+			next[id] = o.resp.Next
+		}
+		if o.resp.Prev != "" {
+			prev[id] = o.resp.Prev
+		}
+	}
+	if answered == 0 {
+		return nil, fmt.Errorf("%w: %w", ErrAllFailed, lastErr)
+	}
+
+	out.Results = merge(lists)
+	out.Next = encodeCursor(next)
+	out.Prev = encodeCursor(prev)
+	out.TookMs = time.Since(start).Milliseconds()
+	return out, nil
+}
+
+// merge interleaves provider lists in configured order and collapses
+// duplicates (same normalized URL), keeping the first position and all
+// sources. Provider scores are not comparable, so no re-ranking happens.
+func merge(lists [][]api.Result) []api.Result {
+	out := []api.Result{}
+	seen := map[string]int{}
+	for i := 0; ; i++ {
+		progressed := false
+		for _, l := range lists {
+			if i >= len(l) {
+				continue
+			}
+			progressed = true
+			r := l[i]
+			if at, dup := seen[r.ID]; dup {
+				out[at].Sources = append(out[at].Sources, r.Sources...)
+				continue
+			}
+			seen[r.ID] = len(out)
+			out = append(out, r)
+		}
+		if !progressed {
+			return out
+		}
+	}
+}
+
+func applyDomainRules(resp *api.SearchResponse, blocked []string) *api.SearchResponse {
+	if len(blocked) == 0 {
+		return resp
+	}
+	cp := *resp
+	cp.Results = make([]api.Result, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		if !isBlocked(r.Host, blocked) {
+			cp.Results = append(cp.Results, r)
+		}
+	}
+	return &cp
+}
+
+func isBlocked(host string, blocked []string) bool {
+	for _, d := range blocked {
+		if urlnorm.HostMatches(host, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// Suggest returns autocomplete entries from the first provider that offers them.
+func (s *Service) Suggest(ctx context.Context, text string) ([]string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return []string{}, nil
+	}
+	key := strings.ToLower(text)
+	if v, ok := s.suggest.Get(key); ok {
+		return v, nil
+	}
+	var sg provider.Suggester
+	for _, in := range s.instancesFor(provider.VerticalWeb) {
+		if x, ok := in.Provider.(provider.Suggester); ok {
+			sg = x
+			break
+		}
+	}
+	if sg == nil {
+		return []string{}, nil
+	}
+	v, err, _ := s.sf.Do("a\x00"+key, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		return sg.Suggest(ctx, text)
+	})
+	if err != nil {
+		return nil, err
+	}
+	list := v.([]string)
+	if len(list) > 8 {
+		list = list[:8]
+	}
+	s.suggest.Set(key, list, suggestTTL)
+	return list, nil
+}
+
+func describe(err error) string {
+	var rl *provider.RateLimitedError
+	switch {
+	case errors.As(err, &rl):
+		return "rate limited"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, provider.ErrUnavailable):
+		return "unavailable"
+	default:
+		return "error"
+	}
+}
+
+func appendUnique(dst []string, src ...string) []string {
+	for _, s := range src {
+		dup := false
+		for _, d := range dst {
+			if d == s {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dst = append(dst, s)
+		}
+	}
+	return dst
+}
+
+// Cursors are a base64url JSON map of provider instance ID → that
+// provider's own opaque cursor.
+func encodeCursor(m map[string]string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(m)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// ErrBadCursor is returned for malformed page cursors.
+var ErrBadCursor = errors.New("invalid page cursor")
+
+func decodeCursor(s string) (map[string]string, error) {
+	m := map[string]string{}
+	if s == "" {
+		return m, nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil || len(b) > 2048 || json.Unmarshal(b, &m) != nil {
+		return nil, ErrBadCursor
+	}
+	return m, nil
+}
+
+func (s *Service) recordStatus(id int64, took time.Duration, resp *provider.Response, err error) {
+	now := time.Now().UTC()
+	st := api.ProviderStatus{State: api.ProviderStateOK, LatencyMs: took.Milliseconds(), CheckedAt: &now}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return
+	case err != nil:
+		st.State, st.Message = api.ProviderStateError, describe(err)
+	case resp != nil && len(resp.Degraded) > 0:
+		st.State = api.ProviderStateDegraded
+		names := make([]string, 0, len(resp.Degraded))
+		for _, d := range resp.Degraded {
+			names = append(names, d.Engine)
+		}
+		st.Message = "Unresponsive engines: " + strings.Join(names, ", ")
+	}
+	s.statusMu.Lock()
+	s.status[id] = st
+	s.statusMu.Unlock()
+}
+
+// Status returns the last observed status of a provider instance.
+func (s *Service) Status(id int64) api.ProviderStatus {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	if st, ok := s.status[id]; ok {
+		return st
+	}
+	return api.ProviderStatus{State: api.ProviderStateUnknown}
+}

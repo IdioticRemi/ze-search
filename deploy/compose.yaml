@@ -1,0 +1,22 @@
+# Example: run ze-search next to an existing SearXNG container.
+# ze-search talks to SearXNG over the internal network; only ze-search is published.
+services:
+  ze-search:
+    build: ..
+    restart: unless-stopped
+    environment:
+      ZE_AUTH: none                         # trusted network (Tailscale) only
+      ZE_PUBLIC_URL: https://search.example.ts.net
+      ZE_SEARXNG_URL: http://searxng:8080   # used once, to seed the first provider
+    volumes:
+      - ze-data:/data
+    ports:
+      - "8080:8080"
+    networks: [search]
+
+networks:
+  search:
+    external: true   # the network your searxng container is attached to
+
+volumes:
+  ze-data:

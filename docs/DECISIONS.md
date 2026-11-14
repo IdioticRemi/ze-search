@@ -1,0 +1,88 @@
+# Decision log
+
+Short records of decisions and why they were made. Add new entries at the
+bottom. If you reverse a decision, add a new entry rather than editing the old
+one.
+
+## 2026-11-14: Single Go binary with an embedded SPA
+
+Go (net/http, modernc SQLite, `embed`) over Bun-compile or Rust. It's stable
+for long-running home-server use, has low memory use and cross-compiles easily.
+The frontend is built with Vite+ and embedded. Agreed with an independent
+reviewer (GPT-6.1 Sol).
+
+## 2026-11-14: React + TanStack Router/Query + Tailwind v4
+
+Ecosystem and maintainability matter more than raw render speed here: the
+bottleneck is provider latency. URL-driven state (`q`, `page`, `time`).
+
+## 2026-11-14: No streaming SSR; the boot script prefetches search
+
+An inline, hash-allowed script starts `/api/search` in parallel with the bundle
+load. We'll revisit streaming only if measurements on a real phone justify it.
+
+## 2026-11-14: Storage split
+
+- **SQLite:** mutable state (provider instances, prefs, domain rules, bangs,
+  favicon cache).
+- **Env vars:** deployment config.
+- **In memory:** result cache.
+- **localStorage:** device-local presentation (theme, density).
+- YAML config is deferred until reconciliation semantics are defined.
+
+## 2026-11-14: Providers are compiled in; type vs. instance
+
+No runtime plugins. Account connections (OAuth tokens per user) will be
+modelled separately from provider config when Spotify and friends land.
+
+## 2026-11-14: Auth modes `none` | `password` | `proxy`; only `none` implemented
+
+The deployment is Tailscale-only. `ZE_AUTH` must be set explicitly; the other
+modes fail fast until they're implemented.
+
+## 2026-11-14: Bangs come from Kagi's list (MIT), not Helium's service (AGPL)
+
+Helium's bang list is generated from Kagi's bangs plus their own extras, served
+by `imputnet/helium-services` (AGPL-3.0). We embed Kagi's MIT list directly,
+with attribution, to avoid AGPL obligations.
+
+## 2026-11-14: Visual direction ("hierarchy over decoration")
+
+From two review rounds with GPT-6.1 Sol, using before/after screenshots.
+
+- **Kept:**
+  - Geist type and a heavy-"ze" wordmark.
+  - oklch tokens with a vermilion accent.
+  - Quiet blue titles and a violet visited state.
+  - One metadata line per result; a 44rem results column aligned with the
+    search box.
+  - Keyboard-only accent rail.
+  - Sources disclosure only when 2 or more engines agree.
+- **Rejected:** glow, staggered motion, single-option tab bars, hover-only
+  information.
+
+## 2026-11-14: Active-bang chip
+
+Following Helium, a confirmed leading bang becomes a chip (icon + name) at the
+start of the search field. The input then holds only the query, and suggestions
+continue for it. Backspace at the start, or tapping the chip, turns it back into
+text.
+
+## 2026-11-14: OLED black theme
+
+A fourth theme, `black`, layered as `.dark.black`: a true-black background and
+hairline-separated surfaces. Device-local like the other themes.
+
+## 2026-11-14: Agent-friendly repo: rules become tooling
+
+Based on research into how T3 Code (`pingdotgg/t3code`) keeps agent work
+reliable:
+
+- One shared `AGENTS.md`; `CLAUDE.md` just imports it.
+- One local gate, `vp run check`, which is the same thing CI runs.
+- A pre-commit hook (`vp staged`).
+- Invariants are encoded as tests in `internal/archtest` instead of prose.
+- Docs only record decisions and traps, never file catalogs.
+
+**Rejected for now:** a custom lint plugin, a context-budget CI check and eval
+suites. Those only pay off at a larger scale.
