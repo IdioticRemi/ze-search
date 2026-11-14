@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"testing"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -74,5 +76,14 @@ func TestBangsAndDomainRules(t *testing.T) {
 	}
 	if err := s.DeleteDomainRule(ctx, OwnerID, r.ID); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestPermissionHintOnlyForPermissionErrors(t *testing.T) {
+	if permissionHint(errors.New("disk full")) != "" {
+		t.Error("non-permission errors must not get a hint")
+	}
+	if permissionHint(fmt.Errorf("open: %w", fs.ErrPermission)) == "" {
+		t.Error("permission errors need an actionable hint")
 	}
 }

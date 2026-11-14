@@ -35,6 +35,9 @@ type Store struct {
 
 func Open(ctx context.Context, dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create data directory %q: %w%s", dataDir, err, permissionHint(err))
+	}
+	if err := checkWritable(dataDir); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dataDir, "ze-search.db")
@@ -323,4 +326,30 @@ func (s *Store) PutFavicon(ctx context.Context, host string, f Favicon) error {
 		 ON CONFLICT (host) DO UPDATE SET content_type = excluded.content_type, data = excluded.data, fetched_at = excluded.fetched_at`,
 		host, ct, f.Data, f.FetchedAt.Unix())
 	return err
+}
+
+// checkWritable fails early with an actionable message instead of SQLite's
+// opaque "unable to open database file (14)". SQLite in WAL mode needs to
+// create files (-wal, -shm) next to the database, so the directory itself
+// must be writable.
+func checkWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".write-test-*")
+	if err != nil {
+		return fmt.Errorf("data directory %q is not writable: %w%s", dir, err, permissionHint(err))
+	}
+	name := f.Name()
+	f.Close()
+	os.Remove(name)
+	return nil
+}
+
+func permissionHint(err error) string {
+	if !errors.Is(err, fs.ErrPermission) {
+		return ""
+	}
+	uid := os.Getuid() // -1 on Windows
+	if uid < 0 {
+		return " (check the directory's permissions)"
+	}
+	return fmt.Sprintf(" (running as uid %d: chown the directory to that uid, or in Docker run the container as the directory's owner with `user: \"UID:GID\"`)", uid)
 }
