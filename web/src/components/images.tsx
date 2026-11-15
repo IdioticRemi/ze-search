@@ -7,7 +7,7 @@ import { ApiError } from "../lib/api";
 import { flattenImages, tileRatio, type ImageItem } from "../lib/images";
 import { linkProps } from "../lib/links";
 import { imageSearchQuery, searchQuery } from "../lib/queries";
-import { DegradedNote, ErrorState } from "./results";
+import { DegradedNote, ErrorState, SourcesFailure } from "./results";
 
 type Props = {
   q: string;
@@ -151,7 +151,15 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
               </p>
             )}
             {items.length === 0 ? (
-              <ImagesEmpty q={q} time={time} />
+              first.degraded.length > 0 ? (
+                <SourcesFailure
+                  items={first.degraded}
+                  onRetry={() => void refetch()}
+                  retrying={isFetching}
+                />
+              ) : (
+                <ImagesEmpty q={q} time={time} />
+              )
             ) : (
               <ImageGrid
                 items={items}
@@ -166,7 +174,7 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
                 onMore={() => void query.fetchNextPage()}
               />
             )}
-            <DegradedNote items={first.degraded} />
+            {items.length > 0 && <DegradedNote items={first.degraded} />}
           </div>
         )}
       </main>
@@ -365,12 +373,7 @@ function ImageViewer({
     // Focus the dialog itself (arrows/Esc work at once) instead of lighting
     // up the close button's focus ring.
     d.focus();
-    // The page behind keeps its scroll position for when the viewer closes.
-    const root = document.documentElement;
-    const prev = root.style.overflow;
-    root.style.overflow = "hidden";
     return () => {
-      root.style.overflow = prev;
       if (d.open) d.close();
     };
   }, []);

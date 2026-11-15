@@ -15,7 +15,12 @@ export function Section({
   children: ReactNode;
 }) {
   return (
-    <section id={id} aria-labelledby={`${id}-h`} className="scroll-mt-6">
+    <section
+      id={id}
+      tabIndex={-1}
+      aria-labelledby={`${id}-h`}
+      className="scroll-mt-16 md:scroll-mt-6"
+    >
       <div className="mb-2 flex items-baseline justify-between gap-4">
         <h2 id={`${id}-h`} className="text-base font-semibold text-fg">
           {title}

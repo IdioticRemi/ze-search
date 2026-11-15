@@ -11,7 +11,7 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
 import { AISection } from "../components/ai-section";
 import { BackLink } from "../components/chrome";
@@ -54,8 +54,26 @@ const LANGUAGES = [
 ];
 
 export function SettingsPage() {
+  const [active, setActive] = useState("appearance");
   useEffect(() => {
     document.title = "Settings – ze-search";
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) visible.add(entry.target.id);
+          else visible.delete(entry.target.id);
+        }
+        const current = SECTIONS.find((s) => visible.has(s.id));
+        if (current) setActive(current.id);
+      },
+      { rootMargin: "-24px 0px -50% 0px" },
+    );
+    for (const s of SECTIONS) {
+      const section = document.getElementById(s.id);
+      if (section) observer.observe(section);
+    }
+    return () => observer.disconnect();
   }, []);
 
   return (
@@ -68,19 +86,26 @@ export function SettingsPage() {
       {/* minmax(0,1fr) on mobile too: an implicit auto track grows to the widest
           control and pushes the whole page past the viewport. */}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-10 md:grid-cols-[11rem_minmax(0,1fr)]">
-        <nav aria-label="Settings sections" className="hidden md:block">
-          <ul className="sticky top-6 space-y-0.5">
+        {/* Stays reachable on phones too: the page is seven sections long. */}
+        <nav
+          aria-label="Settings sections"
+          className="sticky top-0 z-10 -mx-4 min-w-0 border-b border-line bg-bg px-4 md:static md:mx-0 md:border-0 md:px-0"
+        >
+          <ul className="flex overflow-x-auto [scrollbar-width:none] md:sticky md:top-6 md:block md:space-y-0.5">
             {SECTIONS.map((s) => (
-              <li key={s.id}>
+              <li key={s.id} className="shrink-0">
                 <a
                   href={`#${s.id}`}
+                  aria-current={active === s.id ? "location" : undefined}
                   // Scroll without pushing a history entry per section, so Back
                   // still leaves settings in one step.
                   onClick={(e) => {
                     e.preventDefault();
                     document.getElementById(s.id)?.scrollIntoView();
+                    document.getElementById(s.id)?.focus({ preventScroll: true });
+                    setActive(s.id);
                   }}
-                  className="block rounded-lg px-3 py-1.5 text-sm text-muted hover:bg-raised hover:text-fg"
+                  className={`flex min-h-11 items-center rounded-lg px-3 py-1.5 text-sm md:min-h-0 pointer-coarse:min-h-11 ${active === s.id ? "bg-raised font-medium text-fg" : "text-muted hover:bg-raised hover:text-fg"}`}
                 >
                   {s.label}
                 </a>
@@ -303,7 +328,7 @@ function DomainsSection() {
           inputMode="url"
           aria-invalid={add.isError}
           aria-describedby={add.isError ? "block-domain-err" : undefined}
-          className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 text-sm text-fg outline-none placeholder:text-muted focus:border-muted aria-[invalid=true]:border-danger"
+          className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 text-sm text-fg placeholder:text-muted focus-visible:border-link aria-[invalid=true]:border-danger"
         />
         <button
           type="submit"
@@ -321,6 +346,11 @@ function DomainsSection() {
       {!isPending && rules.length === 0 && (
         <p className="py-4 text-sm text-muted">No blocked sites yet.</p>
       )}
+      {remove.isError && (
+        <p role="alert" className="py-3 text-sm text-danger">
+          Couldn't unblock this site.
+        </p>
+      )}
       {rules.map((r) => (
         <div key={r.id} className="flex items-center justify-between gap-4 py-2.5">
           <span className="truncate font-mono text-sm text-fg">{r.domain}</span>
@@ -328,7 +358,7 @@ function DomainsSection() {
             type="button"
             aria-label={`Unblock ${r.domain}`}
             onClick={() => remove.mutate(r.id)}
-            className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger"
+            className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger pointer-coarse:size-11"
           >
             <Trash2 aria-hidden className="size-4" />
           </button>
@@ -339,24 +369,40 @@ function DomainsSection() {
 }
 
 function CopyField({ label, value }: { label: string; value: string }) {
+  const inputRef = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
+  const [manual, setManual] = useState(false);
+  async function copy() {
+    setCopied(false);
+    setManual(false);
+    try {
+      if (!navigator.clipboard) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+      setManual(true);
+    }
+  }
   return (
     <div className="py-3">
       <div className="mb-1.5 text-sm text-fg-soft">{label}</div>
       <div className="flex gap-2">
-        <code className="min-w-0 flex-1 truncate rounded-lg border border-line bg-bg px-3 py-2 font-mono text-[0.82rem] text-fg">
-          {value}
-        </code>
+        <input
+          ref={inputRef}
+          readOnly
+          aria-label={label}
+          value={value}
+          onFocus={(e) => e.currentTarget.select()}
+          className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 py-2 font-mono text-[0.82rem] text-fg"
+        />
         <button
           type="button"
           aria-label={`Copy ${label}`}
-          onClick={() => {
-            void navigator.clipboard?.writeText(value).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            });
-          }}
-          className="grid size-9 shrink-0 place-items-center rounded-lg border border-line text-muted hover:text-fg"
+          onClick={() => void copy()}
+          className="grid size-9 shrink-0 place-items-center rounded-lg border border-line text-muted hover:text-fg pointer-coarse:size-11"
         >
           {copied ? (
             <Check aria-hidden className="size-4 text-ok" />
@@ -365,6 +411,13 @@ function CopyField({ label, value }: { label: string; value: string }) {
           )}
         </button>
       </div>
+      <p role="status" className="mt-1 text-[0.78rem] text-muted">
+        {manual
+          ? `Press ${navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+"}C to copy`
+          : copied
+            ? "Copied"
+            : ""}
+      </p>
     </div>
   );
 }

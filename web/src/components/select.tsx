@@ -41,7 +41,7 @@ export function Select<V extends string>({
         id={id}
         aria-label={label}
         className={[
-          "inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-sm text-fg select-none",
+          "inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-sm text-fg select-none pointer-coarse:min-h-11",
           "hover:border-line-strong data-popup-open:border-line-strong",
           triggerClassName,
         ].join(" ")}
@@ -72,7 +72,7 @@ export function Select<V extends string>({
                   key={it.value}
                   value={it.value}
                   className={[
-                    "grid cursor-pointer grid-cols-[1rem_1fr] items-center gap-2 rounded-lg py-2 pr-3 pl-2 text-sm text-fg-soft outline-none select-none",
+                    "grid cursor-pointer grid-cols-[1rem_1fr] items-center gap-2 rounded-lg py-2 pr-3 pl-2 text-sm text-fg-soft outline-none select-none pointer-coarse:min-h-11",
                     "data-highlighted:bg-hover data-highlighted:text-fg data-selected:font-medium data-selected:text-fg",
                   ].join(" ")}
                 >

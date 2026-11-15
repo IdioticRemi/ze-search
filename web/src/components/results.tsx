@@ -53,7 +53,7 @@ export function ResultItem({
               aria-expanded={showSources}
               aria-controls={sourcesId}
               onClick={() => setShowSources((v) => !v)}
-              className="relative z-10 ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-[0.75rem] text-muted hover:bg-raised hover:text-fg"
+              className="relative z-10 ml-auto min-h-6 shrink-0 rounded-md px-1.5 py-0.5 text-[0.75rem] text-muted hover:bg-raised hover:text-fg pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:-translate-y-1/2"
             >
               {`${src.length} sources`}
             </button>
@@ -129,29 +129,58 @@ export function AnswerCard({ answers }: { answers: Answer[] }) {
   );
 }
 
-export function InfoboxCard({ box, newTab }: { box: Infobox; newTab: boolean }) {
+export function InfoboxCard({
+  box,
+  newTab,
+  compact = false,
+}: {
+  box: Infobox;
+  newTab: boolean;
+  compact?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const contentId = useId();
   return (
-    <aside aria-label={box.title} className="rounded-xl border border-line bg-surface p-5">
+    <aside
+      aria-label={box.title}
+      className={`rounded-xl border border-line bg-surface ${compact ? "px-4 py-3" : "p-5"}`}
+    >
       <h2 className="text-lg font-semibold text-fg">{box.title}</h2>
-      {box.content && (
-        <p className="mt-2 line-clamp-[8] text-[0.9rem] leading-relaxed text-fg-soft">
-          {box.content}
-        </p>
-      )}
-      {box.links && box.links.length > 0 && (
-        <ul className="mt-4 flex flex-wrap gap-1.5">
-          {box.links.slice(0, 8).map((l) => (
-            <li key={l.url}>
-              <a
-                href={l.url}
-                {...linkProps(newTab)}
-                className="inline-block rounded-full border border-line px-2.5 py-1 text-[0.8rem] text-fg-soft hover:border-line-strong hover:text-fg"
-              >
-                {l.title}
-              </a>
-            </li>
-          ))}
-        </ul>
+      <div id={contentId}>
+        {box.content && (
+          <p
+            className={`mt-2 text-[0.9rem] leading-relaxed text-fg-soft ${compact ? (expanded ? "" : "line-clamp-2") : "line-clamp-[8]"}`}
+          >
+            {box.content}
+          </p>
+        )}
+        {(!compact || expanded) && box.links && box.links.length > 0 && (
+          <ul className="mt-4 flex flex-wrap gap-1.5">
+            {box.links.slice(0, 8).map((l) => (
+              <li key={l.url}>
+                <a
+                  href={l.url}
+                  {...linkProps(newTab)}
+                  className="inline-flex items-center rounded-full border border-line px-2.5 py-1 text-[0.8rem] text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
+                >
+                  {l.title}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {/* No toggle when there is nothing more to show (short text, no links). */}
+      {compact && (box.content.length > 120 || !!box.links?.length) && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          onClick={() => setExpanded((v) => !v)}
+          className="mt-1 min-h-6 text-sm font-medium text-link hover:underline pointer-coarse:min-h-11"
+        >
+          {expanded ? "Show less" : "Show more"}
+        </button>
       )}
     </aside>
   );
@@ -159,14 +188,36 @@ export function InfoboxCard({ box, newTab }: { box: Infobox; newTab: boolean }) 
 
 export function DegradedNote({ items }: { items: Degraded[] }) {
   if (items.length === 0) return null;
-  const names = items.map(
-    (d) => `${d.engine ?? d.provider}${d.reason ? ` (${d.reason.toLowerCase()})` : ""}`,
-  );
   return (
     <p className="flex items-start gap-2 text-[0.8rem] text-muted">
       <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-      <span>Some sources didn't respond: {names.join(", ")}.</span>
+      <span>Some sources didn't respond: {degradedNames(items)}.</span>
     </p>
+  );
+}
+
+function degradedNames(items: Degraded[]) {
+  return items
+    .map((d) => `${d.engine ?? d.provider}${d.reason ? ` (${d.reason.toLowerCase()})` : ""}`)
+    .join(", ");
+}
+
+export function SourcesFailure({
+  items,
+  onRetry,
+  retrying,
+}: {
+  items: Degraded[];
+  onRetry: () => void;
+  retrying: boolean;
+}) {
+  return (
+    <ErrorState
+      title="Sources didn't respond"
+      message={degradedNames(items)}
+      onRetry={onRetry}
+      retrying={retrying}
+    />
   );
 }
 
@@ -183,7 +234,7 @@ export function Pager({
 }) {
   if (!prev && !next) return null;
   const cls =
-    "inline-flex h-10 items-center gap-2 rounded-xl border border-line bg-surface px-4 text-sm font-medium text-fg-soft hover:border-line-strong hover:text-fg";
+    "inline-flex h-10 items-center gap-2 rounded-xl border border-line bg-surface px-4 text-sm font-medium text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11";
   return (
     <nav aria-label="Pagination" className="flex items-center justify-between gap-3">
       {prev ? (
@@ -203,23 +254,25 @@ export function Pager({
 }
 
 export function ErrorState({
+  title = "Search is unavailable right now",
   message,
   onRetry,
   retrying,
 }: {
+  title?: string;
   message: string;
   onRetry: () => void;
   retrying: boolean;
 }) {
   return (
     <div role="alert" className="rounded-xl border border-line bg-surface px-5 py-6">
-      <p className="font-medium text-fg">Search is unavailable right now</p>
+      <p className="font-medium text-fg">{title}</p>
       <p className="mt-1 text-sm text-muted">{message}</p>
       <button
         type="button"
         onClick={onRetry}
         disabled={retrying}
-        className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60"
+        className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60 pointer-coarse:min-h-11"
       >
         <RotateCw aria-hidden className={`size-4 ${retrying ? "animate-spin" : ""}`} /> Try again
       </button>

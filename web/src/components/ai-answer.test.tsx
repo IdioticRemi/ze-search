@@ -143,5 +143,5 @@ test.each([0, 1, 3])("%i sources need no disclosure button", async (count) => {
   const footer = container.querySelector("footer")!;
   expect(footer.querySelector("button")).toBeNull();
   expect(footer.querySelectorAll("a")).toHaveLength(count);
-  if (count === 0) expect(footer.textContent).toContain("Sources appear here");
+  if (count === 0) expect(footer.textContent).toBe("");
 });

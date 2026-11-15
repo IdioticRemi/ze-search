@@ -22,26 +22,45 @@ export function Switch({
         </label>
         {description && <p className="mt-0.5 text-[0.82rem] text-muted">{description}</p>}
       </div>
-      <button
+      <SwitchButton
         id={id}
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={[
-          "relative mt-0.5 h-6 w-10 shrink-0 rounded-full transition-colors",
-          checked ? "bg-fg" : "bg-line-strong",
-        ].join(" ")}
-      >
-        <span
-          aria-hidden
-          className={[
-            "absolute top-0.5 left-0.5 size-5 rounded-full bg-bg shadow-sm transition-transform",
-            checked ? "translate-x-4" : "",
-          ].join(" ")}
-        />
-      </button>
+        checked={checked}
+        onChange={onChange}
+        label={label}
+        className="mt-0.5"
+      />
     </div>
+  );
+}
+
+export function SwitchButton({
+  id,
+  checked,
+  onChange,
+  label,
+  className = "",
+}: {
+  id?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  className?: string;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors pointer-coarse:before:absolute pointer-coarse:before:-inset-x-0.5 pointer-coarse:before:-inset-y-2.5 ${checked ? "bg-fg" : "bg-muted"} ${className}`}
+    >
+      <span
+        aria-hidden
+        className={`absolute top-0.5 left-0.5 size-5 rounded-full bg-bg shadow-sm transition-transform ${checked ? "translate-x-4" : ""}`}
+      />
+    </button>
   );
 }
 

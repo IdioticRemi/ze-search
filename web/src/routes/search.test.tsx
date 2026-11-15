@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
+import { fetchSearch } from "../lib/api";
 import type { SearchResponse } from "../gen/api";
 import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
 import { SearchPage } from "./search";
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   params: {
     q: "A question?",
     ai: undefined as "1" | undefined,
-  } as { q: string; ai?: "1"; type?: "images"; img?: string; ip?: string },
+  } as { q: string; ai?: "1"; type?: "images"; img?: string; ip?: string; time?: string },
   navigate: vi.fn(),
   historyState: {} as { zeViewer?: boolean },
 }));
@@ -21,7 +22,19 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
   useRouterState: ({ select }: { select: (s: unknown) => unknown }) =>
     select({ location: { state: mocks.historyState } }),
-  Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
+  Link: ({
+    children,
+    search,
+  }: {
+    children: React.ReactNode;
+    search?: Record<string, string | undefined>;
+  }) => (
+    <a
+      href={`/search?${new URLSearchParams(Object.entries(search ?? {}).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]]))).toString()}`}
+    >
+      {children}
+    </a>
+  ),
 }));
 vi.mock("../components/search-box", () => ({ SearchBox: () => null }));
 vi.mock("../components/ai-answer", () => ({
@@ -34,7 +47,9 @@ vi.mock("../lib/api", async (importOriginal) => {
   return {
     ...actual,
     // Only reached by queries a test didn't seed: they fail like a down upstream.
-    fetchSearch: () => Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
+    fetchSearch: vi.fn(() =>
+      Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
+    ),
     getAIConfig: () => new Promise(() => {}),
     getPrefs: () => new Promise(() => {}),
   };
@@ -67,6 +82,7 @@ beforeEach(() => {
   });
   mocks.params = { q: "A question?", ai: undefined };
   mocks.navigate.mockClear();
+  vi.mocked(fetchSearch).mockClear();
   mocks.historyState = {};
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
@@ -111,6 +127,57 @@ test("disabled config releases results while preferences are pending", async () 
   expectResults();
   expectNoPanel();
 });
+
+test("corrections and related searches keep the time filter", async () => {
+  mocks.params = { q: "cats", time: "week" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "cats",
+    results: [],
+    answers: [],
+    corrections: ["cat"],
+    suggestions: ["kittens"],
+    degraded: [],
+    tookMs: 0,
+  });
+  await render();
+  for (const text of ["cat", "kittens"]) {
+    const link = [...container.querySelectorAll("a")].find((a) => a.textContent === text)!;
+    expect(new URL(link.href).searchParams.get("time")).toBe("week");
+  }
+  expect(container.querySelector('[aria-label="Clear time filter"]')).toBeNull();
+});
+
+test.each([undefined, "images"] as const)(
+  "%s empty searches distinguish source failures and only retry on request",
+  async (type) => {
+    mocks.params = { q: "cats", type };
+    const response = {
+      query: "cats",
+      results: [],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      tookMs: 0,
+      degraded: [{ provider: "Home search", engine: "Example engine", reason: "Timeout" }],
+    };
+    const key = type ? imageSearchQuery(mocks.params).queryKey : searchQuery(mocks.params).queryKey;
+    qc.setQueryData(key, type ? { pages: [response], pageParams: [""] } : response);
+    await render();
+    expect(container.textContent).toContain("Sources didn't respond");
+    expect(container.textContent).toContain("Example engine");
+    expect(container.textContent).toContain("timeout");
+    expect(container.textContent).not.toContain("Check the spelling");
+    expect(container.textContent).not.toContain("No images for");
+    expect(container.textContent).not.toContain("No results for");
+    expect(container.textContent).not.toContain("Some sources didn't respond");
+    expect(fetchSearch).not.toHaveBeenCalled();
+    const retry = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Try again"),
+    )!;
+    await act(async () => retry.click());
+    expect(fetchSearch).toHaveBeenCalledOnce();
+  },
+);
 test("disabled automatic answers release results while config is pending", async () => {
   qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, aiOnQuestion: false });
   await render();
@@ -215,6 +282,38 @@ test("an active search refresh pauses AI reuse until the current evidence loads"
     await refresh;
   });
   expect(panel().getAttribute("data-ready")).toBe("true");
+});
+
+test("the compact infobox disclosure and content stay stable during background refresh", async () => {
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  const key = searchQuery(mocks.params).queryKey;
+  const response = qc.getQueryData<SearchResponse>(key)!;
+  qc.setQueryData(key, {
+    ...response,
+    infobox: {
+      title: "Cats",
+      content: "A long description",
+      links: [{ title: "Read about cats", url: "https://example.com/cats" }],
+    },
+  });
+  await render();
+  const compact = () => container.querySelector('aside[aria-label="Cats"]')!;
+  const button = () => compact().querySelector("button")!;
+  expect(button().getAttribute("aria-expanded")).toBe("false");
+  expect(compact().querySelector("a")).toBeNull();
+  await act(async () => button().click());
+  expect(button().getAttribute("aria-expanded")).toBe("true");
+  expect(compact().textContent).toContain("Read about cats");
+  await act(async () =>
+    qc.setQueryData(key, {
+      ...response,
+      infobox: { title: "Changed", content: "Different text", links: [] },
+    }),
+  );
+  expect(button().getAttribute("aria-expanded")).toBe("true");
+  expect(compact().textContent).toContain("A long description");
+  await act(async () => button().click());
+  expect(compact().querySelector("a")).toBeNull();
 });
 test.each(["disabled", "failed"])(
   "%s config recovery cannot insert an automatic panel",

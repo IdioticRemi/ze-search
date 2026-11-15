@@ -4,8 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#fafaf9" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fafaf9" />
     <meta name="referrer" content="no-referrer" />
     <meta name="robots" content="noindex, nofollow" />
     <title>ze-search</title>
@@ -20,19 +19,28 @@
          before first paint and starts the search request in parallel with the bundle. -->
     <script id="ze-boot">
       (function () {
+        var t = "system",
+          d = "comfortable",
+          e = document.documentElement;
         try {
-          var t = localStorage.getItem("ze.theme") || "system",
-            d = localStorage.getItem("ze.density") || "comfortable",
-            e = document.documentElement;
-          if (
-            t === "dark" ||
-            t === "black" ||
-            (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
-          )
-            e.classList.add("dark");
-          if (t === "black") e.classList.add("black");
-          e.dataset.density = d;
+          t = localStorage.getItem("ze.theme") || "system";
+          d = localStorage.getItem("ze.density") || "comfortable";
         } catch (_) {}
+        if (["system", "light", "dark", "black"].indexOf(t) === -1) t = "system";
+        if (
+          t === "dark" ||
+          t === "black" ||
+          (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
+        )
+          e.classList.add("dark");
+        if (t === "black") e.classList.add("black");
+        document
+          .querySelector('meta[name="theme-color"]')
+          .setAttribute(
+            "content",
+            t === "black" ? "#000000" : e.classList.contains("dark") ? "#111113" : "#fafaf9",
+          );
+        e.dataset.density = d;
         var l = location;
         if (l.pathname === "/search" && /[?&]q=[^&]/.test(l.search)) {
           var p = fetch("/api/search" + l.search, { headers: { Accept: "application/json" } });

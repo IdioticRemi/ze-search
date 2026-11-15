@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Clock, Sparkles, X } from "lucide-react";
+import { Clock, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
 import { ImageResults } from "../components/images";
@@ -15,6 +15,7 @@ import {
   Pager,
   ResultItem,
   ResultSkeleton,
+  SourcesFailure,
 } from "../components/results";
 import { SearchBox } from "../components/search-box";
 import { ApiError } from "../lib/api";
@@ -92,6 +93,17 @@ export function SearchPage() {
     placeholderData: keepPreviousData,
   });
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
+  // Keep the displayed infobox and its disclosure stable during background refreshes.
+  const hasData = !!data && !isPlaceholderData;
+  const [info, setInfo] = useState({
+    key: decisionKey,
+    loaded: hasData,
+    box: hasData ? data.infobox : undefined,
+  });
+  if (info.key !== decisionKey || (!info.loaded && hasData)) {
+    setInfo({ key: decisionKey, loaded: hasData, box: hasData ? data.infobox : undefined });
+  }
+  const infobox = info.key === decisionKey ? info.box : undefined;
   const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
 
   useEffect(() => {
@@ -114,7 +126,8 @@ export function SearchPage() {
 
   return (
     <div className="min-h-dvh">
-      <header className="sticky top-0 z-20 border-b border-line bg-bg/85 backdrop-blur-md">
+      <h1 className="sr-only">Search results for &quot;{q}&quot;</h1>
+      <header className="sticky top-0 z-20 border-b border-line bg-bg">
         <div className="mx-auto flex max-w-[80rem] items-center gap-3 px-3 py-2.5 sm:px-6 md:gap-8">
           <div className="shrink-0 md:w-40">
             <Logo />
@@ -131,7 +144,7 @@ export function SearchPage() {
       <div className="mx-auto flex max-w-[80rem] gap-8 px-4 pt-4 pb-16 sm:px-6">
         <div aria-hidden className="hidden shrink-0 md:block md:w-40" />
         <div className={`min-w-0 flex-1 ${images ? "" : "md:max-w-[44rem]"}`}>
-          <div className="mb-3 flex min-h-11 items-center gap-2 sm:gap-3">
+          <div className="mb-3 flex min-h-11 flex-wrap items-center gap-2 sm:gap-3">
             <VerticalTabs q={q} time={time} images={images} />
             <Select
               label="Time range"
@@ -150,21 +163,11 @@ export function SearchPage() {
                   : "text-fg-soft"
               }
             />
-            {time && (
-              <Link
-                to="/search"
-                search={{ q, type }}
-                aria-label="Clear time filter"
-                className="grid size-9 place-items-center rounded-lg text-muted hover:bg-hover hover:text-fg"
-              >
-                <X aria-hidden className="size-4" />
-              </Link>
-            )}
             {aiReady && !images && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
                 onClick={() => setPanel((p) => ({ ...p, asked: true }))}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
               >
                 <Sparkles aria-hidden className="size-3.5 text-accent" />
                 Ask AI
@@ -203,9 +206,14 @@ export function SearchPage() {
                 />
               )}
 
-              {data?.infobox && aiDecided && (
+              {infobox && aiDecided && (
                 <div className="mb-6 xl:hidden">
-                  <InfoboxCard box={data.infobox} newTab={prefs.openInNewTab} />
+                  <InfoboxCard
+                    key={decisionKey}
+                    box={infobox}
+                    newTab={prefs.openInNewTab}
+                    compact
+                  />
                 </div>
               )}
 
@@ -227,7 +235,7 @@ export function SearchPage() {
                         Did you mean{" "}
                         <Link
                           to="/search"
-                          search={{ q: data.corrections[0] }}
+                          search={{ q: data.corrections[0], time }}
                           className="font-medium text-link italic hover:underline"
                         >
                           {data.corrections[0]}
@@ -239,7 +247,15 @@ export function SearchPage() {
                     {data.answers.length > 0 && <AnswerCard answers={data.answers} />}
 
                     {data.results.length === 0 ? (
-                      <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
+                      data.degraded.length > 0 ? (
+                        <SourcesFailure
+                          items={data.degraded}
+                          onRetry={() => void refetch()}
+                          retrying={isFetching}
+                        />
+                      ) : (
+                        <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
+                      )
                     ) : (
                       data.results.map((r) => (
                         <ResultItem
@@ -262,8 +278,8 @@ export function SearchPage() {
                             <li key={s}>
                               <Link
                                 to="/search"
-                                search={{ q: s }}
-                                className="inline-block rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg"
+                                search={{ q: s, time }}
+                                className="inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
                               >
                                 {s}
                               </Link>
@@ -274,17 +290,17 @@ export function SearchPage() {
                     )}
 
                     <Pager q={q} time={time} prev={data.prev} next={data.next} />
-                    <DegradedNote items={data.degraded} />
+                    {data.results.length > 0 && <DegradedNote items={data.degraded} />}
                   </div>
                 )}
               </main>
             </>
           )}
         </div>
-        {data?.infobox && !images && (
+        {infobox && !images && (
           <aside className="hidden w-80 shrink-0 pt-14 xl:block">
             <div className="sticky top-24">
-              <InfoboxCard box={data.infobox} newTab={prefs.openInNewTab} />
+              <InfoboxCard box={infobox} newTab={prefs.openInNewTab} />
             </div>
           </aside>
         )}
@@ -296,7 +312,7 @@ export function SearchPage() {
 /** Web · Images. Links, so middle-click and history work; switching keeps q and time. */
 function VerticalTabs({ q, time, images }: { q: string; time?: string; images: boolean }) {
   const cls = (active: boolean) =>
-    `inline-flex h-9 items-center rounded-lg px-3 text-sm ${
+    `inline-flex h-9 items-center rounded-lg px-3 text-sm pointer-coarse:min-h-11 ${
       active ? "bg-raised font-medium text-fg" : "text-fg-soft hover:bg-hover hover:text-fg"
     }`;
   return (

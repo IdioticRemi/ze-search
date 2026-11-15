@@ -29,7 +29,8 @@ import {
   updateProvider,
 } from "../lib/api";
 import { formatPublished } from "../lib/format";
-import { Switch } from "./controls";
+import { Switch, SwitchButton } from "./controls";
+import { Select } from "./select";
 import { Section } from "./settings-section";
 
 const KEY = ["providers"] as const;
@@ -110,27 +111,27 @@ export function ProvidersSection() {
               </div>
               <div className="truncate font-mono text-[0.75rem] text-muted">
                 {typeof p.config.url === "string" ? p.config.url : ""}
-                {p.status.latencyMs
-                  ? ` · ${p.status.latencyMs} ms${p.status.checkedAt ? ` ${formatPublished(p.status.checkedAt)}` : ""}`
-                  : ""}
-                {p.status.message ? ` · ${p.status.message}` : ""}
               </div>
             </div>
             <div className="flex items-center">
-              <IconButton
-                label={`Move ${p.name} up`}
-                disabled={i === 0}
-                onClick={() => move(i, -1)}
-              >
-                <ArrowUp aria-hidden className="size-4" />
-              </IconButton>
-              <IconButton
-                label={`Move ${p.name} down`}
-                disabled={i === instances.length - 1}
-                onClick={() => move(i, 1)}
-              >
-                <ArrowDown aria-hidden className="size-4" />
-              </IconButton>
+              {instances.length > 1 && (
+                <>
+                  <IconButton
+                    label={`Move ${p.name} up`}
+                    disabled={i === 0}
+                    onClick={() => move(i, -1)}
+                  >
+                    <ArrowUp aria-hidden className="size-4" />
+                  </IconButton>
+                  <IconButton
+                    label={`Move ${p.name} down`}
+                    disabled={i === instances.length - 1}
+                    onClick={() => move(i, 1)}
+                  >
+                    <ArrowDown aria-hidden className="size-4" />
+                  </IconButton>
+                </>
+              )}
               <IconButton
                 label={editing === p.id ? `Close ${p.name} settings` : `Edit ${p.name}`}
                 expanded={editing === p.id}
@@ -142,12 +143,23 @@ export function ProvidersSection() {
                 />
               </IconButton>
             </div>
-            <ToggleInline
+            <SwitchButton
               label={`Enable ${p.name}`}
               checked={p.enabled}
               onChange={(enabled) => toggle.mutate({ p, enabled })}
             />
           </div>
+          {(p.status.latencyMs || p.status.checkedAt || p.status.message) && (
+            <p className="mt-1 pl-8 text-[0.75rem] break-words text-muted">
+              {[
+                p.status.latencyMs ? `${p.status.latencyMs} ms` : "",
+                p.status.checkedAt ? `Checked ${formatPublished(p.status.checkedAt)}` : "",
+                p.status.message,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
           {editing === p.id && (
             <ProviderEditor key={p.id} types={types} instance={p} onDone={() => setEditing(null)} />
           )}
@@ -197,35 +209,9 @@ function IconButton(props: {
       aria-expanded={props.expanded}
       disabled={props.disabled}
       onClick={props.onClick}
-      className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent"
+      className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent pointer-coarse:size-11"
     >
       {props.children}
-    </button>
-  );
-}
-
-function ToggleInline({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative ml-1 h-6 w-10 shrink-0 rounded-full transition-colors ${checked ? "bg-fg" : "bg-line-strong"}`}
-    >
-      <span
-        aria-hidden
-        className={`absolute top-0.5 left-0.5 size-5 rounded-full bg-bg shadow-sm transition-transform ${checked ? "translate-x-4" : ""}`}
-      />
     </button>
   );
 }
@@ -288,18 +274,13 @@ function ProviderEditor({
       {!instance && types.length > 1 && (
         <Field label="Type">
           {(id) => (
-            <select
+            <Select
               id={id}
               value={draft.type}
-              onChange={(e) => setDraft({ ...draft, type: e.target.value, config: {} })}
-              className={inputCls}
-            >
-              {types.map((t) => (
-                <option key={t.type} value={t.type}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+              onChange={(value) => setDraft({ ...draft, type: value, config: {} })}
+              items={types.map((t) => ({ value: t.type, label: t.name }))}
+              triggerClassName="w-full"
+            />
           )}
         </Field>
       )}
@@ -528,7 +509,7 @@ function Field({
 }
 
 const inputCls =
-  "h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-fg outline-none placeholder:text-muted focus:border-muted";
+  "h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-fg placeholder:text-muted focus-visible:border-link";
 const primaryBtn =
   "inline-flex h-9 items-center gap-2 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-60";
 const secondaryBtn =

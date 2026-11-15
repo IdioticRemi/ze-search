@@ -187,9 +187,7 @@ function AnswerSources({
           desktop control has a fixed width so its label never moves the chips. */}
       <div className="grid min-w-0 grid-cols-1 grid-rows-[2.75rem_2.75rem] gap-x-3 sm:grid-cols-[minmax(0,1fr)_10rem] sm:grid-rows-[1.9375rem]">
         {sources.length === 0 ? (
-          <span className="flex h-11 items-center text-[0.75rem] text-muted sm:h-[1.9375rem]">
-            Sources appear here
-          </span>
+          <span aria-hidden className="h-11 sm:h-[1.9375rem]" />
         ) : (
           <div className="grid min-w-0 grid-cols-3 gap-1.5">{sources.slice(0, 3).map(link)}</div>
         )}
