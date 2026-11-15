@@ -1,5 +1,5 @@
 import { ChevronDown, RotateCw, Sparkles, Square } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AISource } from "../gen/api";
 import { parseMarkdown, useAIAnswer, type Inline } from "../lib/ai";
 import type { SearchParams } from "../lib/api";
@@ -54,7 +54,7 @@ export function AIAnswer({
     <section
       aria-label="AI answer"
       aria-busy={busy}
-      className="mb-6 rounded-2xl border border-line bg-surface px-5 pt-4 pb-3"
+      className="mb-6 min-w-0 rounded-2xl border border-line bg-surface px-5 pt-4 pb-3"
     >
       <header className="mb-2 flex h-7 min-w-0 items-center gap-2 text-[0.8125rem]">
         <Sparkles
@@ -149,26 +149,74 @@ export function AIAnswer({
         </span>
       </div>
 
-      <footer className="flex h-10 items-center gap-1.5 overflow-x-auto border-t border-line pt-2 [scrollbar-width:none]">
-        {sources.length === 0 ? (
-          <span className="text-[0.75rem] text-muted">Sources appear here</span>
-        ) : (
-          sources.map((s) => (
-            <a
-              key={s.n}
-              href={s.url}
-              {...linkProps(newTab)}
-              title={s.title}
-              className="inline-flex h-7 max-w-[12rem] shrink-0 items-center gap-1.5 rounded-md border border-line px-1.5 text-[0.75rem] text-fg-soft hover:border-line-strong hover:text-fg"
-            >
-              <span className="font-mono text-muted">{s.n}</span>
-              <Favicon host={s.host} enabled={favicons} size="sm" />
-              <span className="truncate">{s.host}</span>
-            </a>
-          ))
-        )}
-      </footer>
+      <AnswerSources sources={sources} favicons={favicons} newTab={newTab} />
     </section>
+  );
+}
+
+function AnswerSources({
+  sources,
+  favicons,
+  newTab,
+}: {
+  sources: AISource[];
+  favicons: boolean;
+  newTab: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const overflowId = useId();
+  const remaining = sources.length - 3;
+  const link = (source: AISource) => (
+    <a
+      key={source.n}
+      href={source.url}
+      {...linkProps(newTab)}
+      title={source.title}
+      className="group inline-flex h-11 min-w-0 items-center rounded-md outline-none sm:h-[1.9375rem]"
+    >
+      <span className="inline-flex h-8 min-w-0 w-full items-center gap-1.5 rounded-md border border-line px-1.5 text-[0.75rem] text-fg-soft group-hover:border-line-strong group-hover:text-fg group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-link sm:h-7">
+        <span className="shrink-0 font-mono text-muted">{source.n}</span>
+        <Favicon host={source.host} enabled={favicons} size="sm" />
+        <span className="min-w-0 truncate">{source.host}</span>
+      </span>
+    </a>
+  );
+  return (
+    <footer className="min-w-0 border-t border-line pt-2">
+      {/* Reserve the mobile disclosure row even before sources arrive. The
+          desktop control has a fixed width so its label never moves the chips. */}
+      <div className="grid min-w-0 grid-cols-1 grid-rows-[2.75rem_2.75rem] gap-x-3 sm:grid-cols-[minmax(0,1fr)_10rem] sm:grid-rows-[1.9375rem]">
+        {sources.length === 0 ? (
+          <span className="flex h-11 items-center text-[0.75rem] text-muted sm:h-[1.9375rem]">
+            Sources appear here
+          </span>
+        ) : (
+          <div className="grid min-w-0 grid-cols-3 gap-1.5">{sources.slice(0, 3).map(link)}</div>
+        )}
+        {remaining > 0 && (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={overflowId}
+            onClick={() => setExpanded((value) => !value)}
+            className="inline-flex h-11 min-w-0 w-40 max-w-full items-center justify-self-start gap-1 rounded-md px-2 text-[0.75rem] font-medium whitespace-nowrap text-link hover:underline sm:h-[1.9375rem]"
+          >
+            {expanded
+              ? "Show fewer sources"
+              : `and ${remaining} other source${remaining === 1 ? "" : "s"}`}
+            <ChevronDown
+              aria-hidden
+              className={`size-3.5 shrink-0 motion-safe:transition-transform ${expanded ? "rotate-180" : ""}`}
+            />
+          </button>
+        )}
+        <div id={overflowId} hidden={!expanded || remaining <= 0} className="min-w-0">
+          <div className="grid min-w-0 grid-cols-3 gap-1.5 pt-1.5">
+            {sources.slice(3).map(link)}
+          </div>
+        </div>
+      </div>
+    </footer>
   );
 }
 
