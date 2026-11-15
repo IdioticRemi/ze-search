@@ -10,7 +10,7 @@ import { Switch } from "./controls";
 import { Section } from "./settings-section";
 
 const inputCls =
-  "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg placeholder:text-muted focus-visible:border-link disabled:opacity-60";
+  "h-10 pointer-coarse:min-h-11 w-full rounded-lg border border-line bg-bg px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link disabled:opacity-60";
 
 export function AISection() {
   const { data: cfg, isError } = useQuery(aiConfigQuery);
@@ -93,9 +93,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
     });
   }
 
-  const keyPlaceholder = cfg.hasApiKey
-    ? "Stored (encrypted). Type to replace"
-    : "sk-… (leave empty for keyless endpoints)";
+  const keyPlaceholder = cfg.hasApiKey ? "Stored. Type to replace" : "Optional API key";
   const dirty =
     baseUrl !== cfg.baseUrl ||
     model !== cfg.model ||
@@ -130,7 +128,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
           placeholder="https://api.openai.com/v1"
           value={baseUrl}
           onChange={(e) => setBaseUrl(e.target.value)}
-          className={`${inputCls} font-mono`}
+          className={`${inputCls} min-w-0 font-mono`}
         />
         <p className="mt-1 text-[0.78rem] text-muted">
           The OpenAI-compatible base URL, usually ending in /v1.
@@ -141,7 +139,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
         <label htmlFor={ids.key} className="mb-1.5 flex items-center gap-1.5 text-sm text-fg-soft">
           <KeyRound aria-hidden className="size-3.5" /> API key
         </label>
-        <div className="flex gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row">
           <input
             id={ids.key}
             type="password"
@@ -150,13 +148,13 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
             placeholder={keyPlaceholder}
             value={apiKey ?? ""}
             onChange={(e) => setApiKey(e.target.value)}
-            className={`${inputCls} font-mono`}
+            className={`${inputCls} min-w-0 font-mono`}
           />
           {cfg.hasApiKey && apiKey === undefined && (
             <button
               type="button"
               onClick={() => setApiKey("")}
-              className="h-10 shrink-0 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger/10"
+              className="h-10 pointer-coarse:min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger/10"
             >
               Remove
             </button>
@@ -165,7 +163,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
         <p className="mt-1 text-[0.78rem] text-muted">
           {apiKey === "" && cfg.hasApiKey
             ? "The stored key will be removed when you save."
-            : "Encrypted on the server with ZE_SECRET_KEY; never sent back to the browser."}
+            : "Optional for keyless endpoints. Encrypted on the server with ZE_SECRET_KEY; never sent back to the browser."}
         </p>
       </div>
 
@@ -173,13 +171,13 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
         <label htmlFor={ids.model} className="mb-1.5 block text-sm text-fg-soft">
           Model
         </label>
-        <div className="flex gap-2">
+        <div className="flex flex-col items-start gap-2 sm:flex-row">
           <ModelField id={ids.model} value={model} onChange={setModel} models={models} />
           <button
             type="button"
             onClick={() => discover.mutate()}
             disabled={!baseUrl || discover.isPending}
-            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-50"
+            className="inline-flex h-10 pointer-coarse:min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-50"
           >
             {discover.isPending ? (
               <Loader2 aria-hidden className="size-4 animate-spin" />
@@ -197,9 +195,9 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
                 : "Couldn't list models."}
             </span>
           ) : discover.data ? (
-            <span className="inline-flex items-center gap-1 text-ok">
-              <CheckCircle2 aria-hidden className="size-3.5" /> Connected: {models.length} models.
-              Choose a model from the list or enter its name.
+            <span className="text-ok">
+              <CheckCircle2 aria-hidden className="inline size-3.5" /> Connected: {models.length}{" "}
+              models. Choose a model from the list or enter its name.
             </span>
           ) : (
             "“Find models” also checks the endpoint and key."
@@ -236,7 +234,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
         <button
           type="submit"
           disabled={!dirty || save.isPending}
-          className="inline-flex h-9 items-center gap-2 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-50"
+          className="inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-50"
         >
           {save.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
           Save
@@ -259,7 +257,7 @@ function Notice({ children }: { children: ReactNode }) {
   return (
     <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/8 px-3 py-2.5 text-[0.84rem] text-fg-soft">
       <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
-      <span>{children}</span>
+      <span className="min-w-0 break-words">{children}</span>
     </p>
   );
 }
@@ -285,11 +283,11 @@ function ModelField({
     >
       <Autocomplete.Input
         id={id}
-        placeholder="gpt-4o-mini, llama3.1:8b…"
+        placeholder="e.g. gpt-4o-mini"
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
-        className={`${inputCls} font-mono`}
+        className={`${inputCls} min-w-0 font-mono`}
       />
       <Autocomplete.Portal>
         <Autocomplete.Positioner sideOffset={6} className="z-50 outline-none">
@@ -306,7 +304,7 @@ function ModelField({
                 <Autocomplete.Item
                   key={m}
                   value={m}
-                  className="cursor-pointer truncate rounded-lg px-2 py-2 font-mono text-[0.84rem] text-fg-soft outline-none select-none data-highlighted:bg-hover data-highlighted:text-fg"
+                  className="pointer-coarse:min-h-11 cursor-pointer truncate rounded-lg px-2 py-2 font-mono text-[0.84rem] text-fg-soft outline-none select-none data-highlighted:bg-hover data-highlighted:text-fg"
                 >
                   {m}
                 </Autocomplete.Item>

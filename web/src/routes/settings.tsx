@@ -55,29 +55,87 @@ const LANGUAGES = [
 
 export function SettingsPage() {
   const [active, setActive] = useState("appearance");
+  const navRef = useRef<HTMLUListElement>(null);
+  const clickedSection = useRef<string | null>(null);
+  useEffect(() => {
+    const strip = navRef.current;
+    const tab = strip?.querySelector<HTMLAnchorElement>(`a[href="#${active}"]`);
+    if (!strip || !tab || !strip.clientWidth) return;
+    const bounds = strip.getBoundingClientRect();
+    const target = tab.getBoundingClientRect();
+    const delta =
+      target.left < bounds.left
+        ? target.left - bounds.left
+        : target.right > bounds.right
+          ? target.right - bounds.right
+          : 0;
+    // Move only the strip: scrollIntoView can also move the page vertically.
+    if (delta)
+      strip.scrollTo({
+        left: strip.scrollLeft + delta,
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "instant"
+          : "smooth",
+      });
+  }, [active]);
   useEffect(() => {
     document.title = "Settings – ze-search";
-    const visible = new Set<string>();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) visible.add(entry.target.id);
-          else visible.delete(entry.target.id);
+    let frame = 0;
+    let wasAtBottom = false;
+    const update = () => {
+      frame = 0;
+      const atBottom =
+        window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
+      if (wasAtBottom && !atBottom) clickedSection.current = null;
+      wasAtBottom = atBottom;
+      let current = SECTIONS[0].id;
+      for (const { id } of SECTIONS) {
+        const section = document.getElementById(id);
+        if (!section) continue;
+        const margin = Number.parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
+        // A few px of slack: fractional device pixel ratios land a scrolled-to
+        // section slightly below its margin. Sections are 40px apart.
+        if (section.getBoundingClientRect().top <= margin + 4) {
+          current = id;
+          if (clickedSection.current === id && !atBottom) clickedSection.current = null;
         }
-        const current = SECTIONS.find((s) => visible.has(s.id));
-        if (current) setActive(current.id);
-      },
-      { rootMargin: "-24px 0px -50% 0px" },
-    );
-    for (const s of SECTIONS) {
-      const section = document.getElementById(s.id);
-      if (section) observer.observe(section);
-    }
-    return () => observer.disconnect();
+      }
+      // A short final section cannot always reach its scroll margin. Keep an
+      // explicit destination until the reader starts scrolling themselves.
+      if (atBottom) current = clickedSection.current ?? SECTIONS[SECTIONS.length - 1].id;
+      setActive(current);
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    const resumeTracking = () => {
+      clickedSection.current = null;
+      schedule();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key))
+        resumeTracking();
+    };
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    window.visualViewport?.addEventListener("resize", schedule);
+    window.addEventListener("wheel", resumeTracking, { passive: true });
+    window.addEventListener("touchmove", resumeTracking, { passive: true });
+    window.addEventListener("keydown", onKeyDown);
+    schedule();
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      window.visualViewport?.removeEventListener("resize", schedule);
+      window.removeEventListener("wheel", resumeTracking);
+      window.removeEventListener("touchmove", resumeTracking);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
 
   return (
-    <div className="mx-auto max-w-[56rem] px-4 pt-4 pb-24 sm:px-6">
+    <div className="mx-auto max-w-[56rem] [--settings-left:max(1rem,env(safe-area-inset-left))] [--settings-right:max(1rem,env(safe-area-inset-right))] pl-[var(--settings-left)] pr-[var(--settings-right)] pt-4 pb-24 sm:[--settings-left:max(1.5rem,env(safe-area-inset-left))] sm:[--settings-right:max(1.5rem,env(safe-area-inset-right))]">
       <header className="mb-8 flex items-center gap-3">
         <BackLink label="Back" />
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
@@ -89,9 +147,12 @@ export function SettingsPage() {
         {/* Stays reachable on phones too: the page is seven sections long. */}
         <nav
           aria-label="Settings sections"
-          className="sticky top-0 z-10 -mx-4 min-w-0 border-b border-line bg-bg px-4 md:static md:mx-0 md:border-0 md:px-0"
+          className="sticky top-0 z-10 -ml-[var(--settings-left)] -mr-[var(--settings-right)] min-w-0 border-b border-line bg-bg pl-[var(--settings-left)] pr-[var(--settings-right)] md:static md:mx-0 md:border-0 md:px-0"
         >
-          <ul className="flex overflow-x-auto [scrollbar-width:none] md:sticky md:top-6 md:block md:space-y-0.5">
+          <ul
+            ref={navRef}
+            className="flex overflow-x-auto overscroll-x-contain [scrollbar-width:none] md:sticky md:top-6 md:block md:space-y-0.5"
+          >
             {SECTIONS.map((s) => (
               <li key={s.id} className="shrink-0">
                 <a
@@ -101,6 +162,7 @@ export function SettingsPage() {
                   // still leaves settings in one step.
                   onClick={(e) => {
                     e.preventDefault();
+                    clickedSection.current = s.id;
                     document.getElementById(s.id)?.scrollIntoView();
                     document.getElementById(s.id)?.focus({ preventScroll: true });
                     setActive(s.id);
@@ -191,7 +253,7 @@ function SaveStatus({
         <button
           type="button"
           onClick={onRetry}
-          className="font-medium underline underline-offset-2"
+          className="font-medium underline underline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         >
           Retry
         </button>
@@ -328,12 +390,12 @@ function DomainsSection() {
           inputMode="url"
           aria-invalid={add.isError}
           aria-describedby={add.isError ? "block-domain-err" : undefined}
-          className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 text-sm text-fg placeholder:text-muted focus-visible:border-link aria-[invalid=true]:border-danger"
+          className="h-10 pointer-coarse:min-h-11 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link aria-[invalid=true]:border-danger"
         />
         <button
           type="submit"
           disabled={add.isPending || !domain.trim()}
-          className="h-10 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
+          className="h-10 pointer-coarse:min-h-11 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
         >
           Block
         </button>
@@ -396,7 +458,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
           aria-label={label}
           value={value}
           onFocus={(e) => e.currentTarget.select()}
-          className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 py-2 font-mono text-[0.82rem] text-fg"
+          className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 py-2 font-mono text-base sm:text-[0.82rem] text-fg"
         />
         <button
           type="button"

@@ -87,7 +87,7 @@ export function BangsSection() {
           <label className="sr-only" htmlFor="bang-trigger">
             Trigger
           </label>
-          <div className="flex h-10 items-center rounded-xl border border-line bg-bg pl-3 focus-within:border-link focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-link">
+          <div className="flex h-10 pointer-coarse:min-h-11 items-center rounded-xl border border-line bg-bg pl-3 focus-within:border-link focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-link">
             <span aria-hidden className="font-mono text-sm text-muted">
               !
             </span>
@@ -103,7 +103,7 @@ export function BangsSection() {
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
-              className="h-full min-w-0 flex-1 bg-transparent pr-2 font-mono text-sm text-fg outline-none placeholder:text-muted"
+              className="h-full min-w-0 flex-1 bg-transparent pr-2 font-mono text-base sm:text-sm text-fg outline-none placeholder:text-muted pointer-coarse:min-h-11"
             />
           </div>
           <label className="sr-only" htmlFor="bang-url">
@@ -120,12 +120,12 @@ export function BangsSection() {
               setDraft({ ...draft, url: e.target.value });
             }}
             placeholder="https://hn.algolia.com/?q={q}"
-            className="h-10 min-w-0 rounded-xl border border-line bg-bg px-3 font-mono text-sm text-fg placeholder:text-muted focus-visible:border-link"
+            className="h-10 pointer-coarse:min-h-11 min-w-0 rounded-xl border border-line bg-bg px-3 font-mono text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link"
           />
           <button
             type="submit"
             disabled={add.isPending}
-            className="h-10 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
+            className="h-10 pointer-coarse:min-h-11 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
           >
             Add
           </button>
@@ -145,18 +145,18 @@ export function BangsSection() {
         <label htmlFor="bang-search" className="mb-2 block text-sm font-medium text-fg">
           Browse all bangs
         </label>
-        <div className="flex h-10 items-center gap-2 rounded-xl border border-line bg-bg px-3 focus-within:border-link focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-link">
+        <div className="flex h-10 pointer-coarse:min-h-11 items-center gap-2 rounded-xl border border-line bg-bg px-3 focus-within:border-link focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-link">
           <Search aria-hidden className="size-4 text-muted" />
           <input
             id="bang-search"
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search by trigger, site or domain"
+            placeholder="Trigger, site or domain"
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
-            className="h-full min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-muted"
+            className="h-full min-w-0 flex-1 bg-transparent text-base sm:text-sm text-fg outline-none placeholder:text-muted pointer-coarse:min-h-11"
           />
         </div>
         <ul

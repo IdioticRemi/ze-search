@@ -20,7 +20,7 @@ export function BackLink({ label }: { label: string }) {
       to="/"
       onClick={onClick}
       aria-label={label}
-      className="grid size-10 place-items-center rounded-xl text-muted hover:bg-raised hover:text-fg"
+      className="grid size-10 pointer-coarse:size-11 place-items-center rounded-xl text-muted hover:bg-raised hover:text-fg"
     >
       <ArrowLeft aria-hidden className="size-5" />
     </Link>
@@ -40,7 +40,7 @@ export function Logo({
     <Link
       to="/"
       aria-label="ze-search home"
-      className="inline-flex shrink-0 items-center gap-2.5 rounded-lg"
+      className="relative inline-flex shrink-0 items-center gap-2.5 rounded-lg pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:min-h-11 pointer-coarse:before:min-w-11 pointer-coarse:before:h-full pointer-coarse:before:w-full pointer-coarse:before:-translate-1/2"
     >
       <span
         aria-hidden
