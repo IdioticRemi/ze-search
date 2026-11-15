@@ -5,16 +5,22 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
 import type { SearchResponse } from "../gen/api";
-import { prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
+import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
 import { SearchPage } from "./search";
 
 const mocks = vi.hoisted(() => ({
-  params: { q: "A question?", ai: undefined as "1" | undefined },
+  params: {
+    q: "A question?",
+    ai: undefined as "1" | undefined,
+  } as { q: string; ai?: "1"; type?: "images"; img?: string; ip?: string },
   navigate: vi.fn(),
+  historyState: {} as { zeViewer?: boolean },
 }));
 vi.mock("../router", () => ({ searchRoute: { useSearch: () => mocks.params } }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
+  useRouterState: ({ select }: { select: (s: unknown) => unknown }) =>
+    select({ location: { state: mocks.historyState } }),
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
 }));
 vi.mock("../components/search-box", () => ({ SearchBox: () => null }));
@@ -23,11 +29,16 @@ vi.mock("../components/ai-answer", () => ({
     <section aria-label="AI answer" data-ready={ready} data-evidence={evidence} />
   ),
 }));
-vi.mock("../lib/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../lib/api")>()),
-  getAIConfig: () => new Promise(() => {}),
-  getPrefs: () => new Promise(() => {}),
-}));
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ...actual,
+    // Only reached by queries a test didn't seed: they fail like a down upstream.
+    fetchSearch: () => Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
+    getAIConfig: () => new Promise(() => {}),
+    getPrefs: () => new Promise(() => {}),
+  };
+});
 
 let qc: QueryClient;
 let root: Root;
@@ -42,9 +53,21 @@ const config = {
 };
 
 beforeEach(() => {
+  // jsdom has no modal dialogs.
   notifyManager.setScheduler(queueMicrotask);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // jsdom has no modal dialogs.
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true;
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false;
+    },
+  });
   mocks.params = { q: "A question?", ai: undefined };
+  mocks.navigate.mockClear();
+  mocks.historyState = {};
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
     query: mocks.params.q,
@@ -217,3 +240,101 @@ test.each(["disabled", "failed"])(
     expectNoPanel();
   },
 );
+
+function seedImages() {
+  const image = (id: string) => ({
+    id,
+    kind: "image",
+    title: `Picture ${id}`,
+    url: `https://example.com/${id}`,
+    host: "example.com",
+    displayUrl: "example.com",
+    snippet: "",
+    sources: [],
+    image: {
+      thumbnail: `/img?u=${id}`,
+      originalUrl: `https://cdn.example.com/${id}`,
+      width: 800,
+      height: 600,
+    },
+  });
+  const base = {
+    query: mocks.params.q,
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    tookMs: 0,
+  };
+  qc.setQueryData(imageSearchQuery({ q: mocks.params.q }).queryKey, {
+    pages: [{ ...base, results: [image("one"), image("two")] }],
+    pageParams: [""],
+  });
+}
+
+test("questions on the images tab show the grid and never involve AI", async () => {
+  mocks.params = { q: "A question?", type: "images" };
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  seedImages();
+  await render();
+  expect(container.querySelectorAll('[aria-label="Images"] li')).toHaveLength(2);
+  expectNoPanel();
+  expect(container.textContent).not.toContain("Ask AI");
+  expect(container.querySelector("dialog")).toBeNull();
+});
+
+test("the viewer opens from the URL, and unknown images are dropped from it", async () => {
+  mocks.params = { q: "cats", type: "images", img: "two" };
+  seedImages();
+  await render();
+  const dialog = container.querySelector("dialog")!;
+  expect(dialog.open).toBe(true);
+  expect(dialog.textContent).toContain("Picture two");
+  expect(dialog.textContent).toContain("2 / 2");
+  expect(mocks.navigate).not.toHaveBeenCalled();
+
+  mocks.params = { q: "cats", type: "images", img: "gone" };
+  await render();
+  expect(container.querySelector("dialog")).toBeNull();
+  expect(mocks.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      replace: true,
+      search: { q: "cats", time: undefined, type: "images" },
+    }),
+  );
+});
+
+test("closing goes Back only from a viewer entry the grid pushed", async () => {
+  const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+  mocks.params = { q: "cats", type: "images", img: "one" };
+  seedImages();
+  const close = () => {
+    const btn = container.querySelector<HTMLButtonElement>('dialog button[aria-label="Close"]')!;
+    return act(async () => btn.click());
+  };
+
+  await render();
+  await close(); // direct entry (new tab, reload): replace, never leave the site
+  expect(back).not.toHaveBeenCalled();
+  expect(mocks.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ replace: true }));
+
+  mocks.historyState = { zeViewer: true }; // also true after Back then Forward
+  await render();
+  await close();
+  expect(back).toHaveBeenCalledOnce();
+  back.mockRestore();
+});
+
+test("a deep link whose page fails to load keeps the image in the URL", async () => {
+  mocks.params = { q: "cats", type: "images", img: "later", ip: "Mg" };
+  seedImages();
+  await render();
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Couldn't open the linked image",
+  );
+  expect(mocks.navigate).not.toHaveBeenCalled();
+});

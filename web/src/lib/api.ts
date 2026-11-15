@@ -54,7 +54,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 // ---- search ----
 
-export type SearchParams = { q: string; page?: string; time?: string };
+export type SearchParams = { q: string; page?: string; time?: string; type?: "images" };
 
 declare global {
   interface Window {
@@ -72,7 +72,8 @@ function takeBootRequest(p: SearchParams): Promise<Response> | undefined {
   const same =
     b.get("q") === p.q &&
     (b.get("page") ?? "") === (p.page ?? "") &&
-    (b.get("time") ?? "") === (p.time ?? "");
+    (b.get("time") ?? "") === (p.time ?? "") &&
+    (b.get("type") ?? "") === (p.type ?? "");
   return same ? boot.res : undefined;
 }
 
@@ -80,6 +81,7 @@ export function searchQueryString(p: SearchParams): string {
   const qs = new URLSearchParams({ q: p.q });
   if (p.page) qs.set("page", p.page);
   if (p.time) qs.set("time", p.time);
+  if (p.type) qs.set("type", p.type);
   return qs.toString();
 }
 

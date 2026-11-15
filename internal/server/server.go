@@ -20,6 +20,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/bangs"
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
@@ -32,16 +33,17 @@ type Server struct {
 	assets  fs.FS
 	bangs   *bangs.Index
 	ai      *ai.Service
+	images  *imgproxy.Service
 	shell   []byte // index.html, nil when the frontend is not built
 	csp     string
 }
 
-func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, assets fs.FS) (*Server, error) {
+func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, assets fs.FS) (*Server, error) {
 	bx, err := bangs.Builtin()
 	if err != nil {
 		return nil, fmt.Errorf("load bangs: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc}
+	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use the Vite dev server")
@@ -60,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /suggest", s.handleSuggest)
 	mux.HandleFunc("GET /opensearch.xml", s.handleOpenSearch)
 	mux.HandleFunc("GET /fav/{host}", s.handleFavicon)
+	mux.HandleFunc("GET "+imgproxy.Path, s.handleImage)
 
 	mux.HandleFunc("GET /api/search", s.handleSearchAPI)
 	mux.HandleFunc("GET /api/prefs", s.handleGetPrefs)
@@ -217,7 +220,7 @@ func logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/fav/") {
+		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/fav/") || r.URL.Path == imgproxy.Path {
 			return
 		}
 		slog.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())

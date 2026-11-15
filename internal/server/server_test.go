@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +23,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/store"
@@ -28,11 +32,19 @@ import (
 type fakeProvider struct{ calls int }
 
 func (f *fakeProvider) Verticals() []provider.Vertical {
-	return []provider.Vertical{provider.VerticalWeb}
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages}
 }
 
 func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Response, error) {
 	f.calls++
+	if q.Vertical == provider.VerticalImages {
+		return &provider.Response{Results: []api.Result{
+			{ID: "i1", Kind: api.ResultKindImage, Title: "Cat", URL: "https://a.example.com/cats", Host: "a.example.com",
+				Image: &api.ImageInfo{Thumbnail: "https://img.example.com/t.png", Src: "https://img.example.com/full.png", OriginalURL: "https://img.example.com/full.png", Width: 800, Height: 600}},
+			{ID: "i2", Kind: api.ResultKindImage, Title: "Blocked", URL: "https://blocked.org/x", Host: "blocked.org",
+				Image: &api.ImageInfo{Thumbnail: "https://img.example.com/b.png", OriginalURL: "https://img.example.com/b.png"}},
+		}}, nil
+	}
 	return &provider.Response{
 		Results: []api.Result{
 			{ID: "1", Kind: api.ResultKindWeb, Title: "A", URL: "https://a.example.com/", Host: "a.example.com"},
@@ -44,6 +56,19 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 
 func (f *fakeProvider) Suggest(_ context.Context, text string) ([]string, error) {
 	return []string{text + " one", text + " two"}, nil
+}
+
+// fakeImages serves a tiny PNG for img.example.com and fails otherwise
+// (tests never touch the network).
+type fakeImages struct{}
+
+func (fakeImages) Get(_ context.Context, u string) ([]byte, http.Header, error) {
+	if !strings.HasPrefix(u, "https://img.example.com/") {
+		return nil, nil, errors.New("unreachable")
+	}
+	var buf bytes.Buffer
+	png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 8)))
+	return buf.Bytes(), nil, nil
 }
 
 const bootJS = `console.log("boot")`
@@ -68,7 +93,8 @@ func newTestServer(t *testing.T) (http.Handler, *fakeProvider, *store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, assets)
+	images := imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{})
+	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +183,57 @@ func TestSearchAPIAppliesDomainRulesAndCaches(t *testing.T) {
 	}
 	if w := do(h, "GET", "/api/search", "", nil); w.Code != 400 {
 		t.Errorf("missing q: %d", w.Code)
+	}
+}
+
+func TestImageSearchIsProxied(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	do(h, "POST", "/api/domain-rules", `{"domain":"blocked.org","action":"block"}`, map[string]string{"Sec-Fetch-Site": "same-origin"})
+
+	var resp api.SearchResponse
+	for range 2 { // the second answer comes from the cache: URLs must not be wrapped twice
+		w := do(h, "GET", "/api/search?q=cats&type=images", "", nil)
+		if w.Code != 200 {
+			t.Fatalf("search: %d %s", w.Code, w.Body)
+		}
+		resp = api.SearchResponse{}
+		json.Unmarshal(w.Body.Bytes(), &resp)
+		if len(resp.Results) != 1 || resp.Results[0].Image == nil {
+			t.Fatalf("results = %+v", resp.Results)
+		}
+		img := resp.Results[0].Image
+		thumb, _ := url.Parse(img.Thumbnail)
+		if thumb.Path != imgproxy.Path || thumb.Query().Get("u") != "https://img.example.com/t.png" || !strings.HasPrefix(img.Src, imgproxy.Path+"?") {
+			t.Fatalf("image not proxied exactly once: %+v", img)
+		}
+		if img.OriginalURL != "https://img.example.com/full.png" {
+			t.Errorf("original link = %q", img.OriginalURL)
+		}
+	}
+
+	thumb := resp.Results[0].Image.Thumbnail
+	w := do(h, "GET", thumb, "", map[string]string{"Sec-Fetch-Site": "same-origin"})
+	if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("proxy: %d %v", w.Code, w.Header())
+	}
+	for name, c := range map[string]struct {
+		target string
+		site   string
+		code   int
+	}{
+		"cross-site embed": {thumb, "cross-site", 403},
+		"tampered url":     {strings.Replace(thumb, "t.png", "x.png", 1), "same-origin", 403},
+		"mode swapped":     {strings.Replace(thumb, "m=t", "m=f", 1), "same-origin", 403},
+	} {
+		if w := do(h, "GET", c.target, "", map[string]string{"Sec-Fetch-Site": c.site}); w.Code != c.code {
+			t.Errorf("%s: %d, want %d", name, w.Code, c.code)
+		}
+	}
+	if w := do(h, "GET", "/api/search?q=cats&type=videos", "", nil); w.Code != 400 {
+		t.Errorf("unknown type: %d", w.Code)
+	}
+	if w := do(h, "GET", "/api/ai/answer?q=cats&type=images", "", nil); w.Code != 400 {
+		t.Errorf("AI on images: %d", w.Code)
 	}
 }
 

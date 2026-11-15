@@ -9,6 +9,7 @@ browser ──► ze-search (Go)
             ├─ /suggest               → OpenSearch suggestions (+ bang completion)
             ├─ /opensearch.xml
             ├─ /fav/{host}            → favicon proxy (hardened fetcher, SQLite cache)
+            ├─ /img?m=&u=&s=          → signed image proxy (hardened fetcher, memory cache)
             └─► providers (SearXNG …) over server-side HTTP only
 ```
 
@@ -20,12 +21,13 @@ browser ──► ze-search (Go)
 | `config` | Deployment config from env vars (`ZE_*`). Runtime-editable state lives in SQLite instead. |
 | `store` | SQLite (modernc, cgo-free, WAL) plus embedded goose migrations in `store/migrations/`. Every per-user table has `user_id`; `OwnerID = 1` for now. |
 | `provider` | Provider contract and registry. A provider **type** is compiled-in code registered in `init()`. An **instance** is a DB row (config + write-only secrets). Optional interfaces: `Suggester`, `Tester`. |
-| `providers/searxng` | SearXNG adapter. Bounded concurrency (default 4), 8s timeout, no retries. Cursor = page number. |
+| `providers/searxng` | SearXNG adapter for the `web` (`general`) and `images` verticals. Bounded concurrency (default 4), 8s timeout, no retries. Cursor = page number. |
 | `search` | Fan-out to instances for a vertical, per-provider deadline, merge (interleave in configured order), conservative dedup (`search/urlnorm`), domain rules applied **after** the cache, LRU+TTL cache with singleflight, per-instance health status. Cursors are opaque base64 maps of instance → provider cursor. |
 | `bangs` | Embedded Kagi bang list (MIT, `data/`) plus user bangs. `Resolve` (redirect), `Suggest` (ranked prefix), `Lookup` (exact, for the chip), `Search` (settings). |
 | `ai` | OpenAI-compatible client (models, streaming chat), grounded prompt builder, `Service` (config in `app_settings["ai"]`, sealed API key, answer cache, concurrency cap 2). Talks to the **owner-configured** endpoint, so it does not use `fetch`. |
 | `secrets` | AES-256-GCM sealing keyed from `ZE_SECRET_KEY`; purpose-bound. |
 | `fetch` | Hardened client for **untrusted public URLs**: https only, port 443, public unicast IPs checked at dial time (DNS-rebinding safe), ≤2 redirects, size and time caps. Never use it for configured internal services. |
+| `imgproxy` | Image results. Proxy URLs carry an HMAC over (mode, exact URL) keyed by a per-install secret in `app_settings["imgproxy"]`, so only URLs the server emitted are fetched. Cross-site requests are refused. Bytes are sniffed (JPEG/PNG/GIF/WebP, bounded dimensions, never SVG). Global, per-host and full-size concurrency caps; thumbnails (≤1 MiB) cached in memory, originals (≤16 MiB) left to the browser cache; failures remembered for 2 minutes, never retried. |
 | `favicon` | `/favicon.ico` only. Validates bytes (ICO/PNG/GIF/JPEG/WebP, ≤512px, no SVG). SQLite cache with negative caching. `Cached()` never fetches. |
 | `server` | Routes, CSP (inline boot script allowed by **sha256 hash computed from the built index.html**), same-origin check for mutations (CSRF), request logs **without query strings**, SPA fallback. |
 | `webui` | `//go:embed all:dist`. Vite writes its build output here. |
@@ -53,6 +55,7 @@ browser ──► ze-search (Go)
   hit, or singleflight fan-out → merge → filter blocked domains → JSON.
 - **AI answer:** the page decides (`?` suffix + pref, `ai=1`, or Ask AI) → after results render, an `EventSource` opens `/api/ai/answer` → the server reuses the cached search, sends `meta` (numbered sources), then `delta`* and `done`/`error` → the panel renders safe mini-markdown with validated `[n]` citations.
   The automatic panel reservation stays fixed for the displayed search. Browser answers are keyed by the first eight results' URLs, titles and snippets, and are reused only after any search refresh finishes.
+- **Image search:** `/search?q=…&type=images` (the boot prefetch passes `type` through). `/api/search?type=images` runs the `images` vertical; the handler rewrites thumbnail/original URLs into signed `/img` URLs on a copy of the (cached) response. The UI accumulates pages with an explicit "Show more" (`useInfiniteQuery`, client-side dedup by image id). The viewer is URL state: `img=<id>` plus `ip=<page cursor>` so deep links to later pages work; opening pushes a history entry, prev/next replace it, Back closes it. AI never runs on images.
 - **Provider change** (settings): validate by constructing the provider →
   persist → `server.reloadProviders` swaps instances and purges caches.
 

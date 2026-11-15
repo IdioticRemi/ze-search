@@ -25,6 +25,8 @@ type Props = {
   initial?: string;
   size?: "lg" | "md";
   autoFocus?: boolean;
+  /** Vertical kept when searching again (e.g. from the images tab). */
+  type?: "images";
   ref?: Ref<SearchBoxHandle>;
 };
 
@@ -52,7 +54,7 @@ const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
  * the input then only holds the query. Backspace at the start (or tapping
  * the chip) turns the chip back into editable text.
  */
-export function SearchBox({ initial = "", size = "md", autoFocus, ref }: Props) {
+export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: Props) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const prefs = usePrefs();
@@ -103,6 +105,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, ref }: Props) 
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (document.querySelector("dialog[open]")) return;
       e.preventDefault();
       inputRef.current?.focus();
       inputRef.current?.select();
@@ -187,7 +190,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, ref }: Props) 
       window.location.assign(`/search?q=${encodeURIComponent(query)}`);
       return;
     }
-    void navigate({ to: "/search", search: { q: query } });
+    void navigate({ to: "/search", search: { q: query, type } });
   }
 
   function choose(o: Option) {

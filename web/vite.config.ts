@@ -34,6 +34,7 @@ export default defineConfig({
       "/suggest": backend,
       "/opensearch.xml": backend,
       "/fav": backend,
+      "/img": backend,
       "/healthz": backend,
       // Bang redirects are resolved by the Go server; plain searches are SPA routes.
       "/search": {

@@ -1,5 +1,5 @@
 // Package fetch is a hardened HTTP client for fetching untrusted public
-// resources (favicons now, result images later). It must never be used for
+// resources (favicons, result images). It must never be used for
 // intentionally configured internal services such as SearXNG or AI servers.
 //
 // Guarantees: https only; connections only to public unicast IPs (checked on
@@ -82,7 +82,10 @@ func (c *Client) Get(ctx context.Context, url string) ([]byte, http.Header, erro
 	if req.URL.Scheme != "https" {
 		return nil, nil, errors.New("fetch: https only")
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; ze-search)")
+	// An identifying UA with a project URL: Wikimedia (a large share of image
+	// results) throttles generic "Mozilla/5.0 (compatible; …)" clients with
+	// 429s; no other image host we checked minded either way.
+	req.Header.Set("User-Agent", "ze-search/0.1 (+https://github.com/IdioticRemi/ze-search)")
 	req.Header.Set("Accept", "image/*")
 	res, err := c.http.Do(req)
 	if err != nil {

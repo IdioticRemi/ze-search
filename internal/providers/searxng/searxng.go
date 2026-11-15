@@ -5,12 +5,15 @@ package searxng
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +30,7 @@ func init() {
 		Type:        Type,
 		Name:        "SearXNG",
 		Description: "Privacy-respecting metasearch engine. Requires the json output format to be enabled.",
-		Verticals:   []string{string(provider.VerticalWeb)},
+		Verticals:   []string{string(provider.VerticalWeb), string(provider.VerticalImages)},
 	}, func(cfg, _ json.RawMessage) (provider.Provider, error) {
 		var c Config
 		if err := json.Unmarshal(cfg, &c); err != nil {
@@ -75,9 +78,22 @@ func New(c Config) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) Verticals() []provider.Vertical { return []provider.Vertical{provider.VerticalWeb} }
+func (c *Client) Verticals() []provider.Vertical {
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages}
+}
+
+// categories maps our verticals to SearXNG categories.
+var categories = map[provider.Vertical]string{
+	"":                      "general",
+	provider.VerticalWeb:    "general",
+	provider.VerticalImages: "images",
+}
 
 func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Response, error) {
+	category, ok := categories[q.Vertical]
+	if !ok {
+		return nil, fmt.Errorf("searxng: %w: %q", provider.ErrUnsupportedVertical, q.Vertical)
+	}
 	page := 1
 	if q.Cursor != "" {
 		n, err := strconv.Atoi(q.Cursor)
@@ -90,7 +106,7 @@ func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Respon
 	v := url.Values{}
 	v.Set("q", q.Text)
 	v.Set("format", "json")
-	v.Set("categories", "general")
+	v.Set("categories", category)
 	v.Set("pageno", strconv.Itoa(page))
 	v.Set("safesearch", strconv.Itoa(q.SafeSearch))
 	if q.Language != "" && q.Language != "auto" {
@@ -105,7 +121,7 @@ func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Respon
 		return nil, err
 	}
 
-	resp := raw.toResponse()
+	resp := raw.toResponse(q.Vertical)
 	if len(resp.Results) > 0 && page < 50 {
 		resp.Next = strconv.Itoa(page + 1)
 	}
@@ -229,14 +245,21 @@ func (c *Client) getJSON(ctx context.Context, path string, v url.Values, dst any
 
 // ---- upstream JSON mapping ----
 
+type rawResult struct {
+	URL           string   `json:"url"`
+	Title         string   `json:"title"`
+	Content       string   `json:"content"`
+	Engines       []string `json:"engines"`
+	PublishedDate *string  `json:"publishedDate"`
+	// Image results (category "images").
+	ImgSrc       string `json:"img_src"`
+	ThumbnailSrc string `json:"thumbnail_src"`
+	Resolution   string `json:"resolution"`
+	ImgFormat    string `json:"img_format"`
+}
+
 type rawResponse struct {
-	Results []struct {
-		URL           string   `json:"url"`
-		Title         string   `json:"title"`
-		Content       string   `json:"content"`
-		Engines       []string `json:"engines"`
-		PublishedDate *string  `json:"publishedDate"`
-	} `json:"results"`
+	Results   []rawResult       `json:"results"`
 	Answers   []json.RawMessage `json:"answers"`
 	Infoboxes []struct {
 		Infobox string `json:"infobox"`
@@ -252,7 +275,7 @@ type rawResponse struct {
 	UnresponsiveEngines [][]string `json:"unresponsive_engines"`
 }
 
-func (r *rawResponse) toResponse() *provider.Response {
+func (r *rawResponse) toResponse(v provider.Vertical) *provider.Response {
 	out := &provider.Response{
 		Results:     make([]api.Result, 0, len(r.Results)),
 		Answers:     []api.Answer{},
@@ -261,6 +284,12 @@ func (r *rawResponse) toResponse() *provider.Response {
 		Degraded:    []api.Degraded{},
 	}
 	for _, x := range r.Results {
+		if v == provider.VerticalImages {
+			if res, ok := imageResult(x); ok {
+				out.Results = append(out.Results, res)
+			}
+			continue
+		}
 		n, err := urlnorm.Parse(x.URL)
 		if err != nil || x.Title == "" {
 			continue
@@ -268,11 +297,11 @@ func (r *rawResponse) toResponse() *provider.Response {
 		res := api.Result{
 			ID:         n.ID,
 			Kind:       api.ResultKindWeb,
-			Title:      strings.TrimSpace(x.Title),
+			Title:      cleanText(x.Title),
 			URL:        n.URL,
 			Host:       n.Host,
 			DisplayURL: n.Display,
-			Snippet:    strings.TrimSpace(x.Content),
+			Snippet:    cleanText(x.Content),
 			Sources:    []api.Source{{Provider: Type, Engines: x.Engines}},
 		}
 		if x.PublishedDate != nil {
@@ -334,4 +363,113 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// imageResult maps an image result. The grid needs an https thumbnail (the
+// proxy only fetches https); the original may be http, in which case it is
+// only offered as a link.
+func imageResult(x rawResult) (api.Result, bool) {
+	page, err := urlnorm.Parse(x.URL)
+	if err != nil {
+		return api.Result{}, false
+	}
+	img := strings.TrimSpace(x.ImgSrc)
+	if !isWebURL(img, false) {
+		img = ""
+	}
+	thumb := strings.TrimSpace(x.ThumbnailSrc)
+	if !isWebURL(thumb, true) {
+		thumb = ""
+	}
+	if thumb == "" && isWebURL(img, true) {
+		thumb = img
+	}
+	if thumb == "" {
+		return api.Result{}, false
+	}
+	original := img
+	if original == "" {
+		original = thumb
+	}
+	info := &api.ImageInfo{Thumbnail: thumb, OriginalURL: original, Format: imageFormat(x.ImgFormat)}
+	if isWebURL(img, true) {
+		info.Src = img
+	}
+	info.Width, info.Height = parseResolution(x.Resolution)
+
+	title := cleanText(x.Title)
+	if title == "" {
+		title = page.Host
+	}
+	snippet := cleanText(x.Content)
+	if snippet == title {
+		snippet = ""
+	}
+	// Identity is the exact image URL: page-URL normalization (tracking
+	// params, trailing slashes) could conflate distinct assets, and several
+	// images often share one page.
+	sum := sha256.Sum256([]byte(original))
+	return api.Result{
+		ID:         "i" + hex.EncodeToString(sum[:8]),
+		Kind:       api.ResultKindImage,
+		Title:      title,
+		URL:        page.URL,
+		Host:       page.Host,
+		DisplayURL: page.Display,
+		Snippet:    snippet,
+		Sources:    []api.Source{{Provider: Type, Engines: x.Engines}},
+		Image:      info,
+	}, true
+}
+
+// isWebURL accepts absolute http(s) URLs without credentials; httpsOnly
+// restricts to https.
+func isWebURL(s string, httpsOnly bool) bool {
+	if s == "" || len(s) > 2048 {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	return u.Scheme == "https" || (!httpsOnly && u.Scheme == "http")
+}
+
+var resolutionRe = regexp.MustCompile(`^\s*(\d{1,6})\s*[x×X*]\s*(\d{1,6})`)
+
+// parseResolution reads "800x800", "4535×3004" or "2464 x 1643".
+func parseResolution(s string) (int, int) {
+	m := resolutionRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, 0
+	}
+	w, _ := strconv.Atoi(m[1])
+	h, _ := strconv.Atoi(m[2])
+	if w == 0 || h == 0 {
+		return 0, 0
+	}
+	return w, h
+}
+
+// imageFormat normalizes "JPG", "image/jpeg" or "png" to "JPEG", "PNG".
+func imageFormat(s string) string {
+	s = strings.ToUpper(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "image/"))
+	switch s {
+	case "JPG":
+		return "JPEG"
+	case "SVG+XML":
+		return "SVG"
+	}
+	if len(s) > 8 || strings.ContainsAny(s, " /;") {
+		return ""
+	}
+	return s
+}
+
+// highlightMarks are private-use characters some engines (Bing) wrap around
+// query matches.
+var highlightMarks = strings.NewReplacer("\ue000", "", "\ue001", "")
+
+func cleanText(s string) string {
+	return strings.TrimSpace(highlightMarks.Replace(s))
 }

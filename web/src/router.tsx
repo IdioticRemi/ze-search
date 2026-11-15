@@ -15,7 +15,17 @@ const homeRoute = createRoute({
   component: HomePage,
 });
 
-export type SearchRouteParams = { q: string; page?: string; time?: string; ai?: "1" };
+export type SearchRouteParams = {
+  q: string;
+  page?: string;
+  time?: string;
+  ai?: "1";
+  /** Vertical; absent means web, so plain `?q=` URLs stay web searches. */
+  type?: "images";
+  /** Image viewer: the open image's id and the cursor of the page it came from. */
+  img?: string;
+  ip?: string;
+};
 
 const TIME_RANGES = new Set(["day", "week", "month", "year"]);
 
@@ -30,6 +40,9 @@ export const searchRoute = createRoute({
       page: str(raw.page) || undefined,
       time: time && TIME_RANGES.has(time) ? time : undefined,
       ai: raw.ai === "1" || raw.ai === 1 ? "1" : undefined,
+      type: raw.type === "images" ? "images" : undefined,
+      img: str(raw.img) || undefined,
+      ip: str(raw.ip) || undefined,
     };
   },
   component: SearchPage,
@@ -62,5 +75,9 @@ export const router = createRouter({
 declare module "@tanstack/react-router" {
   interface Register {
     router: typeof router;
+  }
+  interface HistoryState {
+    /** Set on history entries where the image viewer was opened from the grid. */
+    zeViewer?: boolean;
   }
 }

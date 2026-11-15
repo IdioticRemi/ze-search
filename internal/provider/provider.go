@@ -16,11 +16,16 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 )
 
-type Vertical string
+type Vertical = api.Vertical
 
 const (
-	VerticalWeb Vertical = "web"
+	VerticalWeb    = api.VerticalWeb
+	VerticalImages = api.VerticalImages
 )
+
+// ErrUnsupportedVertical is returned by providers asked for a vertical they
+// don't serve.
+var ErrUnsupportedVertical = errors.New("vertical not supported")
 
 type Query struct {
 	Text     string

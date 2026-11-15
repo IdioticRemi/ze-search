@@ -217,6 +217,7 @@ function SearchSection() {
     >
       <SelectRow
         label="Safe search"
+        description="Also applies to images. Your server fetches images for you, so your browser never contacts image hosts."
         value={String(prefs.safeSearch)}
         onChange={(v) => update({ safeSearch: Number(v) })}
         options={[

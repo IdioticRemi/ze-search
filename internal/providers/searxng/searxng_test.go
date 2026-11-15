@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 )
 
@@ -57,6 +58,68 @@ func TestSearchMapsFixture(t *testing.T) {
 	}
 	if resp.Next != "3" || resp.Prev != "1" {
 		t.Errorf("cursors next=%q prev=%q", resp.Next, resp.Prev)
+	}
+}
+
+func TestSearchMapsImagesFixture(t *testing.T) {
+	body, err := os.ReadFile("testdata/images.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var category string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		category = r.URL.Query().Get("categories")
+		w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	c, _ := New(Config{URL: srv.URL})
+	resp, err := c.Search(context.Background(), provider.Query{Text: "red panda", Vertical: provider.VerticalImages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if category != "images" {
+		t.Errorf("categories = %q", category)
+	}
+	if len(resp.Results) != 5 {
+		t.Fatalf("want 5 results (data: thumbnail and unsafe page dropped), got %d", len(resp.Results))
+	}
+	type want struct {
+		w, h       int
+		format     string
+		src, thumb bool // proxyable original / thumbnail is the original
+	}
+	cases := []want{
+		{4535, 3004, "JPEG", true, false},
+		{2464, 1643, "JPEG", true, false},
+		{800, 800, "PNG", true, false},
+		{660, 598, "", false, false}, // http original: link only
+		{0, 0, "PNG", true, true},    // no thumbnail: original used in thumb mode
+	}
+	for i, wnt := range cases {
+		r := resp.Results[i]
+		im := r.Image
+		if r.Kind != api.ResultKindImage || im == nil {
+			t.Fatalf("result %d = %+v", i, r)
+		}
+		if im.Width != wnt.w || im.Height != wnt.h || (wnt.format != "" && im.Format != wnt.format) {
+			t.Errorf("result %d: %dx%d %q", i, im.Width, im.Height, im.Format)
+		}
+		if (im.Src != "") != wnt.src || (im.Thumbnail == im.OriginalURL) != wnt.thumb || im.OriginalURL == "" {
+			t.Errorf("result %d image = %+v", i, im)
+		}
+	}
+	if resp.Results[4].Title != "example.org" {
+		t.Errorf("empty title should fall back to host, got %q", resp.Results[4].Title)
+	}
+	if resp.Results[0].Snippet != "" {
+		t.Errorf("snippet equal to title (after removing highlight marks) should be dropped: %q", resp.Results[0].Snippet)
+	}
+	if resp.Results[0].ID == resp.Results[1].ID || resp.Results[0].Host != "commons.wikimedia.org" {
+		t.Errorf("ids/hosts: %+v", resp.Results[:2])
+	}
+
+	if _, err := c.Search(context.Background(), provider.Query{Text: "x", Vertical: "videos"}); !errors.Is(err, provider.ErrUnsupportedVertical) {
+		t.Errorf("unsupported vertical: %v", err)
 	}
 }
 

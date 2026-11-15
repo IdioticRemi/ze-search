@@ -1,6 +1,12 @@
 import { invalidateResults } from "./ai";
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Prefs } from "../gen/api";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import type { Prefs, SearchResponse } from "../gen/api";
 import { ApiError, fetchSearch, getPrefs, putPrefs, type SearchParams } from "./api";
 
 export const DEFAULT_PREFS: Prefs = {
@@ -14,13 +20,47 @@ export const DEFAULT_PREFS: Prefs = {
 
 export const searchQuery = (p: SearchParams) =>
   queryOptions({
-    queryKey: ["search", p.q, p.page ?? "", p.time ?? ""],
+    queryKey: ["search", p.q, p.page ?? "", p.time ?? "", p.type ?? ""],
     queryFn: ({ signal }) => fetchSearch(p, signal),
     staleTime: 5 * 60_000,
     gcTime: 30 * 60_000,
     // Be gentle with upstream: only retry pure network blips, never upstream errors.
     retry: (count, err) => err instanceof ApiError && err.status === 0 && count < 1,
   });
+
+/** Image results accumulate pages ("Show more") instead of paginating. */
+export const imageSearchQuery = (p: { q: string; time?: string }) =>
+  infiniteQueryOptions({
+    // Under "search" so invalidateResults drops it with web results.
+    queryKey: ["search", "@images", p.q, p.time ?? ""],
+    queryFn: ({ pageParam, signal }) =>
+      fetchSearch({ q: p.q, time: p.time, type: "images", page: pageParam || undefined }, signal),
+    initialPageParam: "",
+    getNextPageParam: nextImagePage,
+    staleTime: 5 * 60_000,
+    // A refetch replays every loaded page upstream; only do that on an
+    // explicit new search, never on tab focus or reconnect.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    gcTime: 30 * 60_000,
+    retry: (count, err) => err instanceof ApiError && err.status === 0 && count < 1,
+  });
+
+/**
+ * Stops paging when the provider has no next page, repeats a cursor, or a
+ * page adds nothing new (SearXNG offers a next page whenever the current
+ * one is non-empty).
+ */
+export function nextImagePage(
+  last: SearchResponse,
+  pages: SearchResponse[],
+  _lastParam: string,
+  params: string[],
+): string | undefined {
+  if (!last.next || params.includes(last.next)) return undefined;
+  const seen = new Set(pages.slice(0, -1).flatMap((p) => p.results.map((r) => r.id)));
+  return last.results.some((r) => !seen.has(r.id)) ? last.next : undefined;
+}
 
 export const prefsQuery = queryOptions({
   queryKey: ["prefs"],

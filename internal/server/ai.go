@@ -10,6 +10,7 @@ import (
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 )
 
@@ -68,6 +69,10 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 	in, ok := parseSearchInput(w, r)
 	if !ok {
+		return
+	}
+	if in.vertical != provider.VerticalWeb {
+		writeError(w, http.StatusBadRequest, "invalid_type", "AI answers use web results only")
 		return
 	}
 	if !s.ai.Ready() {
