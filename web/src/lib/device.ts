@@ -30,6 +30,12 @@ function apply() {
   const el = document.documentElement;
   el.classList.toggle("dark", t === "dark" || t === "black" || (t === "system" && dark.matches));
   el.classList.toggle("black", t === "black");
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute(
+      "content",
+      t === "black" ? "#000000" : el.classList.contains("dark") ? "#111113" : "#fafaf9",
+    );
   el.dataset.density = getDensity();
 }
 

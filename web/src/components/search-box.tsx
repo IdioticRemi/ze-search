@@ -204,6 +204,8 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    // IME candidate keys belong to the editor, including Safari's confirming Enter.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const n = options.length;
     const el = e.currentTarget;
     if (e.key === "Backspace" && chip && el.selectionStart === 0 && el.selectionEnd === 0) {
@@ -229,7 +231,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
       } else {
         inputRef.current?.blur();
       }
-    } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+    } else if (e.key === "Enter") {
       e.preventDefault();
       const o = active >= 0 ? options[active] : undefined;
       if (o?.kind === "bang") choose(o);
@@ -274,7 +276,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
             title={`Searching ${chip.name} (${chip.domain}). Click or Backspace to remove.`}
             aria-label={`Bang active: ${chip.name}. Remove`}
             className={[
-              "group/chip -ml-1.5 inline-flex max-w-[45%] shrink-0 items-center gap-1.5 rounded-lg bg-raised pr-2 pl-1.5 font-medium text-fg ring-1 ring-line hover:ring-line-strong",
+              "group/chip relative -ml-1.5 inline-flex max-w-[45%] shrink-0 items-center gap-1.5 rounded-lg bg-raised pr-2 pl-1.5 font-medium text-fg ring-1 ring-line hover:ring-line-strong pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:-translate-y-1/2",
               lg ? "h-8 text-[0.95rem]" : "h-7 text-sm",
             ].join(" ")}
           >
@@ -325,7 +327,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
               update("");
               inputRef.current?.focus();
             }}
-            className="grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg"
+            className="relative grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2"
           >
             <X aria-hidden className="size-4" />
           </button>
@@ -368,7 +370,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
             onMouseEnter={() => setActive(i)}
             onClick={() => choose(o)}
             className={[
-              "flex cursor-pointer items-center gap-3 text-fg-soft",
+              "flex cursor-pointer items-center gap-3 text-fg-soft pointer-coarse:min-h-11",
               lg ? "px-5 py-2" : "px-3.5 py-1.5",
               i === active ? "bg-hover text-fg" : "",
             ].join(" ")}

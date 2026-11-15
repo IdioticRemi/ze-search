@@ -109,6 +109,11 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 		resp = v.(*api.SearchResponse)
 		ttl := resultTTL
 		if len(resp.Results) == 0 {
+			// Nothing found while sources were failing is a failure, not an
+			// answer: the UI offers a retry, which must reach the providers.
+			if len(resp.Degraded) > 0 {
+				return applyDomainRules(resp, r.BlockedDomains), nil
+			}
 			ttl = emptyResultTTL
 		}
 		s.results.Set(key, resp, ttl)

@@ -5,16 +5,17 @@ import { useId, useState, type FormEvent, type ReactNode } from "react";
 import type { AIConfig, AIConfigInput } from "../gen/api";
 import { aiConfigQuery } from "../lib/ai";
 import { ApiError, discoverAIModels, putAIConfig } from "../lib/api";
-import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
+import { prefsQuery, useUpdatePrefs } from "../lib/queries";
 import { Switch } from "./controls";
 import { Section } from "./settings-section";
 
 const inputCls =
-  "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg outline-none placeholder:text-muted focus:border-muted disabled:opacity-60";
+  "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg placeholder:text-muted focus-visible:border-link disabled:opacity-60";
 
 export function AISection() {
   const { data: cfg, isError } = useQuery(aiConfigQuery);
-  const prefs = useQuery(prefsQuery).data ?? DEFAULT_PREFS;
+  const prefsQ = useQuery(prefsQuery);
+  const prefs = prefsQ.data;
   const updatePrefs = useUpdatePrefs();
 
   return (
@@ -25,12 +26,35 @@ export function AISection() {
     >
       {isError && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
       {cfg && <AIForm cfg={cfg} />}
-      <Switch
-        label="Answer questions automatically"
-        description="Searches ending with “?” get an AI answer above the results. Otherwise, use “Ask AI” on the results page or the !ai bang."
-        checked={prefs.aiOnQuestion}
-        onChange={(v) => updatePrefs.mutate({ ...prefs, aiOnQuestion: v })}
-      />
+      <div className="py-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-sm font-medium text-fg">Automatic answers</h3>
+          <span
+            role="status"
+            className={`text-[0.8rem] ${updatePrefs.isError ? "text-danger" : "text-muted"}`}
+          >
+            {updatePrefs.isPending
+              ? "Saving…"
+              : updatePrefs.isError
+                ? "Couldn't save."
+                : updatePrefs.isSuccess
+                  ? "Saved"
+                  : "Saves automatically"}
+          </span>
+        </div>
+        {prefs ? (
+          <Switch
+            label="Answer questions automatically"
+            description="Searches ending with “?” get an AI answer above the results. Otherwise, use “Ask AI” on the results page or the !ai bang."
+            checked={prefs.aiOnQuestion}
+            onChange={(v) => updatePrefs.mutate({ ...prefs, aiOnQuestion: v })}
+          />
+        ) : (
+          <p className="py-3 text-sm text-muted">
+            {prefsQ.isError ? "Couldn't load preferences." : "Loading…"}
+          </p>
+        )}
+      </div>
     </Section>
   );
 }

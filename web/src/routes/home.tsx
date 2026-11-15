@@ -36,7 +36,7 @@ export function HomePage() {
                 key={s.trigger}
                 type="button"
                 onClick={() => box.current?.insertBang(s.trigger)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
               >
                 {s.name}
                 <span className="font-mono text-[0.8rem] text-muted">!{s.trigger}</span>

@@ -70,7 +70,7 @@ export function BangsSection() {
                   type="button"
                   aria-label={`Delete !${b.trigger}`}
                   onClick={() => remove.mutate(b.trigger)}
-                  className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger"
+                  className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger pointer-coarse:size-11"
                 >
                   <Trash2 aria-hidden className="size-4" />
                 </button>
@@ -78,11 +78,16 @@ export function BangsSection() {
             ))}
           </ul>
         )}
+        {remove.isError && (
+          <p role="alert" className="mb-3 text-sm text-danger">
+            Couldn't delete this bang.
+          </p>
+        )}
         <form onSubmit={onSubmit} className="grid gap-2 sm:grid-cols-[7rem_minmax(0,1fr)_auto]">
           <label className="sr-only" htmlFor="bang-trigger">
             Trigger
           </label>
-          <div className="flex h-10 items-center rounded-xl border border-line bg-bg pl-3 focus-within:border-muted">
+          <div className="flex h-10 items-center rounded-xl border border-line bg-bg pl-3 focus-within:border-link focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-link">
             <span aria-hidden className="font-mono text-sm text-muted">
               !
             </span>
@@ -115,7 +120,7 @@ export function BangsSection() {
               setDraft({ ...draft, url: e.target.value });
             }}
             placeholder="https://hn.algolia.com/?q={q}"
-            className="h-10 min-w-0 rounded-xl border border-line bg-bg px-3 font-mono text-sm text-fg outline-none placeholder:text-muted focus:border-muted"
+            className="h-10 min-w-0 rounded-xl border border-line bg-bg px-3 font-mono text-sm text-fg placeholder:text-muted focus-visible:border-link"
           />
           <button
             type="submit"
@@ -140,7 +145,7 @@ export function BangsSection() {
         <label htmlFor="bang-search" className="mb-2 block text-sm font-medium text-fg">
           Browse all bangs
         </label>
-        <div className="flex h-10 items-center gap-2 rounded-xl border border-line bg-bg px-3 focus-within:border-muted">
+        <div className="flex h-10 items-center gap-2 rounded-xl border border-line bg-bg px-3 focus-within:border-link focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-link">
           <Search aria-hidden className="size-4 text-muted" />
           <input
             id="bang-search"

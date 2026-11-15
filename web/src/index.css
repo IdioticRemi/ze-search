@@ -68,7 +68,7 @@
   --ze-muted: oklch(0.69 0.012 260);
   --ze-link: oklch(0.78 0.1 255);
   --ze-visited: oklch(0.74 0.1 300);
-  --ze-accent: oklch(0.66 0.19 30);
+  --ze-accent: oklch(0.59 0.19 30);
   --ze-on-accent: oklch(1 0 0);
   --ze-mark: oklch(0.98 0 0);
   --ze-danger: oklch(0.7 0.16 25);
@@ -135,8 +135,19 @@
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Contain modal gestures without removing the page scrollbar or moving the grid. */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 /* Base UI normally injects this as an inline <style>, which our CSP blocks
