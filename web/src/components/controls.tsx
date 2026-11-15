@@ -59,20 +59,22 @@ export function Segmented<T extends string>({
 }) {
   const name = useId();
   return (
-    <div className="flex items-center justify-between gap-6 py-3">
+    // On phones the group drops below its label and splits the full width
+    // evenly; four labelled options don't fit beside the label at ~390px.
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3">
       <span id={`${name}-l`} className="text-[0.95rem] text-fg">
         {label}
       </span>
       <div
         role="radiogroup"
         aria-labelledby={`${name}-l`}
-        className="inline-flex rounded-xl border border-line bg-raised p-0.5"
+        className="grid w-full grid-flow-col auto-cols-fr rounded-xl border border-line bg-raised p-0.5 sm:inline-flex sm:w-auto"
       >
         {options.map((o) => (
           <label
             key={o.value}
             className={[
-              "flex cursor-pointer items-center gap-1.5 rounded-[0.6rem] px-3 py-1.5 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-link",
+              "flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-[0.6rem] px-1.5 py-1.5 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-link sm:min-h-0 sm:px-3",
               value === o.value ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg",
             ].join(" ")}
           >
@@ -84,8 +86,9 @@ export function Segmented<T extends string>({
               onChange={() => onChange(o.value)}
               className="sr-only"
             />
-            {o.icon}
-            {o.label}
+            {/* Icons are dropped on phones: four icon+label pairs don't fit at 320px. */}
+            {o.icon && <span className="hidden shrink-0 sm:inline-flex">{o.icon}</span>}
+            <span className="whitespace-nowrap">{o.label}</span>
           </label>
         ))}
       </div>

@@ -60,7 +60,9 @@ export function BangsSection() {
           <ul className="mb-3">
             {custom.data.map((b) => (
               <li key={b.trigger} className="flex items-center gap-3 py-1.5">
-                <code className="w-20 shrink-0 font-mono text-sm text-fg">!{b.trigger}</code>
+                <code className="max-w-[45%] min-w-20 shrink-0 font-mono break-all text-sm text-fg">
+                  !{b.trigger}
+                </code>
                 <span className="min-w-0 flex-1 truncate text-sm text-muted">
                   {b.name} · <span className="font-mono text-[0.78rem]">{b.url}</span>
                 </span>
@@ -68,7 +70,7 @@ export function BangsSection() {
                   type="button"
                   aria-label={`Delete !${b.trigger}`}
                   onClick={() => remove.mutate(b.trigger)}
-                  className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger"
+                  className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger"
                 >
                   <Trash2 aria-hidden className="size-4" />
                 </button>
@@ -161,7 +163,9 @@ export function BangsSection() {
               className="flex min-w-0 items-center gap-2.5 py-1.5"
             >
               <Favicon host={b.domain} enabled={prefs.favicons} cachedOnly />
-              <code className="shrink-0 font-mono text-sm text-fg">!{b.trigger}</code>
+              <code className="max-w-[50%] shrink-0 font-mono break-all text-sm text-fg">
+                !{b.trigger}
+              </code>
               <span className="min-w-0 truncate text-sm text-muted">{b.name}</span>
             </li>
           ))}

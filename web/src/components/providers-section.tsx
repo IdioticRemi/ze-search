@@ -102,8 +102,9 @@ export function ProvidersSection() {
             <StatusDot state={p.status.state} />
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2">
-                <span className="truncate font-medium text-fg">{p.name}</span>
-                <span className="text-[0.75rem] text-muted">
+                <span className="min-w-0 truncate font-medium text-fg">{p.name}</span>
+                {/* The name matters more than the type on a narrow row. */}
+                <span className="hidden shrink-0 text-[0.75rem] text-muted sm:inline">
                   {types.find((t) => t.type === p.type)?.name ?? p.type}
                 </span>
               </div>

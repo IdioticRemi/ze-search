@@ -72,7 +72,9 @@ export function SettingsPage() {
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
       </header>
 
-      <div className="grid gap-10 md:grid-cols-[11rem_minmax(0,1fr)]">
+      {/* minmax(0,1fr) on mobile too: an implicit auto track grows to the widest
+          control and pushes the whole page past the viewport. */}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-10 md:grid-cols-[11rem_minmax(0,1fr)]">
         <nav aria-label="Settings sections" className="hidden md:block">
           <ul className="sticky top-6 space-y-0.5">
             {SECTIONS.map((s) => (
@@ -326,7 +328,7 @@ function DomainsSection() {
             type="button"
             aria-label={`Unblock ${r.domain}`}
             onClick={() => remove.mutate(r.id)}
-            className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger"
+            className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger"
           >
             <Trash2 aria-hidden className="size-4" />
           </button>
@@ -381,8 +383,11 @@ function BrowserSection() {
         <div>
           <h3 className="font-medium text-fg">Helium, Chrome, Edge, Brave (desktop)</h3>
           <p>
-            Open <code className="font-mono text-[0.82rem]">chrome://settings/searchEngines</code>.
-            ze-search may already be listed under “Inactive shortcuts”; activate it, or click{" "}
+            Open{" "}
+            <code className="font-mono text-[0.82rem] break-all">
+              chrome://settings/searchEngines
+            </code>
+            . ze-search may already be listed under “Inactive shortcuts”; activate it, or click{" "}
             <em>Add</em> next to “Site search” and paste the search URL. Then choose{" "}
             <em>Make default</em>.
           </p>
