@@ -25,7 +25,7 @@ export function Section({
         </div>
       </div>
       {description && <p className="mb-2 text-sm text-muted">{description}</p>}
-      <div className="divide-y divide-line rounded-2xl border border-line bg-surface px-5">
+      <div className="divide-y divide-line rounded-2xl border border-line bg-surface px-4 sm:px-5">
         {children}
       </div>
     </section>
