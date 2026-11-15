@@ -52,6 +52,7 @@ browser ──► ze-search (Go)
 - **Search API:** load prefs and domain rules → `search.Service.Search` → cache
   hit, or singleflight fan-out → merge → filter blocked domains → JSON.
 - **AI answer:** the page decides (`?` suffix + pref, `ai=1`, or Ask AI) → after results render, an `EventSource` opens `/api/ai/answer` → the server reuses the cached search, sends `meta` (numbered sources), then `delta`* and `done`/`error` → the panel renders safe mini-markdown with validated `[n]` citations.
+  The automatic panel reservation stays fixed for the displayed search. Browser answers are keyed by the first eight results' URLs, titles and snippets, and are reused only after any search refresh finishes.
 - **Provider change** (settings): validate by constructing the provider →
   persist → `server.reloadProviders` swaps instances and purges caches.
 

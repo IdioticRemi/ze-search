@@ -1,3 +1,4 @@
+import { Select } from "./select";
 import { useId, type ReactNode } from "react";
 
 /** Accessible on/off switch (button role="switch"). */
@@ -114,18 +115,14 @@ export function SelectRow({
         </label>
         {description && <p className="mt-0.5 text-[0.82rem] text-muted">{description}</p>}
       </div>
-      <select
+      <Select
         id={id}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-9 max-w-[12rem] cursor-pointer rounded-lg border border-line bg-surface px-2.5 text-sm text-fg hover:border-line-strong"
-      >
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+        onChange={onChange}
+        items={options}
+        align="end"
+        triggerClassName="min-w-[9rem] max-w-[13rem]"
+      />
     </div>
   );
 }

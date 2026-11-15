@@ -1,3 +1,4 @@
+import { Autocomplete } from "@base-ui/react/autocomplete";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, KeyRound, Loader2, Search as SearchIcon, TriangleAlert } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
@@ -36,7 +37,7 @@ export function AISection() {
 
 function AIForm({ cfg }: { cfg: AIConfig }) {
   const qc = useQueryClient();
-  const ids = { base: useId(), key: useId(), model: useId(), models: useId(), tokens: useId() };
+  const ids = { base: useId(), key: useId(), model: useId(), tokens: useId() };
   const [baseUrl, setBaseUrl] = useState(cfg.baseUrl);
   const [model, setModel] = useState(cfg.model);
   const [maxTokens, setMaxTokens] = useState(cfg.maxTokens ? String(cfg.maxTokens) : "");
@@ -149,22 +150,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
           Model
         </label>
         <div className="flex gap-2">
-          <input
-            id={ids.model}
-            list={ids.models}
-            placeholder="gpt-4o-mini, llama3.1:8b…"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            className={`${inputCls} font-mono`}
-          />
-          <datalist id={ids.models}>
-            {models.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
+          <ModelField id={ids.model} value={model} onChange={setModel} models={models} />
           <button
             type="button"
             onClick={() => discover.mutate()}
@@ -189,7 +175,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
           ) : discover.data ? (
             <span className="inline-flex items-center gap-1 text-ok">
               <CheckCircle2 aria-hidden className="size-3.5" /> Connected: {models.length} models.
-              Pick one from the field's suggestions.
+              Choose a model from the list or enter its name.
             </span>
           ) : (
             "“Find models” also checks the endpoint and key."
@@ -251,5 +237,60 @@ function Notice({ children }: { children: ReactNode }) {
       <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
       <span>{children}</span>
     </p>
+  );
+}
+
+/** Free-text model input with a themed, filterable list of discovered models. */
+function ModelField({
+  id,
+  value,
+  onChange,
+  models,
+}: {
+  id: string;
+  value: string;
+  onChange: (v: string) => void;
+  models: string[];
+}) {
+  return (
+    <Autocomplete.Root
+      items={models}
+      value={value}
+      onValueChange={(v) => onChange(v)}
+      openOnInputClick
+    >
+      <Autocomplete.Input
+        id={id}
+        placeholder="gpt-4o-mini, llama3.1:8b…"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        className={`${inputCls} font-mono`}
+      />
+      <Autocomplete.Portal>
+        <Autocomplete.Positioner sideOffset={6} className="z-50 outline-none">
+          <Autocomplete.Popup className="w-[var(--anchor-width)] max-w-[var(--available-width)] overflow-hidden rounded-xl border border-line-strong bg-surface p-1 text-fg shadow-[var(--ze-shadow-lg)]">
+            <Autocomplete.Empty>
+              <div className="px-2 py-2.5 text-sm text-muted">
+                {models.length === 0
+                  ? "Use “Find models” to list the endpoint's models."
+                  : "No matching models."}
+              </div>
+            </Autocomplete.Empty>
+            <Autocomplete.List className="max-h-[min(18rem,var(--available-height))] overflow-y-auto overscroll-contain outline-none">
+              {(m: string) => (
+                <Autocomplete.Item
+                  key={m}
+                  value={m}
+                  className="cursor-pointer truncate rounded-lg px-2 py-2 font-mono text-[0.84rem] text-fg-soft outline-none select-none data-highlighted:bg-hover data-highlighted:text-fg"
+                >
+                  {m}
+                </Autocomplete.Item>
+              )}
+            </Autocomplete.List>
+          </Autocomplete.Popup>
+        </Autocomplete.Positioner>
+      </Autocomplete.Portal>
+    </Autocomplete.Root>
   );
 }

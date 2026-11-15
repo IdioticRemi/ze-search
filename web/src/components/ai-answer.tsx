@@ -18,14 +18,16 @@ export function AIAnswer({
   favicons,
   newTab,
   model,
+  evidence,
 }: {
   params: SearchParams;
   ready: boolean;
   favicons: boolean;
   newTab: boolean;
   model: string;
+  evidence: string | undefined;
 }) {
-  const { state, retry, stop } = useAIAnswer(params, ready, model);
+  const { state, retry, stop } = useAIAnswer(params, ready, model, evidence);
   const [expanded, setExpanded] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
@@ -35,11 +37,18 @@ export function AIAnswer({
   const text = state.status === "waiting" ? "" : state.text;
   const blocks = useMemo(() => parseMarkdown(text, sources.length), [text, sources.length]);
   const busy = state.status === "waiting" || state.status === "streaming";
+  const message = state.status === "error" ? state.message : "";
 
   useLayoutEffect(() => {
     const el = bodyRef.current;
-    if (el) setOverflows(el.scrollHeight > el.clientHeight + 2);
-  }, [text, expanded]);
+    if (!el) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 2);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [text, expanded, state.status, message]);
 
   return (
     <section
@@ -47,13 +56,16 @@ export function AIAnswer({
       aria-busy={busy}
       className="mb-6 rounded-2xl border border-line bg-surface px-5 pt-4 pb-3"
     >
-      <header className="mb-2 flex items-center gap-2 text-[0.8125rem]">
-        <Sparkles aria-hidden className={`size-4 text-accent ${busy ? "animate-pulse" : ""}`} />
-        <span className="font-medium text-fg">AI answer</span>
+      <header className="mb-2 flex h-7 min-w-0 items-center gap-2 text-[0.8125rem]">
+        <Sparkles
+          aria-hidden
+          className={`size-4 shrink-0 text-accent ${busy ? "animate-pulse" : ""}`}
+        />
+        <span className="shrink-0 font-medium whitespace-nowrap text-fg">AI answer</span>
         {meta?.model && (
-          <span className="truncate font-mono text-[0.75rem] text-muted">{meta.model}</span>
+          <span className="min-w-0 truncate font-mono text-[0.75rem] text-muted">{meta.model}</span>
         )}
-        <span className="ml-auto flex items-center gap-1">
+        <span className="ml-auto flex h-7 shrink-0 items-center gap-1">
           {state.status === "streaming" && (
             <PanelButton onClick={stop} label="Stop generating">
               <Square aria-hidden className="size-3 fill-current" /> Stop
@@ -174,7 +186,7 @@ function PanelButton({
       type="button"
       onClick={onClick}
       aria-label={label}
-      className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[0.8rem] text-muted hover:bg-hover hover:text-fg"
+      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[0.8rem] whitespace-nowrap text-muted hover:bg-hover hover:text-fg"
     >
       {children}
     </button>

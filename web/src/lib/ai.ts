@@ -1,6 +1,6 @@
 import { queryOptions, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import type { AIAnswerDelta, AIAnswerError, AIAnswerMeta } from "../gen/api";
+import type { AIAnswerDelta, AIAnswerError, AIAnswerMeta, Result } from "../gen/api";
 import { aiAnswerURL, getAIConfig, type SearchParams } from "./api";
 
 export const aiConfigQuery = queryOptions({
@@ -18,10 +18,16 @@ export type AnswerState =
   | { status: "done"; meta: AIAnswerMeta; text: string }
   | { status: "error"; meta?: AIAnswerMeta; text: string; message: string };
 
-// Finished answers live in the query cache (bounded by gcTime, keyed by URL
-// and model) so back/forward re-renders instantly. They are dropped together
+// Match the server's first eight sources, including evidence that can change
+// without changing the result URLs. This stays only in the in-memory cache.
+export const aiEvidence = (results: Result[]) =>
+  JSON.stringify(results.slice(0, 8).map(({ url, title, snippet }) => [url, title, snippet]));
+
+// Finished answers live in the query cache (bounded by gcTime, keyed by URL,
+// model and evidence) so back/forward re-renders instantly. They are dropped together
 // with search results whenever settings change: see invalidateResults.
-const answerKey = (url: string, model: string) => ["ai", "answer", url, model] as const;
+const answerKey = (url: string, model: string, evidence: string | undefined) =>
+  ["ai", "answer", url, model, evidence] as const;
 
 /** Drops cached search results and AI answers (prefs, rules, providers or AI config changed). */
 export function invalidateResults(qc: QueryClient) {
@@ -35,20 +41,29 @@ export function invalidateResults(qc: QueryClient) {
  * the stream is closed on done, on server "error" events and on transport
  * errors alike, so a failure costs exactly one upstream request.
  */
-export function useAIAnswer(params: SearchParams, enabled: boolean, model: string) {
+export function useAIAnswer(
+  params: SearchParams,
+  enabled: boolean,
+  model: string,
+  evidence: string | undefined,
+) {
   const qc = useQueryClient();
   // Callers key the component by query, so these are stable for its lifetime.
   const url = aiAnswerURL(params);
-  const cacheKey = answerKey(url, model);
+  const cacheKey = answerKey(url, model, evidence);
   const [state, setState] = useState<AnswerState>(
-    () => qc.getQueryData<AnswerState>(cacheKey) ?? { status: "waiting" },
+    () => (enabled ? qc.getQueryData<AnswerState>(cacheKey) : undefined) ?? { status: "waiting" },
   );
   const [attempt, setAttempt] = useState(0);
   const sourceRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
-    if (attempt === 0 && qc.getQueryData(cacheKey)) return; // initial state already holds it
+    if (!enabled || evidence === undefined) return;
+    const cached = attempt === 0 ? qc.getQueryData<AnswerState>(cacheKey) : undefined;
+    if (cached) {
+      setState(cached);
+      return;
+    }
     const es = new EventSource(url);
     sourceRef.current = es;
     let meta: AIAnswerMeta | undefined;
@@ -92,9 +107,9 @@ export function useAIAnswer(params: SearchParams, enabled: boolean, model: strin
       es.close();
       sourceRef.current = null;
     };
-    // cacheKey is derived from url + model (both stable for this instance).
+    // cacheKey is derived entirely from url, model and evidence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, model, enabled, attempt, qc]);
+  }, [url, model, evidence, enabled, attempt, qc]);
 
   return {
     state,

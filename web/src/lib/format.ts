@@ -5,6 +5,7 @@ const dtf = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short"
 export function formatPublished(iso: string, now = Date.now()): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return "";
+  if (Math.abs(t - now) < 60_000) return "just now";
   const days = Math.round((t - now) / 86_400_000);
   if (days > -1) {
     const hours = Math.round((t - now) / 3_600_000);

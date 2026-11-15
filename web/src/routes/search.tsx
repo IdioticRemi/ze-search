@@ -1,9 +1,10 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ChevronDown, Clock, Sparkles, X } from "lucide-react";
+import { Clock, Sparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
-import { aiConfigQuery, isQuestion } from "../lib/ai";
+import { aiConfigQuery, aiEvidence, isQuestion } from "../lib/ai";
+import { Select } from "../components/select";
 import { Logo, SettingsLink } from "../components/chrome";
 import {
   AnswerCard,
@@ -20,7 +21,7 @@ import { prefsQuery, searchQuery, usePrefs } from "../lib/queries";
 import { searchRoute } from "../router";
 
 const TIME_OPTIONS = [
-  { value: "", label: "Any time" },
+  { value: "any", label: "Any time" },
   { value: "day", label: "Past day" },
   { value: "week", label: "Past week" },
   { value: "month", label: "Past month" },
@@ -56,19 +57,31 @@ export function SearchPage() {
   const prefsQ = useQuery(prefsQuery);
   const aiConfig = aiConfigQ.data;
   const aiReady = !!aiConfig?.enabled && !!aiConfig.model;
-  // Manual "Ask AI" for queries that aren't questions, remembered per query.
-  const [askedFor, setAskedFor] = useState<string | null>(null);
-  const aiKey = `${q}|${time ?? ""}`;
-  // The `?` trigger only fires once the saved preference is actually known:
-  // never on defaults while prefs load (or if they failed to load).
-  const autoQuestion = prefsQ.isSuccess && prefsQ.data.aiOnQuestion && isQuestion(q);
-  const showAI = aiReady && !page && (params.ai === "1" || autoQuestion || askedFor === aiKey);
-  // For queries that might get an AI panel, hold the results back until we
-  // know (two tiny local requests) so the panel never pops in above them.
-  const mayShowAI = !page && (params.ai === "1" || isQuestion(q));
-  const aiDecided =
-    !mayShowAI ||
-    ((aiConfigQ.isFetched || aiConfigQ.isError) && (prefsQ.isFetched || prefsQ.isError));
+  // null means a decision still needs data. Any definitive negative releases
+  // results immediately; explicit requests don't depend on automatic prefs.
+  const explicit = params.ai === "1";
+  const wantsAI = !page && (explicit || isQuestion(q));
+  const configKnown = aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
+  const autoAllowed = prefsQ.data?.aiOnQuestion;
+  const decision =
+    !wantsAI ||
+    (configKnown && !aiReady) ||
+    (!explicit && (autoAllowed === false || (prefsQ.isFetched && !prefsQ.data)))
+      ? false
+      : aiReady && (explicit || autoAllowed === true)
+        ? true
+        : null;
+  // Freeze the automatic reservation for this displayed search. Background
+  // recovery must not insert a panel above results already on screen.
+  const decisionKey = JSON.stringify([q, time, page, params.ai]);
+  const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
+  if (panel.key !== decisionKey) {
+    setPanel({ key: decisionKey, decision, asked: false });
+  } else if (panel.decision === null && decision !== null) {
+    setPanel({ ...panel, decision });
+  }
+  const aiDecided = panel.decision !== null;
+  const showAI = aiReady && !page && (panel.decision === true || panel.asked);
 
   const query = useQuery({
     ...searchQuery(params),
@@ -76,6 +89,7 @@ export function SearchPage() {
     placeholderData: keepPreviousData,
   });
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
+  const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
 
   useEffect(() => {
     document.title = q ? `${q} – ze-search` : "ze-search";
@@ -94,8 +108,6 @@ export function SearchPage() {
       : error
         ? "Something went wrong while searching."
         : "";
-
-  const timeLabel = TIME_OPTIONS.find((o) => o.value === (time ?? ""))?.label ?? "Any time";
 
   return (
     <div className="min-h-dvh">
@@ -117,32 +129,20 @@ export function SearchPage() {
         <div aria-hidden className="hidden shrink-0 md:block md:w-40" />
         <div className="min-w-0 flex-1 md:max-w-[44rem]">
           <div className="mb-3 flex min-h-11 items-center gap-3">
-            <label
-              className={[
-                "relative inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm",
+            <Select
+              label="Time range"
+              value={time ?? "any"}
+              onChange={(v) =>
+                void navigate({ to: "/search", search: { q, time: v === "any" ? undefined : v } })
+              }
+              items={TIME_OPTIONS}
+              icon={<Clock aria-hidden className="size-3.5" />}
+              triggerClassName={
                 time
-                  ? "border-link/40 bg-link/8 font-medium text-link"
-                  : "border-line text-fg-soft hover:border-line-strong hover:text-fg",
-              ].join(" ")}
-            >
-              <Clock aria-hidden className="size-3.5" />
-              <span aria-hidden>{timeLabel}</span>
-              <ChevronDown aria-hidden className="size-3.5 opacity-70" />
-              <select
-                aria-label="Time range"
-                value={time ?? ""}
-                onChange={(e) =>
-                  void navigate({ to: "/search", search: { q, time: e.target.value || undefined } })
-                }
-                className="absolute inset-0 cursor-pointer opacity-0"
-              >
-                {TIME_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+                  ? "border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                  : "text-fg-soft"
+              }
+            />
             {time && (
               <Link
                 to="/search"
@@ -156,7 +156,7 @@ export function SearchPage() {
             {aiReady && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
-                onClick={() => setAskedFor(aiKey)}
+                onClick={() => setPanel((p) => ({ ...p, asked: true }))}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg"
               >
                 <Sparkles aria-hidden className="size-3.5 text-accent" />
@@ -176,9 +176,10 @@ export function SearchPage() {
 
           {showAI && (
             <AIAnswer
-              key={aiKey}
+              key={JSON.stringify([q, time, aiConfig?.model, evidence])}
               params={{ q, time }}
-              ready={!!data && !isPlaceholderData}
+              ready={!!data && !isPlaceholderData && !isFetching}
+              evidence={evidence}
               favicons={prefs.favicons}
               newTab={prefs.openInNewTab}
               model={aiConfig?.model ?? ""}

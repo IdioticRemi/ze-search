@@ -138,3 +138,12 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Base UI normally injects this as an inline <style>, which our CSP blocks
+   (CSPProvider disableStyleElements in main.tsx). */
+.base-ui-disable-scrollbar {
+  scrollbar-width: none;
+}
+.base-ui-disable-scrollbar::-webkit-scrollbar {
+  display: none;
+}
