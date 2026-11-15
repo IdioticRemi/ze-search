@@ -21,7 +21,7 @@ export function Section({
       aria-labelledby={`${id}-h`}
       className="scroll-mt-16 md:scroll-mt-6"
     >
-      <div className="mb-2 flex items-baseline justify-between gap-4">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-4">
         <h2 id={`${id}-h`} className="text-base font-semibold text-fg">
           {title}
         </h2>

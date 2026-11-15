@@ -23,20 +23,19 @@ vi.mock("../lib/api", async (importOriginal) => ({
 let qc: QueryClient;
 let root: Root;
 let container: HTMLDivElement;
-let onIntersect: IntersectionObserverCallback;
+let frame: FrameRequestCallback;
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      constructor(callback: IntersectionObserverCallback) {
-        onIntersect = callback;
-      }
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frame = callback;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  Object.defineProperty(document.documentElement, "scrollHeight", {
+    configurable: true,
+    value: 3000,
+  });
   notifyManager.setScheduler(queueMicrotask);
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false });
@@ -57,6 +56,7 @@ afterEach(async () => {
   if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
   else Reflect.deleteProperty(navigator, "clipboard");
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(document.documentElement, "scrollHeight");
   notifyManager.setScheduler((callback) => setTimeout(callback, 0));
 });
 async function render() {
@@ -104,36 +104,108 @@ test.each(["unavailable", "rejected"])(
   },
 );
 
-test("section visibility updates aria-current and section links focus without history entries", async () => {
-  await render();
-  const section = container.querySelector<HTMLElement>("#domains")!;
-  const links = () => container.querySelectorAll('nav [aria-current="location"]');
-  expect(links()).toHaveLength(1);
-  await act(async () =>
-    onIntersect(
-      [
-        {
-          target: section,
-          isIntersecting: true,
-          intersectionRatio: 1,
-          time: 0,
-          boundingClientRect: section.getBoundingClientRect(),
-          intersectionRect: section.getBoundingClientRect(),
-          rootBounds: null,
-        },
-      ],
-      {} as IntersectionObserver,
-    ),
-  );
-  expect(links()[0].getAttribute("href")).toBe("#domains");
-  const scroll = vi.fn();
-  section.scrollIntoView = scroll;
-  const push = vi.spyOn(window.history, "pushState");
-  await act(async () =>
-    container.querySelector<HTMLAnchorElement>('nav a[href="#domains"]')!.click(),
-  );
-  expect(scroll).toHaveBeenCalledOnce();
-  expect(document.activeElement).toBe(section);
-  expect(push).not.toHaveBeenCalled();
-  push.mockRestore();
-});
+test.each([
+  [false, 400, 500, 200],
+  [true, 400, 500, 200],
+  [false, -100, 0, -100],
+  [true, -100, 0, -100],
+  [false, 100, 200, 0],
+  [true, 100, 200, 0],
+])(
+  "section visibility keeps tabs in view (reduced motion: %s, left: %s, right: %s)",
+  async (reducedMotion, left, right, delta) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: reducedMotion }));
+    await render();
+    const strip = container.querySelector<HTMLUListElement>("nav ul")!;
+    const tab = container.querySelector<HTMLAnchorElement>('nav a[href="#domains"]')!;
+    const scrollStrip = vi.fn();
+    strip.scrollTo = scrollStrip;
+    Object.defineProperty(strip, "clientWidth", { value: 300 });
+    strip.getBoundingClientRect = () => ({ left: 0, right: 300 }) as DOMRect;
+    tab.getBoundingClientRect = () => ({ left, right }) as DOMRect;
+    strip.scrollLeft = 100;
+    const pageScroll = vi.spyOn(window, "scrollTo");
+    const section = container.querySelector<HTMLElement>("#domains")!;
+    const links = () => container.querySelectorAll('nav [aria-current="location"]');
+    expect(links()).toHaveLength(1);
+    for (const id of ["appearance", "search", "domains", "bangs", "browser"]) {
+      const target = document.getElementById(id)!;
+      target.getBoundingClientRect = () => ({ top: id === "domains" ? 24 : 500 }) as DOMRect;
+      target.style.scrollMarginTop = "24px";
+    }
+    await act(async () => {
+      window.dispatchEvent(new Event("scroll"));
+      frame(0);
+    });
+    expect(links()[0].getAttribute("href")).toBe("#domains");
+    if (delta) {
+      expect(scrollStrip).toHaveBeenLastCalledWith({
+        left: 100 + delta,
+        behavior: reducedMotion ? "instant" : "smooth",
+      });
+    } else expect(scrollStrip).not.toHaveBeenCalled();
+    expect(pageScroll).not.toHaveBeenCalled();
+    pageScroll.mockRestore();
+    const scroll = vi.fn();
+    section.scrollIntoView = scroll;
+    const push = vi.spyOn(window.history, "pushState");
+    await act(async () =>
+      container.querySelector<HTMLAnchorElement>('nav a[href="#domains"]')!.click(),
+    );
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(section);
+    expect(push).not.toHaveBeenCalled();
+    push.mockRestore();
+  },
+);
+
+test.each([
+  ["bangs", 64, false, "bangs"],
+  [null, 300, true, "browser"],
+  ["bangs", 300, true, "bangs"],
+  ["browser", 700, true, "browser"],
+  [null, 24, false, "bangs"],
+])(
+  "tracks section tops and clamped tab targets (%s, %s, %s)",
+  async (clicked, top, bottom, expected) => {
+    vi.stubGlobal("scrollY", bottom ? 1200 : 800);
+    Object.defineProperty(document.documentElement, "scrollHeight", {
+      configurable: true,
+      value: 2000,
+    });
+    vi.stubGlobal("innerHeight", 800);
+    await render();
+    for (const [index, id] of ["appearance", "search", "domains", "bangs", "browser"].entries()) {
+      const section = container.querySelector<HTMLElement>(`#${id}`)!;
+      section.style.scrollMarginTop = `${top === 24 ? 24 : 64}px`;
+      section.getBoundingClientRect = () =>
+        ({ top: top + (index - 3) * 240, bottom: top + (index - 3) * 240 + 200 }) as DOMRect;
+      section.scrollIntoView = vi.fn();
+    }
+    if (clicked)
+      await act(async () =>
+        container.querySelector<HTMLAnchorElement>(`nav a[href="#${clicked}"]`)!.click(),
+      );
+    if (clicked)
+      expect(container.querySelector('nav [aria-current="location"]')?.getAttribute("href")).toBe(
+        `#${clicked}`,
+      );
+    await act(async () => {
+      window.dispatchEvent(new Event("scroll"));
+      frame(0);
+    });
+    expect(container.querySelector('nav [aria-current="location"]')?.getAttribute("href")).toBe(
+      `#${expected}`,
+    );
+    if (clicked) expect(document.activeElement?.id).toBe(clicked);
+    if (bottom && clicked) {
+      await act(async () => {
+        window.dispatchEvent(new Event("touchmove"));
+        frame(0);
+      });
+      expect(container.querySelector('nav [aria-current="location"]')?.getAttribute("href")).toBe(
+        "#browser",
+      );
+    }
+  },
+);

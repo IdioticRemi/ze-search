@@ -45,8 +45,8 @@ export function ResultItem({
       <div className="relative">
         <div className="mb-1 flex min-w-0 items-center gap-2 text-[0.8125rem] leading-[1.125rem]">
           <Favicon host={result.host} enabled={favicons} size="sm" />
-          <span className="shrink-0 font-medium text-fg-soft">{result.host}</span>
-          {path && <span className="min-w-0 truncate text-muted">{path}</span>}
+          <span className="min-w-0 truncate font-medium text-fg-soft">{result.host}</span>
+          {path && <span className="min-w-0 flex-1 truncate text-muted">{path}</span>}
           {src.length > 1 && (
             <button
               type="button"

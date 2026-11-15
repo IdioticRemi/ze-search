@@ -99,7 +99,7 @@ export function ProvidersSection() {
       )}
       {instances.map((p, i) => (
         <div key={p.id} className="py-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <StatusDot state={p.status.state} />
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2">
@@ -113,7 +113,13 @@ export function ProvidersSection() {
                 {typeof p.config.url === "string" ? p.config.url : ""}
               </div>
             </div>
-            <div className="flex items-center">
+            <div
+              className={
+                instances.length > 1
+                  ? "order-last flex w-full items-center justify-end sm:order-none sm:w-auto"
+                  : "flex items-center"
+              }
+            >
               {instances.length > 1 && (
                 <>
                   <IconButton
@@ -174,7 +180,7 @@ export function ProvidersSection() {
           <button
             type="button"
             onClick={() => setEditing("new")}
-            className="inline-flex h-9 items-center gap-2 rounded-lg px-2 text-sm font-medium text-fg-soft hover:bg-raised hover:text-fg"
+            className="inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium text-fg-soft hover:bg-raised hover:text-fg"
           >
             <Plus aria-hidden className="size-4" /> Add provider
           </button>
@@ -378,7 +384,7 @@ function ProviderEditor({
             }
             onBlur={() => setConfirmDelete(false)}
             disabled={remove.isPending}
-            className="ml-auto h-9 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger/10"
+            className="ml-auto h-9 pointer-coarse:min-h-11 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger/10"
           >
             {confirmDelete ? "Click again to delete" : "Delete"}
           </button>
@@ -509,9 +515,10 @@ function Field({
 }
 
 const inputCls =
-  "h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm text-fg placeholder:text-muted focus-visible:border-link";
+  "h-10 pointer-coarse:min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link";
 const primaryBtn =
-  "inline-flex h-9 items-center gap-2 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-60";
+  "inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-60";
 const secondaryBtn =
-  "inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60";
-const ghostBtn = "h-9 rounded-lg px-3 text-sm font-medium text-muted hover:bg-raised hover:text-fg";
+  "inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60";
+const ghostBtn =
+  "h-9 pointer-coarse:min-h-11 rounded-lg px-3 text-sm font-medium text-muted hover:bg-raised hover:text-fg";

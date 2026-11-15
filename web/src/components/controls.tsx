@@ -93,7 +93,7 @@ export function Segmented<T extends string>({
           <label
             key={o.value}
             className={[
-              "flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-[0.6rem] px-1.5 py-1.5 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-link sm:min-h-0 sm:px-3",
+              "flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-[0.6rem] px-1.5 py-1.5 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-link sm:min-h-0 sm:px-3 pointer-coarse:min-h-11",
               value === o.value ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg",
             ].join(" ")}
           >
@@ -130,8 +130,8 @@ export function SelectRow({
 }) {
   const id = useId();
   return (
-    <div className="flex items-center justify-between gap-6 py-3">
-      <div>
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3">
+      <div className={description ? "w-full sm:w-auto sm:min-w-0 sm:flex-1" : undefined}>
         <label htmlFor={id} className="text-[0.95rem] text-fg">
           {label}
         </label>

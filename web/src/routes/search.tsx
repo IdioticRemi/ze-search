@@ -128,8 +128,8 @@ export function SearchPage() {
     <div className="min-h-dvh">
       <h1 className="sr-only">Search results for &quot;{q}&quot;</h1>
       <header className="sticky top-0 z-20 border-b border-line bg-bg">
-        <div className="mx-auto flex max-w-[80rem] items-center gap-3 px-3 py-2.5 sm:px-6 md:gap-8">
-          <div className="shrink-0 md:w-40">
+        <div className="safe-area-x group/header mx-auto flex max-w-[80rem] items-center gap-3 py-2.5 [--page-gutter:0.75rem] sm:[--page-gutter:1.5rem] md:gap-8">
+          <div className="shrink-0 max-md:group-has-[textarea:focus]/header:hidden md:w-40">
             <Logo />
           </div>
           <div className="min-w-0 flex-1 md:max-w-[44rem]">
@@ -141,7 +141,7 @@ export function SearchPage() {
         </div>
       </header>
 
-      <div className="mx-auto flex max-w-[80rem] gap-8 px-4 pt-4 pb-16 sm:px-6">
+      <div className="safe-area-x mx-auto flex max-w-[80rem] gap-8 pt-4 pb-16 sm:[--page-gutter:1.5rem]">
         <div aria-hidden className="hidden shrink-0 md:block md:w-40" />
         <div className={`min-w-0 flex-1 ${images ? "" : "md:max-w-[44rem]"}`}>
           <div className="mb-3 flex min-h-11 flex-wrap items-center gap-2 sm:gap-3">

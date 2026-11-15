@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -58,7 +59,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
   const navigate = useNavigate();
   const qc = useQueryClient();
   const prefs = usePrefs();
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const listId = useId();
   const [value, setValue] = useState(initial);
   const [chip, setChip] = useState<Bang | null>(null);
@@ -67,6 +68,22 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
   // What the user actually typed; arrow keys preview query suggestions in the
   // input without changing the suggestion source.
   const [typed, setTyped] = useState(initial);
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    // Firefox needs an explicit measurement; reset first so short queries shrink.
+    const resize = () => {
+      input.style.height = "0px";
+      const lineHeight = Number.parseFloat(getComputedStyle(input).lineHeight);
+      const mobile = window.matchMedia("(width < 640px)").matches;
+      input.style.height = `${mobile ? Math.min(Math.max(input.scrollHeight, lineHeight), lineHeight * 4) : lineHeight}px`;
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    if (input.parentElement) observer.observe(input.parentElement);
+    return () => observer.disconnect();
+  }, [value, chip]);
 
   const bangPrefix = chip ? undefined : bangToken(typed);
   const bangMode = bangPrefix !== undefined;
@@ -134,6 +151,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
   }
 
   function update(v: string) {
+    v = v.replace(/[\r\n]+/g, " ");
     setValue(v);
     setTyped(v);
     setActive(-1);
@@ -203,7 +221,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
     activateChip(o.bang, typed.replace(/(^|\s)![^\s!]*$/, "").trim());
   }
 
-  function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     // IME candidate keys belong to the editor, including Safari's confirming Enter.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const n = options.length;
@@ -260,9 +278,12 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
     >
       <div
         className={[
-          "group flex items-center gap-2.5 border bg-surface transition-[border-color,box-shadow,border-radius]",
+          "group grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 border bg-surface transition-[border-color,box-shadow,border-radius] sm:flex sm:items-center",
           "border-line-strong shadow-[var(--ze-shadow-sm)] focus-within:border-link/55 focus-within:shadow-[var(--ze-shadow-lg)] focus-within:ring-4 focus-within:ring-link/12",
-          lg ? "h-14 rounded-2xl pr-2.5 pl-5" : "h-11 rounded-xl pr-1.5 pl-3.5",
+          lg
+            ? "rounded-2xl py-3.5 pr-2.5 pl-5 sm:h-14 sm:py-0"
+            : "rounded-xl py-[9px] pr-1.5 pl-3.5 sm:h-11 sm:py-0",
+          lg && chip ? "gap-y-2" : "",
           showList
             ? "rounded-b-none border-b-transparent [clip-path:inset(-48px_-48px_0_-48px)]"
             : "",
@@ -276,24 +297,26 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
             title={`Searching ${chip.name} (${chip.domain}). Click or Backspace to remove.`}
             aria-label={`Bang active: ${chip.name}. Remove`}
             className={[
-              "group/chip relative -ml-1.5 inline-flex max-w-[45%] shrink-0 items-center gap-1.5 rounded-lg bg-raised pr-2 pl-1.5 font-medium text-fg ring-1 ring-line hover:ring-line-strong pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:-translate-y-1/2",
-              lg ? "h-8 text-[0.95rem]" : "h-7 text-sm",
+              "group/chip relative -ml-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-raised pr-2 pl-1.5 font-medium text-fg ring-1 ring-line hover:ring-line-strong pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:-translate-y-1/2",
+              lg
+                ? "col-span-2 row-start-1 h-8 max-w-full justify-self-start text-[0.95rem] sm:max-w-[45%]"
+                : "-my-0.5 h-7 text-sm sm:my-0 sm:max-w-[45%]",
             ].join(" ")}
           >
             <Favicon host={chip.domain} enabled={prefs.favicons} size="sm" />
-            <span className="truncate">{chip.name}</span>
+            <span className={lg ? "truncate" : "hidden truncate sm:inline"}>{chip.name}</span>
             <X
               aria-hidden
               className="size-3.5 shrink-0 text-muted opacity-60 group-hover/chip:opacity-100"
             />
           </button>
         ) : (
-          <Search aria-hidden className="size-[1.1rem] shrink-0 text-muted" />
+          <Search aria-hidden className="mt-1 size-[1.1rem] shrink-0 text-muted sm:mt-0" />
         )}
-        <input
+        <textarea
           ref={inputRef}
           name="q"
-          type="search"
+          rows={1}
           role="combobox"
           aria-label={chip ? `Search ${chip.name}` : "Search"}
           aria-expanded={showList}
@@ -313,8 +336,9 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
           onBlur={() => setOpen(false)}
           onKeyDown={onKeyDown}
           className={[
-            "min-w-0 flex-1 bg-transparent text-fg outline-none placeholder:text-muted focus-visible:outline-none",
-            lg ? "text-[1.06rem]" : "text-[0.97rem]",
+            "block min-w-0 flex-1 resize-none overflow-x-hidden overflow-y-auto [scrollbar-width:none] border-0 bg-transparent p-0 text-fg outline-none placeholder:text-muted focus-visible:outline-none sm:overflow-hidden sm:whitespace-pre",
+            lg ? "text-[1.06rem] leading-[26px]" : "text-base leading-6",
+            lg && chip ? "col-span-3 row-start-2 sm:order-none" : "",
           ].join(" ")}
         />
         {value || chip ? (
@@ -327,7 +351,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
               update("");
               inputRef.current?.focus();
             }}
-            className="relative grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2"
+            className="relative col-start-3 row-start-1 -my-1 grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg sm:my-0 pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2"
           >
             <X aria-hidden className="size-4" />
           </button>

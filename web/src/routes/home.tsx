@@ -17,10 +17,10 @@ export function HomePage() {
 
   return (
     <div className="flex min-h-dvh flex-col">
-      <header className="flex justify-end p-2 sm:p-3">
+      <header className="safe-area-x flex justify-end py-2 [--page-gutter:0.5rem] sm:py-3 sm:[--page-gutter:0.75rem]">
         <SettingsLink />
       </header>
-      <main className="flex flex-1 flex-col items-center px-4 pt-[12vh] sm:pt-[18vh]">
+      <main className="safe-area-x flex flex-1 flex-col items-center pt-[12vh] sm:pt-[18vh]">
         <h1 className="sr-only">ze-search</h1>
         <div className="mb-9">
           <Logo size="lg" wordmark="always" />
