@@ -1,8 +1,6 @@
 import { invalidateResults } from "../lib/ai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import {
-  ArrowLeft,
   Check,
   Circle,
   Copy,
@@ -16,6 +14,7 @@ import {
 import { useEffect, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
 import { AISection } from "../components/ai-section";
+import { BackLink } from "../components/chrome";
 import { BangsSection } from "../components/bangs-section";
 import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
@@ -62,13 +61,7 @@ export function SettingsPage() {
   return (
     <div className="mx-auto max-w-[56rem] px-4 pt-4 pb-24 sm:px-6">
       <header className="mb-8 flex items-center gap-3">
-        <Link
-          to="/"
-          aria-label="Back to search"
-          className="grid size-10 place-items-center rounded-xl text-muted hover:bg-raised hover:text-fg"
-        >
-          <ArrowLeft aria-hidden className="size-5" />
-        </Link>
+        <BackLink label="Back" />
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
       </header>
 
@@ -81,6 +74,12 @@ export function SettingsPage() {
               <li key={s.id}>
                 <a
                   href={`#${s.id}`}
+                  // Scroll without pushing a history entry per section, so Back
+                  // still leaves settings in one step.
+                  onClick={(e) => {
+                    e.preventDefault();
+                    document.getElementById(s.id)?.scrollIntoView();
+                  }}
                   className="block rounded-lg px-3 py-1.5 text-sm text-muted hover:bg-raised hover:text-fg"
                 >
                   {s.label}
