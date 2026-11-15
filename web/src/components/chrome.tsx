@@ -1,5 +1,31 @@
-import { Link } from "@tanstack/react-router";
-import { Settings } from "lucide-react";
+import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
+import { ArrowLeft, Settings } from "lucide-react";
+import type { MouseEvent } from "react";
+
+/**
+ * Returns to wherever the user came from (usually their results page, with its
+ * query, cache and scroll intact). Falls back to home when the page was opened
+ * directly and there is no in-app entry to go back to.
+ */
+export function BackLink({ label }: { label: string }) {
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+  const onClick = (e: MouseEvent) => {
+    if (!canGoBack || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    router.history.back();
+  };
+  return (
+    <Link
+      to="/"
+      onClick={onClick}
+      aria-label={label}
+      className="grid size-10 place-items-center rounded-xl text-muted hover:bg-raised hover:text-fg"
+    >
+      <ArrowLeft aria-hidden className="size-5" />
+    </Link>
+  );
+}
 
 /** The ZS mark plus the "ze-search" wordmark (heavy "ze", regular "search"). */
 export function Logo({
