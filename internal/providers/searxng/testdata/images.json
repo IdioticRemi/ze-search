@@ -1,0 +1,100 @@
+{
+  "query": "red panda",
+  "number_of_results": 0,
+  "results": [
+    {
+      "url": "https://commons.wikimedia.org/wiki/File:Red_Panda_(25193861686).jpg",
+      "title": "File:Red Panda (25193861686).jpg - Wikimedia Commons",
+      "content": "File:Red Panda (25193861686).jpg - Wikimedia Commons",
+      "img_src": "https://upload.wikimedia.org/wikipedia/commons/6/6d/Red_Panda_(25193861686).jpg",
+      "thumbnail_src": "https://ts3.explicit.bing.net/th?id=OIP.Vb2eVaHxgzs33jl0mHXUiwHaE5&pid=15.1",
+      "resolution": "4535×3004",
+      "img_format": "JPG",
+      "engines": [
+        "bing images"
+      ],
+      "template": "images.html"
+    },
+    {
+      "url": "https://commons.wikimedia.org/wiki/File:Ailurus_fulgens_(Panda_roux)_-_128.jpg",
+      "title": "Ailurus fulgens (Panda roux) - 128",
+      "content": "Thanks! Français : Ailurus fulgens (Panda roux) au parc de la Tête d'Or à Lyon, France. English: Ailurus fulgens (red panda) in the parc de la Tête d'Or in",
+      "img_src": "https://upload.wikimedia.org/wikipedia/commons/a/a7/Ailurus_fulgens_%28Panda_roux%29_-_128.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "thumbnail_src": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a7/Ailurus_fulgens_%28Panda_roux%29_-_128.jpg/330px-Ailurus_fulgens_%28Panda_roux%29_-_128.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "resolution": "2464 x 1643",
+      "img_format": "image/jpeg",
+      "engines": [
+        "wikicommons.images"
+      ],
+      "template": "images.html"
+    },
+    {
+      "url": "https://www.lego.com/fr-fr/product/cute-animals-red-panda-31394",
+      "title": "Les adorables animaux : le panda roux 31394 | Creator 3-en-1 ...",
+      "content": "",
+      "img_src": "https://www.lego.com/cdn/cs/set/assets/blt181c7cac31a8d971/blt663effde4ab2ca0d-31394_Prod.png?fit=crop&quality=80&width=800&height=800&dpr=1",
+      "thumbnail_src": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcStLndfFDVJ6ynyp1PPcqWYrPDG3eQ9t0Mb1YynVku6A8dlHibZ4nvzwWo&s",
+      "resolution": "800x800",
+      "img_format": "png",
+      "engines": [
+        "google cse images"
+      ],
+      "template": "images.html"
+    },
+    {
+      "url": "https://www.fotawildlife.ie/blogs/news/endangered-red-panda-cubs-are-named",
+      "title": "Endangered Red Panda Cubs are Named",
+      "content": "",
+      "img_src": "http://www.fotawildlife.ie/cdn/shop/articles/Red_panda_names_web_1_98c08193-9350-4681-8dc9-caca5a5137c2.jpg?v=1772806430&width=2048",
+      "thumbnail_src": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRXV32v1fBh6qC4ak7xz5eh3tRrRZYKuBj8-xezRo3o16VZZI46Tsi7ULE&s",
+      "resolution": "660x598",
+      "img_format": "jpeg",
+      "engines": [
+        "google cse images"
+      ],
+      "template": "images.html"
+    },
+    {
+      "url": "https://example.org/gallery",
+      "title": "",
+      "content": "",
+      "img_src": "https://cdn.example.org/a.png",
+      "thumbnail_src": "",
+      "resolution": "",
+      "img_format": "png",
+      "engines": [
+        "bing images"
+      ]
+    },
+    {
+      "url": "https://example.org/gallery",
+      "title": "No usable image",
+      "img_src": "http://cdn.example.org/b.png",
+      "thumbnail_src": "data:image/png;base64,AAAA",
+      "engines": [
+        "bing images"
+      ]
+    },
+    {
+      "url": "javascript:alert(1)",
+      "title": "Unsafe page",
+      "img_src": "https://cdn.example.org/c.png",
+      "thumbnail_src": "https://cdn.example.org/c-thumb.png",
+      "engines": [
+        "bing images"
+      ]
+    }
+  ],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": [
+    "red panda facts"
+  ],
+  "unresponsive_engines": [
+    [
+      "brave.images",
+      "unexpected crash"
+    ]
+  ]
+}

@@ -122,3 +122,23 @@ API keys are sealed with AES-256-GCM, using a key derived from `ZE_SECRET_KEY`
 - If the key changes, the UI says the stored key can't be decrypted and asks
   for it again.
 - Provider secrets will move to the same mechanism once a provider needs them.
+
+## 2026-11-15: Images vertical
+
+Plan debated with GPT-6.1 Sol before implementation.
+
+- **Signed proxy, not an open one.** `/img` only fetches URLs the server
+  itself emitted (HMAC over mode + exact URL, key persisted in
+  `app_settings` so links survive restarts; no expiry since the images are
+  public). Cross-site requests are refused before any outbound work.
+- **"Show more", not infinite scroll.** Every page is a SearXNG request and
+  ~100+ thumbnail fetches; loading more is an explicit choice.
+- **One justified flex container** (CSS flex-grow by aspect ratio, ratio
+  clamped to 0.5–2.5, sizes reserved from `resolution`), not one block per
+  page, so pages join without seams and appending only completes the last row.
+- **No favicons on tiles** (they'd add a destination-site fetch per tile); host
+  and title are shown as text.
+- **Viewer is a modal driven by the URL** (`img`, `ip`), so Back closes it on
+  Android and deep links work; only the open image's original is fetched.
+- **AVIF isn't proxied yet**: it can't be validated as cheaply as the others.
+

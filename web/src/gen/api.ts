@@ -14,6 +14,32 @@ TypeScript definitions are generated from this package with tygo
  */
 export type ResultKind = string;
 export const ResultKindWeb: ResultKind = "web";
+export const ResultKindImage: ResultKind = "image";
+/**
+ * Vertical is a kind of search. The empty value means web.
+ */
+export type Vertical = string;
+export const VerticalWeb: Vertical = "web";
+export const VerticalImages: Vertical = "images";
+/**
+ * ImageInfo is the payload of an image result. Result.URL, Host and Title
+ * describe the page the image appears on.
+ * Thumbnail and Src are same-origin proxy URLs in API responses (the browser
+ * never fetches image hosts directly). Src is empty when the original can't
+ * be proxied (e.g. plain http); OriginalURL is still offered as an explicit
+ * link.
+ */
+export interface ImageInfo {
+  thumbnail: string;
+  src?: string;
+  originalUrl: string;
+  /**
+   * Width and Height are the original's pixel size; 0 when unknown.
+   */
+  width: number /* int */;
+  height: number /* int */;
+  format?: string;
+}
 /**
  * Source records which provider (and, for meta-engines, which upstream
  * engines) produced a result. Duplicates merged across providers keep all
@@ -36,6 +62,10 @@ export interface Result {
   snippet: string;
   published?: string /* RFC3339 */;
   sources: Source[];
+  /**
+   * Image is set when Kind is "image".
+   */
+  image?: ImageInfo;
 }
 export interface Link {
   title: string;

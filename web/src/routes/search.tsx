@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { Clock, Sparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
+import { ImageResults } from "../components/images";
 import { aiConfigQuery, aiEvidence, isQuestion } from "../lib/ai";
 import { Select } from "../components/select";
 import { Logo, SettingsLink } from "../components/chrome";
@@ -35,6 +36,7 @@ function useResultKeys() {
       if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== "j" && e.key !== "k")) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (document.querySelector("dialog[open]")) return;
       const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-result-link]")];
       if (links.length === 0) return;
       e.preventDefault();
@@ -52,7 +54,8 @@ export function SearchPage() {
   const params = searchRoute.useSearch();
   const navigate = useNavigate();
   const prefs = usePrefs();
-  const { q, time, page } = params;
+  const { q, time, page, type } = params;
+  const images = type === "images";
   const aiConfigQ = useQuery(aiConfigQuery);
   const prefsQ = useQuery(prefsQuery);
   const aiConfig = aiConfigQ.data;
@@ -60,7 +63,7 @@ export function SearchPage() {
   // null means a decision still needs data. Any definitive negative releases
   // results immediately; explicit requests don't depend on automatic prefs.
   const explicit = params.ai === "1";
-  const wantsAI = !page && (explicit || isQuestion(q));
+  const wantsAI = !images && !page && (explicit || isQuestion(q));
   const configKnown = aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
   const autoAllowed = prefsQ.data?.aiOnQuestion;
   const decision =
@@ -73,7 +76,7 @@ export function SearchPage() {
         : null;
   // Freeze the automatic reservation for this displayed search. Background
   // recovery must not insert a panel above results already on screen.
-  const decisionKey = JSON.stringify([q, time, page, params.ai]);
+  const decisionKey = JSON.stringify([q, time, page, params.ai, type]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
     setPanel({ key: decisionKey, decision, asked: false });
@@ -81,11 +84,11 @@ export function SearchPage() {
     setPanel({ ...panel, decision });
   }
   const aiDecided = panel.decision !== null;
-  const showAI = aiReady && !page && (panel.decision === true || panel.asked);
+  const showAI = aiReady && !images && !page && (panel.decision === true || panel.asked);
 
   const query = useQuery({
-    ...searchQuery(params),
-    enabled: q.trim() !== "",
+    ...searchQuery({ q, page, time }),
+    enabled: q.trim() !== "" && !images,
     placeholderData: keepPreviousData,
   });
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
@@ -117,7 +120,7 @@ export function SearchPage() {
             <Logo />
           </div>
           <div className="min-w-0 flex-1 md:max-w-[44rem]">
-            <SearchBox key={q} initial={q} />
+            <SearchBox key={q} initial={q} type={type} />
           </div>
           <div className="ml-auto">
             <SettingsLink />
@@ -127,13 +130,17 @@ export function SearchPage() {
 
       <div className="mx-auto flex max-w-[80rem] gap-8 px-4 pt-4 pb-16 sm:px-6">
         <div aria-hidden className="hidden shrink-0 md:block md:w-40" />
-        <div className="min-w-0 flex-1 md:max-w-[44rem]">
-          <div className="mb-3 flex min-h-11 items-center gap-3">
+        <div className={`min-w-0 flex-1 ${images ? "" : "md:max-w-[44rem]"}`}>
+          <div className="mb-3 flex min-h-11 items-center gap-2 sm:gap-3">
+            <VerticalTabs q={q} time={time} images={images} />
             <Select
               label="Time range"
               value={time ?? "any"}
               onChange={(v) =>
-                void navigate({ to: "/search", search: { q, time: v === "any" ? undefined : v } })
+                void navigate({
+                  to: "/search",
+                  search: { q, time: v === "any" ? undefined : v, type },
+                })
               }
               items={TIME_OPTIONS}
               icon={<Clock aria-hidden className="size-3.5" />}
@@ -146,14 +153,14 @@ export function SearchPage() {
             {time && (
               <Link
                 to="/search"
-                search={{ q }}
+                search={{ q, type }}
                 aria-label="Clear time filter"
                 className="grid size-9 place-items-center rounded-lg text-muted hover:bg-hover hover:text-fg"
               >
                 <X aria-hidden className="size-4" />
               </Link>
             )}
-            {aiReady && !showAI && !page && data && data.results.length > 0 && (
+            {aiReady && !images && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
                 onClick={() => setPanel((p) => ({ ...p, asked: true }))}
@@ -163,102 +170,118 @@ export function SearchPage() {
                 Ask AI
               </button>
             )}
-            {data && !stale && (
-              <span className="ml-auto text-[0.8125rem] text-muted tabular-nums">
+            {data && !stale && !images && (
+              <span className="ml-auto hidden text-[0.8125rem] text-muted tabular-nums sm:inline">
                 {data.tookMs > 0 ? `${(data.tookMs / 1000).toFixed(2)} s` : "cached"}
               </span>
             )}
           </div>
 
-          <p className="sr-only" role="status" aria-live="polite">
-            {isPending ? "Searching…" : data ? `${data.results.length} results` : ""}
-          </p>
-
-          {showAI && (
-            <AIAnswer
-              key={JSON.stringify([q, time, aiConfig?.model, evidence])}
-              params={{ q, time }}
-              ready={!!data && !isPlaceholderData && !isFetching}
-              evidence={evidence}
-              favicons={prefs.favicons}
+          {images ? (
+            <ImageResults
+              q={q}
+              time={time}
+              img={params.img}
+              ip={params.ip}
               newTab={prefs.openInNewTab}
-              model={aiConfig?.model ?? ""}
             />
+          ) : (
+            <>
+              <p className="sr-only" role="status" aria-live="polite">
+                {isPending ? "Searching…" : data ? `${data.results.length} results` : ""}
+              </p>
+
+              {showAI && (
+                <AIAnswer
+                  key={JSON.stringify([q, time, aiConfig?.model, evidence])}
+                  params={{ q, time }}
+                  ready={!!data && !isPlaceholderData && !isFetching}
+                  evidence={evidence}
+                  favicons={prefs.favicons}
+                  newTab={prefs.openInNewTab}
+                  model={aiConfig?.model ?? ""}
+                />
+              )}
+
+              {data?.infobox && aiDecided && (
+                <div className="mb-6 xl:hidden">
+                  <InfoboxCard box={data.infobox} newTab={prefs.openInNewTab} />
+                </div>
+              )}
+
+              <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
+                {(isPending || !aiDecided) && <ResultSkeleton />}
+
+                {error && !data && aiDecided && (
+                  <ErrorState
+                    message={errMsg}
+                    onRetry={() => void refetch()}
+                    retrying={isFetching}
+                  />
+                )}
+
+                {data && aiDecided && (
+                  <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
+                    {data.corrections.length > 0 && (
+                      <p className="text-[0.95rem] text-fg-soft">
+                        Did you mean{" "}
+                        <Link
+                          to="/search"
+                          search={{ q: data.corrections[0] }}
+                          className="font-medium text-link italic hover:underline"
+                        >
+                          {data.corrections[0]}
+                        </Link>
+                        ?
+                      </p>
+                    )}
+
+                    {data.answers.length > 0 && <AnswerCard answers={data.answers} />}
+
+                    {data.results.length === 0 ? (
+                      <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
+                    ) : (
+                      data.results.map((r) => (
+                        <ResultItem
+                          key={r.id}
+                          result={r}
+                          query={q}
+                          favicons={prefs.favicons}
+                          newTab={prefs.openInNewTab}
+                        />
+                      ))
+                    )}
+
+                    {data.suggestions.length > 0 && (
+                      <section aria-labelledby="related" className="border-t border-line pt-5">
+                        <h2 id="related" className="mb-3 text-sm font-medium text-fg-soft">
+                          Related searches
+                        </h2>
+                        <ul className="flex flex-wrap gap-2">
+                          {data.suggestions.slice(0, 8).map((s) => (
+                            <li key={s}>
+                              <Link
+                                to="/search"
+                                search={{ q: s }}
+                                className="inline-block rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg"
+                              >
+                                {s}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    )}
+
+                    <Pager q={q} time={time} prev={data.prev} next={data.next} />
+                    <DegradedNote items={data.degraded} />
+                  </div>
+                )}
+              </main>
+            </>
           )}
-
-          {data?.infobox && aiDecided && (
-            <div className="mb-6 xl:hidden">
-              <InfoboxCard box={data.infobox} newTab={prefs.openInNewTab} />
-            </div>
-          )}
-
-          <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
-            {(isPending || !aiDecided) && <ResultSkeleton />}
-
-            {error && !data && aiDecided && (
-              <ErrorState message={errMsg} onRetry={() => void refetch()} retrying={isFetching} />
-            )}
-
-            {data && aiDecided && (
-              <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
-                {data.corrections.length > 0 && (
-                  <p className="text-[0.95rem] text-fg-soft">
-                    Did you mean{" "}
-                    <Link
-                      to="/search"
-                      search={{ q: data.corrections[0] }}
-                      className="font-medium text-link italic hover:underline"
-                    >
-                      {data.corrections[0]}
-                    </Link>
-                    ?
-                  </p>
-                )}
-
-                {data.answers.length > 0 && <AnswerCard answers={data.answers} />}
-
-                {data.results.length === 0 ? (
-                  <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
-                ) : (
-                  data.results.map((r) => (
-                    <ResultItem
-                      key={r.id}
-                      result={r}
-                      query={q}
-                      favicons={prefs.favicons}
-                      newTab={prefs.openInNewTab}
-                    />
-                  ))
-                )}
-
-                {data.suggestions.length > 0 && (
-                  <section aria-labelledby="related" className="border-t border-line pt-5">
-                    <h2 id="related" className="mb-3 text-sm font-medium text-fg-soft">
-                      Related searches
-                    </h2>
-                    <ul className="flex flex-wrap gap-2">
-                      {data.suggestions.slice(0, 8).map((s) => (
-                        <li key={s}>
-                          <Link
-                            to="/search"
-                            search={{ q: s }}
-                            className="inline-block rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg"
-                          >
-                            {s}
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-
-                <Pager q={q} time={time} prev={data.prev} next={data.next} />
-                <DegradedNote items={data.degraded} />
-              </div>
-            )}
-          </main>
         </div>
-        {data?.infobox && (
+        {data?.infobox && !images && (
           <aside className="hidden w-80 shrink-0 pt-14 xl:block">
             <div className="sticky top-24">
               <InfoboxCard box={data.infobox} newTab={prefs.openInNewTab} />
@@ -267,6 +290,34 @@ export function SearchPage() {
         )}
       </div>
     </div>
+  );
+}
+
+/** Web · Images. Links, so middle-click and history work; switching keeps q and time. */
+function VerticalTabs({ q, time, images }: { q: string; time?: string; images: boolean }) {
+  const cls = (active: boolean) =>
+    `inline-flex h-9 items-center rounded-lg px-3 text-sm ${
+      active ? "bg-raised font-medium text-fg" : "text-fg-soft hover:bg-hover hover:text-fg"
+    }`;
+  return (
+    <nav aria-label="Search type" className="flex shrink-0 items-center gap-0.5">
+      <Link
+        to="/search"
+        search={{ q, time }}
+        aria-current={images ? undefined : "page"}
+        className={cls(!images)}
+      >
+        Web
+      </Link>
+      <Link
+        to="/search"
+        search={{ q, time, type: "images" }}
+        aria-current={images ? "page" : undefined}
+        className={cls(images)}
+      >
+        Images
+      </Link>
+    </nav>
   );
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/providers/searxng"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
@@ -86,7 +87,12 @@ func run() error {
 		return err
 	}
 
-	srv, err := server.New(cfg, st, search.NewService(instances), favicon.NewService(st), aiSvc, webui.FS())
+	images, err := imgproxy.NewService(ctx, st)
+	if err != nil {
+		return err
+	}
+
+	srv, err := server.New(cfg, st, search.NewService(instances), favicon.NewService(st), aiSvc, images, webui.FS())
 	if err != nil {
 		return err
 	}

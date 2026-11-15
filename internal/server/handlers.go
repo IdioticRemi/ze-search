@@ -15,6 +15,7 @@ import (
 
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/store"
@@ -56,15 +57,24 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 
 // searchInput is the validated query of /api/search and /api/ai/answer.
 type searchInput struct {
-	text   string
-	cursor string
-	time   api.TimeRange
+	text     string
+	cursor   string
+	time     api.TimeRange
+	vertical provider.Vertical
 }
 
-// parseSearchInput validates q, page and time; on failure it writes a 400.
+// parseSearchInput validates q, page, time and type; on failure it writes a 400.
 func parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
 	qs := r.URL.Query()
-	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time"))}
+	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time")), vertical: provider.VerticalWeb}
+	switch t := qs.Get("type"); t {
+	case "", string(provider.VerticalWeb):
+	case string(provider.VerticalImages):
+		in.vertical = provider.VerticalImages
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_type", "type must be web or images")
+		return in, false
+	}
 	if in.text == "" {
 		writeError(w, http.StatusBadRequest, "missing_query", "q is required")
 		return in, false
@@ -103,7 +113,7 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 	}
 	return s.search.Search(ctx, search.Request{
 		Text:           in.text,
-		Vertical:       provider.VerticalWeb,
+		Vertical:       in.vertical,
 		Cursor:         in.cursor,
 		Language:       prefs.Language,
 		SafeSearch:     prefs.SafeSearch,
@@ -137,8 +147,65 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 		writeSearchError(w, err)
 		return
 	}
+	if in.vertical == provider.VerticalImages {
+		resp = s.proxyImages(resp)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// proxyImages points image URLs at the signed same-origin proxy. The
+// response may be shared with the search cache, so results and their image
+// payloads are copied, never mutated.
+func (s *Server) proxyImages(resp *api.SearchResponse) *api.SearchResponse {
+	cp := *resp
+	cp.Results = make([]api.Result, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		if r.Image == nil {
+			continue
+		}
+		img := *r.Image
+		img.Thumbnail = s.images.URL(imgproxy.Thumb, r.Image.Thumbnail)
+		img.Src = s.images.URL(imgproxy.Full, r.Image.Src)
+		if img.Thumbnail == "" {
+			continue
+		}
+		r.Image = &img
+		cp.Results = append(cp.Results, r)
+	}
+	return &cp
+}
+
+// GET /img?m=&u=&s= — signed image proxy (see internal/imgproxy).
+func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
+	// Images are only for our own pages: refuse cross-site embedding before
+	// doing any outbound work (the signature alone doesn't prevent replay).
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+	default:
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	qs := r.URL.Query()
+	mode, raw := imgproxy.Mode(qs.Get("m")), qs.Get("u")
+	if err := s.images.Verify(mode, raw, qs.Get("s")); err != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	img, err := s.images.Get(r.Context(), mode, raw)
+	if err != nil {
+		// Never log err: fetch errors embed the image URL.
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", img.ContentType)
+	h.Set("Cache-Control", "private, max-age=86400")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Write(img.Data)
 }
 
 // GET /suggest?q= — OpenSearch suggestions format, also used by the app.

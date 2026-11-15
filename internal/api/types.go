@@ -10,8 +10,34 @@ import "time"
 type ResultKind string
 
 const (
-	ResultKindWeb ResultKind = "web"
+	ResultKindWeb   ResultKind = "web"
+	ResultKindImage ResultKind = "image"
 )
+
+// Vertical is a kind of search. The empty value means web.
+type Vertical string
+
+const (
+	VerticalWeb    Vertical = "web"
+	VerticalImages Vertical = "images"
+)
+
+// ImageInfo is the payload of an image result. Result.URL, Host and Title
+// describe the page the image appears on.
+//
+// Thumbnail and Src are same-origin proxy URLs in API responses (the browser
+// never fetches image hosts directly). Src is empty when the original can't
+// be proxied (e.g. plain http); OriginalURL is still offered as an explicit
+// link.
+type ImageInfo struct {
+	Thumbnail   string `json:"thumbnail"`
+	Src         string `json:"src,omitempty"`
+	OriginalURL string `json:"originalUrl"`
+	// Width and Height are the original's pixel size; 0 when unknown.
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Format string `json:"format,omitempty"`
+}
 
 // Source records which provider (and, for meta-engines, which upstream
 // engines) produced a result. Duplicates merged across providers keep all
@@ -32,6 +58,8 @@ type Result struct {
 	Snippet    string     `json:"snippet"`
 	Published  *time.Time `json:"published,omitempty"`
 	Sources    []Source   `json:"sources"`
+	// Image is set when Kind is "image".
+	Image *ImageInfo `json:"image,omitempty"`
 }
 
 type Link struct {
