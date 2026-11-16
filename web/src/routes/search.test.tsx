@@ -14,7 +14,15 @@ const mocks = vi.hoisted(() => ({
   params: {
     q: "A question?",
     ai: undefined as "1" | undefined,
-  } as { q: string; ai?: "1"; type?: "images"; img?: string; ip?: string; time?: string },
+  } as {
+    q: string;
+    ai?: "1";
+    type?: "images";
+    img?: string;
+    ip?: string;
+    time?: string;
+    page?: string;
+  },
   navigate: vi.fn(),
   historyState: {} as { zeViewer?: boolean },
 }));
@@ -151,6 +159,70 @@ test("corrections and related searches keep the time filter", async () => {
     expect(new URL(link.href).searchParams.get("time")).toBe("week");
   }
   expect(container.querySelector('[aria-label="Clear time filter"]')).toBeNull();
+});
+
+const instantCard = () => container.querySelector('[aria-label="Instant answer"]');
+const upstreamAnswer = () => container.querySelector('[aria-label="Answer"]');
+
+test("an instant answer is in the first paint, above the skeletons and the AI panel", async () => {
+  mocks.params = { q: "15% of 80?", ai: "1" };
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  vi.mocked(fetchSearch).mockReturnValueOnce(new Promise(() => {}));
+  await render();
+  const card = instantCard()!;
+  expect(card.textContent).toContain("15% of 80 =");
+  expect(card.textContent).toContain("12");
+  expect(card.querySelector("button")?.textContent).toBe("Copy");
+  const skeleton = container.querySelector(".animate-pulse")!;
+  const panel = container.querySelector('[aria-label="AI answer"]')!;
+  expect(card.compareDocumentPosition(skeleton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(card.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // The web search still runs.
+  expect(fetchSearch).toHaveBeenCalledOnce();
+});
+
+test.each([
+  ["2+2", ["4"], true],
+  ["cats", ["Cats are mammals"], false],
+])("%s: upstream answers only show without a local one", async (q, answers, local) => {
+  mocks.params = { q };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: q,
+    results: [],
+    answers: answers.map((text) => ({ text })),
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    tookMs: 0,
+  });
+  await render();
+  expect(instantCard() !== null).toBe(local);
+  expect(upstreamAnswer() !== null).toBe(!local);
+});
+
+test.each([{ q: "2+2", page: "2" }, { q: "2+2", type: "images" as const }, { q: "2+2 !w" }])(
+  "no instant answer for %j",
+  async (params) => {
+    mocks.params = params;
+    qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+    await render();
+    expect(instantCard()).toBeNull();
+  },
+);
+
+test("Copy puts the plain value on the clipboard and confirms", async () => {
+  mocks.params = { q: "15% of 80" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  const writeText = vi.fn(() => Promise.resolve());
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  await render();
+  expect(instantCard()!.textContent).toContain("12");
+  const button = instantCard()!.querySelector("button")!;
+  await act(async () => button.click());
+  expect(writeText).toHaveBeenCalledWith("12");
+  expect(button.textContent).toBe("Copied");
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 test.each([undefined, "images"] as const)(
