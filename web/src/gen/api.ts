@@ -15,14 +15,28 @@ TypeScript definitions are generated from this package with tygo
 export type ResultKind = string;
 export const ResultKindWeb: ResultKind = "web";
 export const ResultKindImage: ResultKind = "image";
+export const ResultKindPlace: ResultKind = "place";
 /**
  * Vertical is a kind of search. The empty value means web.
  */
 export type Vertical = string;
 export const VerticalWeb: Vertical = "web";
 export const VerticalImages: Vertical = "images";
+export const VerticalMaps: Vertical = "maps";
 export interface VerticalsResponse {
   verticals: Vertical[];
+}
+/**
+ * PlaceInfo is a text-only place answer; maps are explicit outbound links.
+ */
+export interface PlaceInfo {
+  lat: number /* float64 */;
+  lon: number /* float64 */;
+  category?: string;
+  address?: string;
+  openingHours?: string;
+  phone?: string;
+  website?: string;
 }
 /**
  * ImageInfo is the payload of an image result. Result.URL, Host and Title
@@ -75,6 +89,7 @@ export interface Result {
    * Image is set when Kind is "image".
    */
   image?: ImageInfo;
+  place?: PlaceInfo;
 }
 export interface Link {
   title: string;

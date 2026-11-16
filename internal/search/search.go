@@ -314,6 +314,11 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 				action = api.DomainActionRaise
 			}
 		}
+		if r.Kind == api.ResultKindPlace {
+			action = ""
+			r.Rule = ""
+			r.Tags = nil
+		}
 		if action == api.DomainActionBlock {
 			cp.Hidden++
 			continue

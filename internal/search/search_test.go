@@ -292,6 +292,23 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 			}
 		}
 	}
+	place := res("p1", "openstreetmap.org", "node/1")
+	place.Kind = api.ResultKindPlace
+	p.results = []api.Result{place}
+	s.SetInstances([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
+	for _, action := range []api.DomainAction{"", api.DomainActionBlock, api.DomainActionLower, api.DomainActionRaise, api.DomainActionPin} {
+		req := web("q")
+		req.Rules = []api.DomainRule{{Domain: "openstreetmap.org", Action: action}}
+		req.Tags = []api.DomainTags{{Domain: "openstreetmap.org", Tags: []api.DomainTag{api.DomainTagUnreliable}}}
+		req.TagEffects = map[api.DomainTag]api.TagEffect{api.DomainTagUnreliable: api.TagEffectHide}
+		places, err := s.Search(ctx, req)
+		if err != nil || len(places.Results) != 1 {
+			t.Fatalf("site rules or tags filtered places: %+v, %v", places, err)
+		}
+		if places.Hidden != 0 || places.Results[0].Rule != "" || len(places.Results[0].Tags) != 0 {
+			t.Fatalf("site rules or tags annotated places: %+v", places)
+		}
+	}
 }
 
 func TestCursorsRoundTripPerProvider(t *testing.T) {

@@ -196,3 +196,14 @@ five-second timeout, then a thirty-minute back-off on failure. The last good
 snapshot is persisted and remains usable during an outage or restart. There
 is no background polling. Currency conversion defaults on; turning it off
 prevents browser rates requests and server ECB fetches.
+
+## 2026-11-16: Places are text, maps are handed off
+
+Maps answers come from the configured SearXNG's OpenStreetMap services. We
+show names, addresses and hours, then hand off through plain links to the
+device maps app or the preferred maps site. No tiles, photos, routing or
+browser geolocation. The target is device-local. A strict hours parser falls
+back to the unmodified string; status is withheld when the device offset is
+more than 1.5 hours from longitude / 15, since upstream has no time zone.
+For distant places, a weekday-labelled schedule is selected using solar time,
+rather than calling the device weekday “Today” in an unknown place time zone.

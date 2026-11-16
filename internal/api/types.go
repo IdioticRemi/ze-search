@@ -12,6 +12,7 @@ type ResultKind string
 const (
 	ResultKindWeb   ResultKind = "web"
 	ResultKindImage ResultKind = "image"
+	ResultKindPlace ResultKind = "place"
 )
 
 // Vertical is a kind of search. The empty value means web.
@@ -20,10 +21,22 @@ type Vertical string
 const (
 	VerticalWeb    Vertical = "web"
 	VerticalImages Vertical = "images"
+	VerticalMaps   Vertical = "maps"
 )
 
 type VerticalsResponse struct {
 	Verticals []Vertical `json:"verticals"`
+}
+
+// PlaceInfo is a text-only place answer; maps are explicit outbound links.
+type PlaceInfo struct {
+	Lat          float64 `json:"lat"`
+	Lon          float64 `json:"lon"`
+	Category     string  `json:"category,omitempty"`
+	Address      string  `json:"address,omitempty"`
+	OpeningHours string  `json:"openingHours,omitempty"`
+	Phone        string  `json:"phone,omitempty"`
+	Website      string  `json:"website,omitempty"`
 }
 
 // ImageInfo is the payload of an image result. Result.URL, Host and Title
@@ -69,6 +82,7 @@ type Result struct {
 	OriginalIndex *int `json:"originalIndex,omitempty"`
 	// Image is set when Kind is "image".
 	Image *ImageInfo `json:"image,omitempty"`
+	Place *PlaceInfo `json:"place,omitempty"`
 }
 
 type Link struct {

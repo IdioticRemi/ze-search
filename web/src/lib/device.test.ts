@@ -80,3 +80,19 @@ test("hidden tabs survive unavailable storage for the session", () => {
   device.setTabHidden("images", false);
   write.mockRestore();
 });
+
+test.each([
+  ["Android", null, "device"],
+  ["Desktop", null, "osm"],
+  ["Android", "google", "google"],
+  ["Desktop", "apple", "apple"],
+  ["Desktop", "device", "osm"],
+  ["Android", "junk", "device"],
+])("maps preference on %s with %s", (agent, stored, expected) => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+  if (stored) localStorage.setItem("ze.maps", stored);
+  expect(device.getMapsTarget()).toBe(expected);
+  device.setMapsTarget("google");
+  expect(device.getMapsTarget()).toBe("google");
+  vi.restoreAllMocks();
+});
