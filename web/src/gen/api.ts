@@ -65,6 +65,11 @@ export interface Result {
   snippet: string;
   published?: string /* RFC3339 */;
   sources: Source[];
+  rule?: DomainAction;
+  /**
+   * OriginalIndex lets optimistic rule changes use the same page positions as the server.
+   */
+  originalIndex?: number /* int */;
   /**
    * Image is set when Kind is "image".
    */
@@ -114,6 +119,7 @@ export const TimeRangeYear: TimeRange = "year";
  * the `page` query parameter. They are empty when there is no such page.
  */
 export interface SearchResponse {
+  hidden: number /* int */;
   query: string;
   results: Result[];
   answers: Answer[];
@@ -156,6 +162,9 @@ export interface Prefs {
 }
 export type DomainAction = string;
 export const DomainActionBlock: DomainAction = "block";
+export const DomainActionLower: DomainAction = "lower";
+export const DomainActionRaise: DomainAction = "raise";
+export const DomainActionPin: DomainAction = "pin";
 export interface DomainRule {
   id: number /* int64 */;
   domain: string;

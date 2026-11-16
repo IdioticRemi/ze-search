@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
+import { createDomainRule, deleteDomainRule } from "../lib/api";
 import { SettingsPage } from "./settings";
 
 vi.mock("../lib/device", async (importOriginal) => ({
@@ -19,6 +20,9 @@ vi.mock("../components/ai-section", () => ({ AISection: () => null }));
 vi.mock("../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/api")>()),
   getVerticals: () => new Promise(() => {}),
+
+  createDomainRule: vi.fn(),
+  listDomainRules: () => new Promise(() => {}),
   deleteDomainRule: vi.fn(() => Promise.reject(new Error("offline"))),
   deleteCustomBang: vi.fn(() => Promise.reject(new Error("offline"))),
 }));
@@ -74,7 +78,7 @@ async function render() {
 }
 
 test.each([
-  ["Unblock example.com", "Couldn't unblock this site."],
+  ["Remove rule for example.com", "Couldn't remove this rule."],
   ["Delete !test", "Couldn't delete this bang."],
 ])("%s reports a failed deletion and keeps the item", async (label, message) => {
   await render();
@@ -222,4 +226,55 @@ test("search tabs show locked Web and save the hidden set", async () => {
     container.querySelector<HTMLButtonElement>('button[aria-label="Images"]')!.click(),
   );
   expect(JSON.parse(localStorage.getItem("ze.tabs.hidden")!)).toEqual(["images"]);
+});
+
+test("site rules can be added with an action, changed and removed", async () => {
+  vi.mocked(createDomainRule).mockImplementation(async (r) => ({ ...r, id: 2, createdAt: "" }));
+  vi.mocked(deleteDomainRule).mockResolvedValue();
+  await render();
+  const input = container.querySelector<HTMLInputElement>("#block-domain")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "https://www.new.example/path",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  async function select(label: string, option: string) {
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')!.click(),
+    );
+    await act(async () =>
+      [
+        ...[...document.querySelectorAll('[role="listbox"]')]
+          .at(-1)!
+          .querySelectorAll<HTMLElement>('[role="option"]'),
+      ]
+        .find((e) => e.textContent === option)!
+        .click(),
+    );
+  }
+  await select("Action for new site rule", "Raise");
+  await act(async () =>
+    input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+  expect(createDomainRule).toHaveBeenCalledWith(
+    {
+      domain: "https://www.new.example/path",
+      action: "raise",
+    },
+    expect.anything(),
+  );
+  await select("Action for example.com", "Pin");
+  expect(createDomainRule).toHaveBeenCalledWith(
+    { domain: "example.com", action: "pin" },
+    expect.anything(),
+  );
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Remove rule for example.com"]')!
+      .click(),
+  );
+  expect(deleteDomainRule).toHaveBeenCalledWith(1, expect.anything());
+  expect(container.textContent).toContain("Saved");
 });

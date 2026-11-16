@@ -31,7 +31,8 @@ const answerKey = (url: string, model: string, evidence: string | undefined) =>
 
 /** Drops cached search results and AI answers (prefs, rules, providers or AI config changed). */
 export function invalidateResults(qc: QueryClient) {
-  qc.removeQueries({ queryKey: ["search"] });
+  qc.removeQueries({ queryKey: ["search"], type: "inactive" });
+  void qc.invalidateQueries({ queryKey: ["search"], type: "active" });
   qc.removeQueries({ queryKey: ["ai", "answer"] });
 }
 

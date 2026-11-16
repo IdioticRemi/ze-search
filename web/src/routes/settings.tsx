@@ -21,7 +21,7 @@ import { BackLink } from "../components/chrome";
 import { BangsSection } from "../components/bangs-section";
 import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
-import type { Prefs } from "../gen/api";
+import type { DomainAction, Prefs } from "../gen/api";
 import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
 import {
   setDensity,
@@ -31,6 +31,8 @@ import {
   type Density,
   type Theme,
 } from "../lib/device";
+import { Select } from "../components/select";
+import { RULE_ACTIONS } from "../lib/site-rules";
 import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
 
 const SECTIONS = [
@@ -38,7 +40,7 @@ const SECTIONS = [
   { id: "search", label: "Search" },
   { id: "providers", label: "Providers" },
   { id: "ai", label: "AI answers" },
-  { id: "domains", label: "Blocked sites" },
+  { id: "domains", label: "Site rules" },
   { id: "bangs", label: "Bangs" },
   { id: "browser", label: "Browser setup" },
 ];
@@ -365,6 +367,7 @@ function DomainsSection() {
     queryFn: listDomainRules,
   });
   const [domain, setDomain] = useState("");
+  const [action, setAction] = useState<DomainAction>("block");
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["domain-rules"] });
     // Rules are applied server-side; cached result pages must refresh.
@@ -378,21 +381,22 @@ function DomainsSection() {
     },
   });
   const remove = useMutation({ mutationFn: deleteDomainRule, onSuccess: invalidate });
+  const change = useMutation({ mutationFn: createDomainRule, onSuccess: invalidate });
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (domain.trim()) add.mutate({ domain: domain.trim(), action: "block" });
+    if (domain.trim()) add.mutate({ domain: domain.trim(), action });
   }
 
   return (
     <Section
       id="domains"
-      title="Blocked sites"
-      description="Results from these sites and their subdomains are hidden."
+      title="Site rules"
+      description="Pin, raise, lower or block sites. Rules apply to a site and its subdomains, within each page of results."
     >
-      <form onSubmit={onSubmit} className="flex gap-2 py-4">
+      <form onSubmit={onSubmit} className="flex flex-wrap gap-2 py-4">
         <label htmlFor="block-domain" className="sr-only">
-          Domain to block
+          Site domain
         </label>
         <input
           id="block-domain"
@@ -410,12 +414,18 @@ function DomainsSection() {
           aria-describedby={add.isError ? "block-domain-err" : undefined}
           className="h-10 pointer-coarse:min-h-11 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link aria-[invalid=true]:border-danger"
         />
+        <Select
+          label="Action for new site rule"
+          value={action}
+          onChange={setAction}
+          items={RULE_ACTIONS}
+        />
         <button
           type="submit"
           disabled={add.isPending || !domain.trim()}
           className="h-10 pointer-coarse:min-h-11 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
         >
-          Block
+          Add
         </button>
       </form>
       {add.isError && (
@@ -424,26 +434,53 @@ function DomainsSection() {
         </p>
       )}
       {!isPending && rules.length === 0 && (
-        <p className="py-4 text-sm text-muted">No blocked sites yet.</p>
+        <p className="py-4 text-sm text-muted">
+          No site rules yet. Use the ⋯ menu on any result to add one.
+        </p>
       )}
       {remove.isError && (
         <p role="alert" className="py-3 text-sm text-danger">
-          Couldn't unblock this site.
+          Couldn't remove this rule.
         </p>
       )}
-      {rules.map((r) => (
-        <div key={r.id} className="flex items-center justify-between gap-4 py-2.5">
-          <span className="truncate font-mono text-sm text-fg">{r.domain}</span>
-          <button
-            type="button"
-            aria-label={`Unblock ${r.domain}`}
-            onClick={() => remove.mutate(r.id)}
-            className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger pointer-coarse:size-11"
-          >
-            <Trash2 aria-hidden className="size-4" />
-          </button>
-        </div>
-      ))}
+      {change.isError && (
+        <p role="alert" className="py-3 text-sm text-danger">
+          Couldn't save this rule.
+        </p>
+      )}
+      <p role="status" className="text-sm text-muted">
+        {change.isPending || add.isPending || remove.isPending
+          ? "Saving…"
+          : change.isSuccess || add.isSuccess || remove.isSuccess
+            ? "Saved"
+            : ""}
+      </p>
+      {[...rules]
+        .sort(
+          (a, b) =>
+            RULE_ACTIONS.findIndex((r) => r.value === a.action) -
+              RULE_ACTIONS.findIndex((r) => r.value === b.action) ||
+            a.domain.localeCompare(b.domain),
+        )
+        .map((r) => (
+          <div key={r.id} className="flex items-center justify-between gap-4 py-2.5">
+            <span className="min-w-0 flex-1 truncate font-mono text-sm text-fg">{r.domain}</span>
+            <Select
+              label={`Action for ${r.domain}`}
+              value={r.action}
+              onChange={(action) => change.mutate({ domain: r.domain, action })}
+              items={RULE_ACTIONS}
+            />
+            <button
+              type="button"
+              aria-label={`Remove rule for ${r.domain}`}
+              onClick={() => remove.mutate(r.id)}
+              className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-danger pointer-coarse:size-11"
+            >
+              <Trash2 aria-hidden className="size-4" />
+            </button>
+          </div>
+        ))}
     </Section>
   );
 }
