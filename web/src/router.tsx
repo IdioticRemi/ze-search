@@ -1,3 +1,4 @@
+import { isVerticalId, type VerticalId } from "./lib/verticals";
 import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
 import { HomePage } from "./routes/home";
 import { SearchPage } from "./routes/search";
@@ -21,7 +22,7 @@ export type SearchRouteParams = {
   time?: string;
   ai?: "1";
   /** Vertical; absent means web, so plain `?q=` URLs stay web searches. */
-  type?: "images";
+  type?: VerticalId;
   /** Image viewer: the open image's id and the cursor of the page it came from. */
   img?: string;
   ip?: string;
@@ -40,7 +41,7 @@ export const searchRoute = createRoute({
       page: str(raw.page) || undefined,
       time: time && TIME_RANGES.has(time) ? time : undefined,
       ai: raw.ai === "1" || raw.ai === 1 ? "1" : undefined,
-      type: raw.type === "images" ? "images" : undefined,
+      type: isVerticalId(raw.type) && raw.type !== "web" ? raw.type : undefined,
       img: str(raw.img) || undefined,
       ip: str(raw.ip) || undefined,
     };

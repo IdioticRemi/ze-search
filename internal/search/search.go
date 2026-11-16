@@ -80,6 +80,17 @@ func (s *Service) instancesFor(v provider.Vertical) []provider.Instance {
 	return out
 }
 
+// AvailableVerticals returns the union served by enabled runtime instances.
+func (s *Service) AvailableVerticals() []api.Vertical {
+	out := make([]api.Vertical, 0)
+	for _, v := range provider.KnownVerticals() {
+		if len(s.instancesFor(v)) > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 type Request struct {
 	Text       string
 	Vertical   provider.Vertical

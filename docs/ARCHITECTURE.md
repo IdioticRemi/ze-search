@@ -72,3 +72,8 @@ browser ──► ze-search (Go)
   script, and no CDNs.
 - `internal/api` changes require `vp run gen` and committing
   `web/src/gen/api.ts`.
+
+Search verticals are defined in `web/src/lib/verticals.ts`; router validation,
+API parameters and tabs derive from it. `GET /api/verticals` reports the union
+served by enabled instances, in known vertical order. Availability is cached
+on the device to avoid first-paint flicker; hidden tabs are device preferences.

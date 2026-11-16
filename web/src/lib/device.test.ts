@@ -53,3 +53,30 @@ test.each([
     check();
   },
 );
+
+test.each([
+  ['["images"]', ["images"]],
+  ['["web","junk","images","images"]', ["images"]],
+  ["{}", []],
+  ["null", []],
+  ["broken", []],
+])("hidden tabs sanitise %s", (stored, expected) => {
+  localStorage.setItem("ze.tabs.hidden", stored);
+  expect(device.getHiddenTabs()).toEqual(expected);
+  device.setTabHidden("images", true);
+  expect(device.getHiddenTabs()).toEqual(["images"]);
+  device.setTabHidden("web", true);
+  expect(device.getHiddenTabs()).toEqual(["images"]);
+  device.setTabHidden("images", false);
+  expect(device.getHiddenTabs()).toEqual([]);
+});
+
+test("hidden tabs survive unavailable storage for the session", () => {
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("disabled");
+  });
+  device.setTabHidden("images", true);
+  expect(device.getHiddenTabs()).toEqual(["images"]);
+  device.setTabHidden("images", false);
+  write.mockRestore();
+});

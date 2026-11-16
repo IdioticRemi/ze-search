@@ -22,6 +22,10 @@ const (
 	VerticalImages Vertical = "images"
 )
 
+type VerticalsResponse struct {
+	Verticals []Vertical `json:"verticals"`
+}
+
 // ImageInfo is the payload of an image result. Result.URL, Host and Title
 // describe the page the image appears on.
 //

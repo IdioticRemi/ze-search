@@ -67,13 +67,20 @@ type searchInput struct {
 func parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
 	qs := r.URL.Query()
 	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time")), vertical: provider.VerticalWeb}
-	switch t := qs.Get("type"); t {
-	case "", string(provider.VerticalWeb):
-	case string(provider.VerticalImages):
-		in.vertical = provider.VerticalImages
-	default:
-		writeError(w, http.StatusBadRequest, "invalid_type", "type must be web or images")
-		return in, false
+	if t := qs.Get("type"); t != "" {
+		known := make([]string, 0)
+		valid := false
+		for _, v := range provider.KnownVerticals() {
+			known = append(known, string(v))
+			if t == string(v) {
+				in.vertical = v
+				valid = true
+			}
+		}
+		if !valid {
+			writeError(w, http.StatusBadRequest, "invalid_type", "type must be "+strings.Join(known, " or "))
+			return in, false
+		}
 	}
 	if in.text == "" {
 		writeError(w, http.StatusBadRequest, "missing_query", "q is required")
@@ -402,4 +409,9 @@ func stripAIBang(q string) (string, bool) {
 		return strings.Join(words[:len(words)-1], " "), true
 	}
 	return "", false
+}
+
+func (s *Server) handleVerticals(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, api.VerticalsResponse{Verticals: s.search.AvailableVerticals()})
 }

@@ -7,6 +7,7 @@ import { aiConfigQuery } from "../lib/ai";
 import { fetchSearch } from "../lib/api";
 import type { SearchResponse } from "../gen/api";
 import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
+import { VerticalTabs } from "../components/vertical-tabs";
 import { SearchPage } from "./search";
 
 const mocks = vi.hoisted(() => ({
@@ -25,11 +26,14 @@ vi.mock("@tanstack/react-router", () => ({
   Link: ({
     children,
     search,
+    ...props
   }: {
     children: React.ReactNode;
     search?: Record<string, string | undefined>;
+    "aria-current"?: "page";
   }) => (
     <a
+      {...props}
       href={`/search?${new URLSearchParams(Object.entries(search ?? {}).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]]))).toString()}`}
     >
       {children}
@@ -52,6 +56,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     ),
     getAIConfig: () => new Promise(() => {}),
     getPrefs: () => new Promise(() => {}),
+    getVerticals: () => new Promise(() => {}),
   };
 });
 
@@ -80,6 +85,7 @@ beforeEach(() => {
       this.open = false;
     },
   });
+  localStorage.clear();
   mocks.params = { q: "A question?", ai: undefined };
   mocks.navigate.mockClear();
   vi.mocked(fetchSearch).mockClear();
@@ -436,4 +442,49 @@ test("a deep link whose page fails to load keeps the image in the URL", async ()
     "Couldn't open the linked image",
   );
   expect(mocks.navigate).not.toHaveBeenCalled();
+});
+
+test.each([
+  [undefined, '["images"]', ["Web"]],
+  ["images", '["images"]', ["Web", "Images"]],
+  [undefined, "[]", ["Web", "Images"]],
+] as const)("tab visibility for active %s and hidden %s", async (type, hidden, labels) => {
+  mocks.params = { q: "cats", type };
+  localStorage.setItem("ze.tabs.hidden", hidden);
+  await render();
+  const nav = container.querySelector('nav[aria-label="Search type"]');
+  if (labels.length < 2) expect(nav).toBeNull();
+  else expect([...nav!.querySelectorAll("a")].map((a) => a.textContent)).toEqual(labels);
+});
+
+test("five tabs scroll as one row and drop time for a target without a time filter", async () => {
+  const registry = [
+    { id: "web", label: "Web", time: true },
+    { id: "images", label: "Images", time: true },
+    { id: "news", label: "News", time: true },
+    { id: "videos", label: "Videos", time: true },
+    { id: "maps", label: "Maps", time: false },
+  ];
+  const scroll = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scroll;
+  await act(async () =>
+    root.render(
+      <VerticalTabs
+        q="cats"
+        time="week"
+        active="maps"
+        available={registry.map((v) => v.id)}
+        hidden={[]}
+        registry={registry}
+      />,
+    ),
+  );
+  const nav = container.querySelector("nav")!;
+  expect(nav.className).toContain("overflow-x-auto");
+  expect(nav.querySelectorAll("a")).toHaveLength(5);
+  const links = [...nav.querySelectorAll("a")];
+  expect(new URL(links[4].href).searchParams.has("time")).toBe(false);
+  expect(new URL(links[0].href).searchParams.get("time")).toBe("week");
+  expect(scroll).toHaveBeenCalledWith({ inline: "nearest", block: "nearest", behavior: "instant" });
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });

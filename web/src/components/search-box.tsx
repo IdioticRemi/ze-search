@@ -1,3 +1,4 @@
+import type { VerticalId } from "../lib/verticals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Search, X } from "lucide-react";
@@ -27,7 +28,7 @@ type Props = {
   size?: "lg" | "md";
   autoFocus?: boolean;
   /** Vertical kept when searching again (e.g. from the images tab). */
-  type?: "images";
+  type?: VerticalId;
   ref?: Ref<SearchBoxHandle>;
 };
 

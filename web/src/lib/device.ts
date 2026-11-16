@@ -1,3 +1,4 @@
+import { isVerticalId, VERTICALS, type VerticalId } from "./verticals";
 import { useSyncExternalStore } from "react";
 
 // Device-local presentation preferences. They live in localStorage (not the
@@ -7,12 +8,13 @@ import { useSyncExternalStore } from "react";
 export type Theme = "system" | "light" | "dark" | "black";
 export type Density = "comfortable" | "compact";
 
+const session = new Map<string, string>();
 const listeners = new Set<() => void>();
-const dark = window.matchMedia("(prefers-color-scheme: dark)");
+const dark = window.matchMedia?.("(prefers-color-scheme: dark)");
 
 function read<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
-    const v = localStorage.getItem(key);
+    const v = session.get(key) ?? localStorage.getItem(key);
     return allowed.includes(v as T) ? (v as T) : fallback;
   } catch {
     return fallback;
@@ -28,7 +30,7 @@ export const getDensity = () => read<Density>("ze.density", DENSITIES, "comforta
 function apply() {
   const t = getTheme();
   const el = document.documentElement;
-  el.classList.toggle("dark", t === "dark" || t === "black" || (t === "system" && dark.matches));
+  el.classList.toggle("dark", t === "dark" || t === "black" || (t === "system" && dark?.matches));
   el.classList.toggle("black", t === "black");
   document
     .querySelector('meta[name="theme-color"]')
@@ -42,8 +44,9 @@ function apply() {
 function write(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
+    session.delete(key);
   } catch {
-    // private mode / storage disabled: still apply for this session
+    session.set(key, value);
   }
   apply();
   listeners.forEach((l) => l());
@@ -52,9 +55,10 @@ function write(key: string, value: string) {
 export const setTheme = (t: Theme) => write("ze.theme", t);
 export const setDensity = (d: Density) => write("ze.density", d);
 
-dark.addEventListener("change", apply);
+dark?.addEventListener("change", apply);
 window.addEventListener("storage", (e) => {
   if (e.key?.startsWith("ze.")) {
+    session.delete(e.key);
     apply();
     listeners.forEach((l) => l());
   }
@@ -67,3 +71,33 @@ function subscribe(l: () => void) {
 
 export const useTheme = () => useSyncExternalStore(subscribe, getTheme);
 export const useDensity = () => useSyncExternalStore(subscribe, getDensity);
+
+let hiddenSnapshot = "[]";
+let hiddenValue: VerticalId[] = [];
+export function getHiddenTabs(): VerticalId[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(
+      session.get("ze.tabs.hidden") ?? localStorage.getItem("ze.tabs.hidden") ?? "[]",
+    );
+  } catch {
+    value = [];
+  }
+  const ids = Array.isArray(value)
+    ? value.filter((v): v is VerticalId => isVerticalId(v) && v !== "web")
+    : [];
+  const next = JSON.stringify(VERTICALS.filter((v) => ids.includes(v.id)).map((v) => v.id));
+  if (next !== hiddenSnapshot) {
+    hiddenSnapshot = next;
+    hiddenValue = JSON.parse(next) as VerticalId[];
+  }
+  return hiddenValue;
+}
+export const useHiddenTabs = () => useSyncExternalStore(subscribe, getHiddenTabs);
+export function setTabHidden(id: VerticalId, hidden: boolean) {
+  if (id === "web") return;
+  const ids = new Set(getHiddenTabs());
+  if (hidden) ids.add(id);
+  else ids.delete(id);
+  write("ze.tabs.hidden", JSON.stringify([...ids]));
+}

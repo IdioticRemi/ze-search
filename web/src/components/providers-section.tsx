@@ -51,6 +51,7 @@ function useProviderMutation<T>(fn: (v: T) => Promise<ProvidersResponse>) {
       qc.setQueryData(KEY, data);
       // Provider changes invalidate cached result pages.
       invalidateResults(qc);
+      void qc.invalidateQueries({ queryKey: ["verticals"] });
     },
   });
 }
