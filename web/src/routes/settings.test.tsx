@@ -392,6 +392,7 @@ test("failed tag saves preserve the existing site notes", async () => {
 });
 
 const homeMatches: SearchResponse = {
+  hidden: 0,
   query: "Ghent",
   results: Array.from({ length: 6 }, (_, i) => ({
     id: String(i),
@@ -467,7 +468,7 @@ test("home area searches only on Find, limits matches, saves and clears with res
   await act(async () => finish(saved));
   expect(container.textContent).toContain("Saved");
   expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.homeArea?.label).toBe("Ghent");
-  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["search"] });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["search"], type: "inactive" });
   const clear = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
     (b) => b.textContent === "Clear",
   )!;
