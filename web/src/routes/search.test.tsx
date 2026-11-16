@@ -1051,6 +1051,7 @@ test.each(["bakery ghent", "1+2", "100 USD to EUR"])(
 );
 
 const placeResponse: SearchResponse = {
+  hidden: 0,
   query: "bakery ghent",
   results: [
     {

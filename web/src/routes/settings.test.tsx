@@ -282,7 +282,7 @@ test("site rules can be added with an action, changed and removed", async () => 
   );
   expect(deleteDomainRule).toHaveBeenCalledWith(1, expect.anything());
   expect(container.textContent).toContain("Saved");
- });
+});
 
 test("places preference saves and turns off through the normal prefs mutation", async () => {
   await render();
