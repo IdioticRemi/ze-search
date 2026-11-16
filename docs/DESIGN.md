@@ -47,6 +47,8 @@ not the first impression.
   only for switches and avatars.
 - **Layout:** the results column (44rem) shares the search field's left edge.
   The infobox sits in a side column only at `xl`, otherwise above the results.
+  The image grid is the exception: from `md` it spans the whole header, logo
+  to settings icon, while its tabs and text states stay on the field's edge.
   16px mobile gutters.
 - **Density:** comfortable/compact via `--ze-result-gap`, stored per device.
 

@@ -192,6 +192,12 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
   );
 }
 
+// The grid bleeds left over the logo column (w-40 + gap-8 in routes/search.tsx)
+// so it spans the header from logo to settings icon. Text states (errors,
+// empty, corrections) stay on the search field's edge with the tabs.
+const BLEED = "md:-ml-48";
+const GRID = `${BLEED} flex flex-wrap gap-x-2 gap-y-4 [--tile-h:8.5rem] after:grow-[999999] after:content-[''] sm:gap-x-3 sm:[--tile-h:11rem]`;
+
 type LinkSearch = { q: string; time?: string; type: "images"; img: string; ip?: string };
 
 function ImageGrid({
@@ -206,10 +212,7 @@ function ImageGrid({
   // ends up the same height. One container for all pages, so appending only
   // completes the last row; the filler keeps that row from stretching.
   return (
-    <ul
-      aria-label="Images"
-      className="flex flex-wrap gap-x-2 gap-y-4 [--tile-h:8.5rem] after:grow-[999999] after:content-[''] sm:gap-x-3 sm:[--tile-h:11rem]"
-    >
+    <ul aria-label="Images" className={GRID}>
       {items.map((it) => (
         <ImageTile key={it.result.id} result={it.result} search={linkFor(it)} />
       ))}
@@ -267,10 +270,7 @@ function ImageTile({ result, search }: { result: Result; search: LinkSearch }) {
 function ImageSkeleton() {
   const ratios = [1.5, 0.75, 1.33, 1, 1.78, 0.8, 1.25, 1.5, 0.67, 1.33, 1, 1.5];
   return (
-    <ul
-      aria-hidden
-      className="flex flex-wrap gap-x-2 gap-y-4 [--tile-h:8.5rem] after:grow-[999999] after:content-[''] sm:gap-x-3 sm:[--tile-h:11rem]"
-    >
+    <ul aria-hidden className={GRID}>
       {ratios.map((r, i) => (
         <li
           key={i}
@@ -298,10 +298,10 @@ function ShowMore({
   onMore: () => void;
 }) {
   if (!hasMore && !failed) {
-    return <p className="text-center text-sm text-muted">No more images</p>;
+    return <p className={`${BLEED} text-center text-sm text-muted`}>No more images</p>;
   }
   return (
-    <div className="flex flex-col items-center gap-2">
+    <div className={`${BLEED} flex flex-col items-center gap-2`}>
       {failed && !loading && (
         <p role="alert" className="text-sm text-muted">
           Couldn't load more images.
