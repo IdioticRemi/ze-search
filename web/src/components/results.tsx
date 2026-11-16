@@ -10,12 +10,13 @@ import {
   ChevronUp,
   ChevronDown,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
-import type { Answer, Degraded, Infobox, Result } from "../gen/api";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import type { Answer, Degraded, Infobox, Rates, Result } from "../gen/api";
 import { SiteMenu } from "./site-menu";
 import { SiteTags } from "./site-tags";
 import { formatPublished, highlight } from "../lib/format";
-import type { InstantAnswer } from "../lib/instant";
+import type { InstantAnswer, InstantContext } from "../lib/instant";
+import { convert, describeQuery, type CurrencyQuery } from "../lib/instant/currency";
 import { linkProps } from "../lib/links";
 import { Favicon } from "./favicon";
 
@@ -168,16 +169,115 @@ export function AnswerCard({ answers }: { answers: Answer[] }) {
  */
 export function InstantAnswerCard({ answer }: { answer: InstantAnswer }) {
   return (
-    <section aria-label="Instant answer" className={`${ANSWER_CARD} flex items-start gap-3`}>
+    <AnswerShell
+      input={answer.input}
+      detail={answer.detail}
+      copy={answer.copy}
+      currency={answer.kind === "currency"}
+    >
+      {answer.result}
+    </AnswerShell>
+  );
+}
+
+function AnswerShell({
+  input,
+  detail,
+  copy,
+  busy,
+  currency = false,
+  children,
+}: {
+  input: string;
+  detail?: ReactNode;
+  copy?: string;
+  busy?: boolean;
+  currency?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      aria-label="Instant answer"
+      aria-busy={busy}
+      className={`${ANSWER_CARD} relative flex items-start gap-3`}
+    >
       <div className="min-w-0 flex-1">
-        <p className="text-sm break-words text-muted">{answer.input} =</p>
-        <p className="mt-0.5 text-[1.625rem] leading-9 font-semibold break-words text-fg tabular-nums">
-          {answer.result}
+        <p className={`text-sm break-words text-muted ${currency ? "pr-20" : ""}`}>{input} =</p>
+        <p
+          className={`mt-0.5 text-[1.625rem] leading-9 font-semibold break-words text-fg tabular-nums ${currency ? "min-h-10 overflow-x-auto pr-20 whitespace-nowrap" : ""}`}
+        >
+          {children}
         </p>
-        {answer.detail && <p className="mt-0.5 text-sm text-fg-soft">{answer.detail}</p>}
+        {detail && (
+          <p className={`mt-0.5 text-sm text-fg-soft ${currency ? "min-h-10 sm:min-h-5" : ""}`}>
+            {detail}
+          </p>
+        )}
       </div>
-      <CopyButton text={answer.copy} />
+      {copy !== undefined &&
+        (currency ? (
+          <div className="absolute top-4 right-5">
+            <CopyButton text={copy} />
+          </div>
+        ) : (
+          <CopyButton text={copy} />
+        ))}
     </section>
+  );
+}
+
+/**
+ * A currency conversion. The query's shape is known from the first paint, so
+ * the card keeps one height while rates load (skeleton), fail, or arrive.
+ */
+export function CurrencyAnswerCard({
+  query,
+  rates,
+  failed,
+  ctx,
+}: {
+  query: CurrencyQuery;
+  rates?: Rates;
+  failed: boolean;
+  ctx: InstantContext;
+}) {
+  const input = describeQuery(query, ctx.locale);
+  const note = (text: string) => (
+    <span className="block text-sm leading-5 font-normal whitespace-normal text-fg-soft">
+      {text}
+    </span>
+  );
+  if (rates) {
+    const c = convert(query, rates, ctx);
+    if (c.ok) return <InstantAnswerCard answer={c.answer} />;
+    return (
+      <AnswerShell currency input={input} detail="The ECB publishes rates for about 30 currencies.">
+        {note("missing" in c ? `No ECB rate for ${c.missing}` : c.error)}
+      </AnswerShell>
+    );
+  }
+  if (failed) {
+    return (
+      <AnswerShell
+        currency
+        input={input}
+        detail="Rates come from the European Central Bank once a day."
+      >
+        {note("Exchange rates are unavailable right now.")}
+      </AnswerShell>
+    );
+  }
+  return (
+    <AnswerShell
+      currency
+      input={input}
+      busy
+      detail={
+        <span className="inline-block h-3.5 w-72 max-w-full animate-pulse rounded bg-raised align-middle" />
+      }
+    >
+      <span className="inline-block h-7 w-40 animate-pulse rounded bg-raised align-middle" />
+    </AnswerShell>
   );
 }
 

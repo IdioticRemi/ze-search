@@ -15,6 +15,7 @@ import type {
   DomainTags,
   ErrorResponse,
   Prefs,
+  Rates,
   SearchResponse,
 } from "../gen/api";
 
@@ -112,6 +113,9 @@ export async function fetchSuggestions(q: string, signal?: AbortSignal): Promise
 export const getPrefs = () => request<Prefs>("/api/prefs");
 export const putPrefs = (p: Prefs) =>
   request<Prefs>("/api/prefs", { method: "PUT", body: JSON.stringify(p) });
+
+/** ECB reference rates, downloaded by the server; 404 rates_disabled when turned off. */
+export const getRates = (signal?: AbortSignal) => request<Rates>("/api/rates", { signal });
 
 export const listDomainRules = () => request<DomainRule[]>("/api/domain-rules");
 export const createDomainRule = (r: DomainRuleInput) =>

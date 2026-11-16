@@ -17,6 +17,7 @@ import {
   ErrorState,
   HiddenResultsNote,
   InfoboxCard,
+  CurrencyAnswerCard,
   InstantAnswerCard,
   Pager,
   ResultItem,
@@ -26,8 +27,8 @@ import {
 import { SearchBox } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
-import { deviceContext, instantAnswer } from "../lib/instant";
-import { prefsQuery, searchQuery, usePrefs } from "../lib/queries";
+import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
+import { prefsQuery, ratesQuery, searchQuery, usePrefs } from "../lib/queries";
 import { searchRoute } from "../router";
 import { useSiteRules } from "../lib/site-rules";
 import { SiteMenuProvider } from "../components/site-menu";
@@ -120,10 +121,17 @@ export function SearchPage() {
   const infobox = info.key === decisionKey ? info.box : undefined;
   const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
   // Computed during render, so the card is in the first paint above the skeletons.
-  const instant = useMemo(
-    () => (images || page || hasBang(q) ? null : instantAnswer(q, deviceContext())),
-    [q, images, page],
-  );
+  const local = useMemo(() => {
+    if (images || page || hasBang(q)) return null;
+    const ctx = deviceContext();
+    const answer = instantAnswer(q, ctx);
+    return { ctx, answer, currency: answer ? null : currencyCandidate(q) };
+  }, [q, images, page]);
+  const instant = local?.answer ?? null;
+  // Rates are only requested for a currency query, and never with the setting off.
+  const currencyOn = prefsQ.data?.currencyRates;
+  const currency = currencyOn === false ? null : (local?.currency ?? null);
+  const ratesQ = useQuery({ ...ratesQuery, enabled: !!currency && currencyOn === true });
 
   useEffect(() => {
     document.title = q ? `${q} – ze-search` : "ze-search";
@@ -234,6 +242,16 @@ export function SearchPage() {
                   <InstantAnswerCard answer={instant} />
                 </div>
               )}
+              {currency && local && (
+                <div className="mb-6">
+                  <CurrencyAnswerCard
+                    query={currency}
+                    rates={ratesQ.data}
+                    failed={ratesQ.isError || prefsQ.isError}
+                    ctx={local.ctx}
+                  />
+                </div>
+              )}
 
               {showAI && (
                 <AIAnswer
@@ -309,8 +327,10 @@ export function SearchPage() {
                       </p>
                     )}
 
-                    {/* SearXNG's calculator and unit plugins would repeat the instant answer. */}
-                    {!instant && data.answers.length > 0 && <AnswerCard answers={data.answers} />}
+                    {/* SearXNG's calculator, unit and currency plugins would repeat it. */}
+                    {!instant && !currency && data.answers.length > 0 && (
+                      <AnswerCard answers={data.answers} />
+                    )}
 
                     {data.results.length === 0 ? (
                       data.degraded.length > 0 && !data.hidden ? (

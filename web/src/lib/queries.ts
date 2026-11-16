@@ -8,7 +8,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { Prefs, SearchResponse } from "../gen/api";
-import { ApiError, fetchSearch, getPrefs, putPrefs, type SearchParams } from "./api";
+import { ApiError, fetchSearch, getPrefs, getRates, putPrefs, type SearchParams } from "./api";
 
 export const DEFAULT_PREFS: Prefs = {
   safeSearch: 0,
@@ -18,6 +18,7 @@ export const DEFAULT_PREFS: Prefs = {
   suggestions: true,
   aiOnQuestion: true,
   tagEffects: DEFAULT_TAG_EFFECTS,
+  currencyRates: true,
 };
 
 export const searchQuery = (p: SearchParams) =>
@@ -95,3 +96,11 @@ export function useUpdatePrefs() {
     },
   });
 }
+
+/** Only requested for a currency query with the setting on; never retried. */
+export const ratesQuery = queryOptions({
+  queryKey: ["rates"],
+  queryFn: ({ signal }) => getRates(signal),
+  staleTime: 60 * 60_000,
+  retry: false,
+});

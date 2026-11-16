@@ -1,4 +1,5 @@
 import { calc } from "./calc";
+import { currencyQuery, type CurrencyQuery } from "./currency";
 import { dates } from "./dates";
 import { times } from "./time";
 import { convertUnits } from "./units";
@@ -11,7 +12,7 @@ import { convertUnits } from "./units";
  */
 
 export type InstantAnswer = {
-  kind: "calc" | "unit" | "time" | "date";
+  kind: "calc" | "unit" | "time" | "date" | "currency";
   /** What was understood, normalised, e.g. "15% of 80". */
   input: string;
   /** The answer as displayed, e.g. "12" or "22.22 °C". */
@@ -51,6 +52,17 @@ export function instantAnswer(q: string, ctx: InstantContext): InstantAnswer | n
     }
   }
   return null;
+}
+
+/**
+ * A currency conversion needs rates from the server, so it isn't part of
+ * instantAnswer: callers use this only when instantAnswer found nothing
+ * (units run first: "100 pounds to kg" is a weight).
+ */
+export function currencyCandidate(q: string): CurrencyQuery | null {
+  if (q.length > MAX_LENGTH) return null;
+  const s = normalize(q);
+  return s && !s.startsWith("!") ? currencyQuery(s) : null;
 }
 
 /** The device's clock, zone and language. The one place that reads them. */

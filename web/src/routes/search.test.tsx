@@ -4,7 +4,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
-import { createDomainRule, deleteDomainRule, fetchSearch, putDomainTags } from "../lib/api";
+import {
+  createDomainRule,
+  deleteDomainRule,
+  fetchSearch,
+  getRates,
+  putDomainTags,
+} from "../lib/api";
 import type { SearchResponse } from "../gen/api";
 import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
 import { VerticalTabs } from "../components/vertical-tabs";
@@ -27,6 +33,14 @@ const mocks = vi.hoisted(() => ({
   historyState: {} as { zeViewer?: boolean },
 }));
 vi.mock("../router", () => ({ searchRoute: { useSearch: () => mocks.params } }));
+vi.mock("../lib/instant", async (original) => ({
+  ...(await original<typeof import("../lib/instant")>()),
+  deviceContext: () => ({
+    now: new Date("2026-11-17T12:00:00Z"),
+    timeZone: "Europe/Brussels",
+    locale: "en-US",
+  }),
+}));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
   useRouterState: ({ select }: { select: (s: unknown) => unknown }) =>
@@ -70,6 +84,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     getAIConfig: () => new Promise(() => {}),
     getPrefs: () => new Promise(() => {}),
     getVerticals: () => new Promise(() => {}),
+    getRates: vi.fn(() => new Promise(() => {})),
   };
 });
 
@@ -102,6 +117,9 @@ beforeEach(() => {
   mocks.params = { q: "A question?", ai: undefined };
   mocks.navigate.mockClear();
   vi.mocked(fetchSearch).mockClear();
+  vi.mocked(getRates)
+    .mockReset()
+    .mockReturnValue(new Promise(() => {}));
   mocks.historyState = {};
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
@@ -170,6 +188,63 @@ test("corrections and related searches keep the time filter", async () => {
 
 const instantCard = () => container.querySelector('[aria-label="Instant answer"]');
 const upstreamAnswer = () => container.querySelector('[aria-label="Answer"]');
+
+test.each(["loading", "success", "error", "missing"])(
+  "currency %s keeps search usable",
+  async (state) => {
+    mocks.params = { q: state === "missing" ? "1 btc to eur" : "100 usd to eur" };
+    qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+    qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+    if (state === "success" || state === "missing")
+      vi.mocked(getRates).mockResolvedValue({
+        base: "EUR",
+        date: "2026-11-16",
+        rates: { USD: 1.1014 },
+      });
+    if (state === "error") vi.mocked(getRates).mockRejectedValue(new Error("offline"));
+    await render();
+    const card = instantCard()!;
+    expect(card).not.toBeNull();
+    expect(getRates).toHaveBeenCalledOnce();
+    if (state === "loading") expect(card.getAttribute("aria-busy")).toBe("true");
+    if (state === "success") {
+      expect(card.textContent).toContain("90.79 EUR");
+      expect(card.textContent).toContain("ECB reference rate, 16 Nov 2026");
+    }
+    if (state === "error")
+      expect(card.textContent).toContain("Exchange rates are unavailable right now.");
+    if (state === "missing") expect(card.textContent).toContain("No ECB rate for BTC");
+    expect(fetchSearch).toHaveBeenCalledOnce();
+  },
+);
+
+test.each([
+  ["cats", true],
+  ["100 usd to eur", false],
+  ["100 lb to kg", true],
+])("%s with currency enabled=%s never requests rates", async (q, currencyRates) => {
+  mocks.params = { q };
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, currencyRates });
+  await render();
+  expect(getRates).not.toHaveBeenCalled();
+});
+
+test("turning currency conversion off removes the card even with cached rates", async () => {
+  mocks.params = { q: "100 usd to eur" };
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  vi.mocked(getRates).mockResolvedValue({
+    base: "EUR",
+    date: "2026-11-16",
+    rates: { USD: 1.1014 },
+  });
+  await render();
+  expect(instantCard()).not.toBeNull();
+  await act(async () =>
+    qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, currencyRates: false }),
+  );
+  expect(instantCard()).toBeNull();
+  expect(getRates).toHaveBeenCalledOnce();
+});
 
 test("an instant answer is in the first paint, above the skeletons and the AI panel", async () => {
   mocks.params = { q: "15% of 80?", ai: "1" };
