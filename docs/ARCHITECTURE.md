@@ -86,3 +86,10 @@ carry validated coordinates, ordered addresses and safe contact fields. The
 browser renders text and builds explicit maps-app/site links; it fetches no
 map assets. Opening hours use a strict subset parser and only claim status
 when the device UTC offset is close to the place's solar offset.
+
+For Maps only, the handler replaces a near-me phrase with the saved home-area
+name before the search cache; the response keeps the typed query. Missing home
+returns an empty response with `hint: home_area_required`, without an upstream
+lookup. Distances and same-country address shortening run after the cache on
+copied place payloads. Rewritten nearby queries also sort by distance and drop
+places beyond 50 km. Coordinates are never part of an upstream query.

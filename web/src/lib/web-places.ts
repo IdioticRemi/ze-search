@@ -16,7 +16,12 @@ export function useWebPlaces(q: string, enabled: boolean, reserve: boolean, webR
   const places = query.data?.results.filter((r) => r.kind === "place" && r.place).slice(0, 3) ?? [];
   return {
     places,
-    visible: reserve && !expired && !query.isError && (!query.isFetched || places.length > 0),
+    hint: query.data?.hint,
+    visible:
+      reserve &&
+      !expired &&
+      !query.isError &&
+      (!query.isFetched || places.length > 0 || query.data?.hint === "home_area_required"),
     pending: !query.data,
   };
 }

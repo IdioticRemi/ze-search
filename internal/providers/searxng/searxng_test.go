@@ -33,7 +33,7 @@ func TestMapsVerticalFixture(t *testing.T) {
 	if len(resp.Results) != 5 || resp.Next != "" || resp.Prev != "" {
 		t.Fatalf("response: %+v", resp)
 	}
-	if p := resp.Results[0].Place; p == nil || p.Lat != 51.0445594 || p.Lon != 3.7266116 || p.Address != "Sint-Pietersnieuwstraat 99, 9000 Ghent, Belgium" || p.OpeningHours != "Mo-Sa 11:00-18:00" {
+	if p := resp.Results[0].Place; p == nil || p.Lat != 51.0445594 || p.Lon != 3.7266116 || p.Address != "Sint-Pietersnieuwstraat 99, 9000 Ghent, Belgium" || p.OpeningHours != "Mo-Sa 11:00-18:00" || p.Country != "Belgium" || p.CountryCode != "be" || p.Locality != "Ghent" {
 		t.Fatalf("shop: %+v", p)
 	}
 	if p := resp.Results[2].Place; p.Website != "https://www.kultur-gent.com/" || p.Phone != "+32 9 430 07 00" {
@@ -63,6 +63,26 @@ func TestPlaceAddressOrder(t *testing.T) {
 			got := addressLine(mapAddress{Name: "Shop", HouseNumber: "9;9A", Road: "Main Street", Locality: "Springfield", Postcode: "12345", Country: "Country", CountryCode: tc.country})
 			if got != tc.want {
 				t.Fatalf("%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlaceReferenceAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name, road, category string
+		address              bool
+	}{
+		{"", "Hauptstraße", "Wohnstraße", true},
+		{"Hauptstraße", "Hauptstraße", "Wohnstraße", true},
+		{"", "Rue de la Loi", "Rue résidentielle", true},
+		{"Bakery", "Main Street", "bakery", false},
+		{"Ghent", "", "city", false},
+	} {
+		t.Run(tc.name+tc.category, func(t *testing.T) {
+			r, ok := placeResult(rawResult{Title: tc.name + " place", Latitude: json.RawMessage(`51`), Longitude: json.RawMessage(`3`), MapType: tc.category, Address: mapAddress{Name: tc.name, Road: tc.road, Locality: "Ghent"}})
+			if !ok || r.Place.IsAddress != tc.address || r.Place.Locality != "Ghent" {
+				t.Fatalf("place=%+v", r.Place)
 			}
 		})
 	}

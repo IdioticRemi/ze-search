@@ -1,4 +1,5 @@
 import { isAndroid, useMapsTarget, setMapsTarget } from "../lib/device";
+import { HomeAreaSetting } from "../components/home-area";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { VERTICALS } from "../lib/verticals";
 import { useHiddenTabs, setTabHidden } from "../lib/device";
@@ -390,6 +391,11 @@ function SearchSection() {
         description="Your server downloads the European Central Bank's daily reference rates when you convert a currency. No search terms or amounts are sent."
         checked={prefs.currencyRates}
         onChange={(v) => update({ currencyRates: v })}
+      />
+      <HomeAreaSetting
+        home={prefs.homeArea}
+        save={(homeArea) => update({ homeArea })}
+        saving={mutation.isPending}
       />
     </Section>
   );

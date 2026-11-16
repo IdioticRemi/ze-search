@@ -50,15 +50,19 @@ vi.mock("@tanstack/react-router", () => ({
   Link: ({
     children,
     search,
+    to = "/search",
+    hash,
     ...props
   }: {
     children: React.ReactNode;
     search?: Record<string, string | undefined>;
+    to?: string;
+    hash?: string;
     "aria-current"?: "page";
   }) => (
     <a
       {...props}
-      href={`/search?${new URLSearchParams(Object.entries(search ?? {}).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]]))).toString()}`}
+      href={`${to}?${new URLSearchParams(Object.entries(search ?? {}).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]]))).toString()}${hash ? `#${hash}` : ""}`}
     >
       {children}
     </a>
@@ -1210,4 +1214,41 @@ test("an old in-flight place lookup cannot populate a new query", async () => {
   expect(container.querySelector('[aria-label="Places"]')).toBeNull();
   expect(container.textContent).not.toContain("Local bakery");
   expect(vi.mocked(fetchSearch).mock.calls.filter(([p]) => p.type === "maps")).toHaveLength(1);
+});
+
+test.each([undefined, "maps"] as const)(
+  "home-area hint uses the reserved card or Maps empty state (%s)",
+  async (type) => {
+    mocks.params = { q: "pharmacy near me", type };
+    qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+    qc.setQueryData(verticalsQuery.queryKey, ["web", "maps"]);
+    qc.setQueryData(searchQuery({ q: mocks.params.q }).queryKey, emptyResponse);
+    qc.setQueryData(searchQuery({ q: mocks.params.q, type: "maps" }).queryKey, {
+      ...emptyResponse,
+      hint: "home_area_required",
+    });
+    await render();
+    expect(container.textContent).toContain("Set a home area");
+    expect(container.querySelector('a[href*="settings"]')).not.toBeNull();
+    if (!type)
+      expect(container.querySelector('[aria-label="Places"]')?.className).toContain("h-56");
+    expect(fetchSearch).not.toHaveBeenCalled();
+  },
+);
+
+test.each([1, 3])("distance metadata appears in the %s-place card", async (count) => {
+  mocks.params = { q: "bakery ghent" };
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "maps"]);
+  qc.setQueryData(searchQuery(mocks.params).queryKey, emptyResponse);
+  qc.setQueryData(searchQuery({ q: mocks.params.q, type: "maps" }).queryKey, {
+    ...placeResponse,
+    results: Array.from({ length: count }, (_, i) => ({
+      ...placeResponse.results[0],
+      id: String(i),
+      place: { ...placeResponse.results[0].place!, distanceM: 850 },
+    })),
+  });
+  await render();
+  expect(container.querySelector('[aria-label="Places"]')?.textContent).toContain("850 m");
 });

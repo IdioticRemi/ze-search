@@ -217,3 +217,20 @@ Cards use the side column at xl and a fixed 224px slot below xl from the first
 render. Empty/error lookups remove the slot; this one shift is accepted when
 web results won the race. After 2.5 seconds following web results, layout gives
 up but the request finishes into the shared Maps-tab cache. AI replaces the card.
+
+## 2026-11-17: Home area instead of geolocation
+
+One named home area is a server preference, shared by devices. Browser
+geolocation would prompt per device and expose metre-level precision, while
+SearXNG's map engines accept text. Only the home name is appended to Maps
+near-me queries; coordinates stay local until an explicit maps hand-off.
+The capped 15-request Ghent experiment selected “in”: 60 results within 10 km,
+versus 57 for “near” and 18 for a plain suffix. Extra explicit location targets
+win over home. Web queries never change. A response hint handles missing home.
+
+Distances, nearby sorting, the 50 km cutoff and same-country address shortening
+run on copies after the cache. Home changes therefore need no server purge.
+Photon's city matches lack structured country codes, so the picker keeps the
+final country label from a descriptive title as an exact-name fallback; it
+never guesses an ISO code or performs another lookup. Unknown countries stay
+visible. The home lookup runs only on Find, with manual retries.

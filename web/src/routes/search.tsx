@@ -2,7 +2,7 @@ import { PlacesCard } from "../components/places-card";
 import { useWebPlaces } from "../lib/web-places";
 import { localIntent } from "../lib/places";
 import { verticalsQuery } from "../lib/available-verticals";
-import { PlaceItem, PlacesEmpty } from "../components/places";
+import { HomeAreaHint, PlaceItem, PlacesEmpty } from "../components/places";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { useHiddenTabs } from "../lib/device";
 import { VERTICALS } from "../lib/verticals";
@@ -152,6 +152,7 @@ export function SearchPage() {
       q={q}
       places={webPlaces.places}
       pending={webPlaces.pending}
+      hint={webPlaces.hint}
       newTab={prefs.openInNewTab}
     />
   );
@@ -373,7 +374,11 @@ export function SearchPage() {
                           .
                         </p>
                       ) : maps ? (
-                        <PlacesEmpty q={q} />
+                        data.hint === "home_area_required" ? (
+                          <HomeAreaHint />
+                        ) : (
+                          <PlacesEmpty q={q} />
+                        )
                       ) : (
                         <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
                       )

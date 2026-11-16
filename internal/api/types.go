@@ -37,6 +37,11 @@ type PlaceInfo struct {
 	OpeningHours string  `json:"openingHours,omitempty"`
 	Phone        string  `json:"phone,omitempty"`
 	Website      string  `json:"website,omitempty"`
+	DistanceM    *int    `json:"distanceM,omitempty"`
+	CountryCode  string  `json:"countryCode,omitempty"`
+	Country      string  `json:"country,omitempty"`
+	Locality     string  `json:"locality,omitempty"`
+	IsAddress    bool    `json:"isAddress,omitempty"`
 }
 
 // ImageInfo is the payload of an image result. Result.URL, Host and Title
@@ -139,6 +144,7 @@ type SearchResponse struct {
 	Next        string     `json:"next,omitempty"`
 	Prev        string     `json:"prev,omitempty"`
 	TookMs      int64      `json:"tookMs"`
+	Hint        string     `json:"hint,omitempty"`
 }
 
 // ErrorResponse is the body of every non-2xx JSON response.
@@ -159,8 +165,9 @@ type Prefs struct {
 	Suggestions  bool   `json:"suggestions"`
 	// AIOnQuestion: queries ending in "?" get an AI answer automatically
 	// (Kagi-style). Off means AI only runs on demand.
-	AIOnQuestion bool `json:"aiOnQuestion"`
-	PlacesInWeb  bool `json:"placesInWeb"`
+	AIOnQuestion bool      `json:"aiOnQuestion"`
+	PlacesInWeb  bool      `json:"placesInWeb"`
+	HomeArea     *HomeArea `json:"homeArea,omitempty"`
 	// CurrencyRates controls on-demand ECB downloads.
 	CurrencyRates bool                    `json:"currencyRates"`
 	TagEffects    map[DomainTag]TagEffect `json:"tagEffects"`
@@ -197,6 +204,16 @@ type Rates struct {
 	Date string `json:"date"`
 	// Rates maps ISO 4217 codes to units per euro.
 	Rates map[string]float64 `json:"rates"`
+}
+
+// HomeArea is the owner's reference place for near-me searches and distances.
+// Coordinates stay on the server and in the browser.
+type HomeArea struct {
+	Label       string  `json:"label"`
+	Lat         float64 `json:"lat"`
+	Lon         float64 `json:"lon"`
+	CountryCode string  `json:"countryCode,omitempty"`
+	Country     string  `json:"country,omitempty"`
 }
 
 type DomainAction string

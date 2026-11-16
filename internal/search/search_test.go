@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -298,6 +299,7 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 	}
 	place := res("p1", "openstreetmap.org", "node/1")
 	place.Kind = api.ResultKindPlace
+	place.Place = &api.PlaceInfo{Lat: 51, Lon: 3, Address: "Street 9, Belgium", Country: "Belgium", CountryCode: "be"}
 	p.results = []api.Result{place}
 	s.SetInstances([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
 	for _, action := range []api.DomainAction{"", api.DomainActionBlock, api.DomainActionLower, api.DomainActionRaise, api.DomainActionPin} {
@@ -312,6 +314,38 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 		if places.Hidden != 0 || places.Results[0].Rule != "" || len(places.Results[0].Tags) != 0 {
 			t.Fatalf("site rules or tags annotated places: %+v", places)
 		}
+	}
+	calls := p.calls.Load()
+	for _, home := range []*api.HomeArea{
+		{Lat: 51, Lon: 3, CountryCode: "be"},
+		{Lat: 51.1, Lon: 3, CountryCode: "fr"},
+		{Lat: 51, Lon: 3, Country: "Belgium"},
+	} {
+		req.HomeArea = home
+		annotated, err := s.Search(ctx, req)
+		if err != nil || annotated.Results[0].Place.DistanceM == nil {
+			t.Fatalf("distance missing: %+v %v", annotated, err)
+		}
+		want := int(math.Round(distanceM(home.Lat, home.Lon, 51, 3)))
+		if *annotated.Results[0].Place.DistanceM != want {
+			t.Fatalf("distance = %d want %d", *annotated.Results[0].Place.DistanceM, want)
+		}
+		if (home.CountryCode == "be" || home.Country == "Belgium") && annotated.Results[0].Place.Address != "Street 9" {
+			t.Fatal("same country still shown")
+		}
+		if home.CountryCode == "fr" && annotated.Results[0].Place.Address != "Street 9, Belgium" {
+			t.Fatal("different country hidden")
+		}
+	}
+	req.HomeArea, req.NearMe = &api.HomeArea{}, true
+	filtered, _ := s.Search(ctx, req)
+	if len(filtered.Results) != 0 {
+		t.Fatal("distant place retained")
+	}
+	req.HomeArea, req.NearMe = nil, false
+	unchanged, _ := s.Search(ctx, req)
+	if p.calls.Load() != calls || unchanged.Results[0].Place.DistanceM != nil || unchanged.Results[0].Place.Address != "Street 9, Belgium" || places.Results[0].Place.DistanceM != nil {
+		t.Fatal("home area modified shared cache or caused another upstream call")
 	}
 }
 

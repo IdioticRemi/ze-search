@@ -1,16 +1,19 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -116,8 +119,23 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 	if err != nil {
 		slog.Error("load site tags", "err", err)
 	}
-	return s.search.Search(ctx, search.Request{
-		Text:       in.text,
+	text, near := in.text, false
+	if in.vertical == provider.VerticalMaps {
+		label := ""
+		if prefs.HomeArea != nil {
+			label = prefs.HomeArea.Label
+		}
+		text, near = nearbyQuery(text, label)
+		if near && text == "" {
+			out := &api.SearchResponse{Query: in.text, Results: []api.Result{}, Answers: []api.Answer{}, Suggestions: []string{}, Corrections: []string{}, Degraded: []api.Degraded{}}
+			if prefs.HomeArea == nil {
+				out.Hint = "home_area_required"
+			}
+			return out, nil
+		}
+	}
+	resp, err := s.search.Search(ctx, search.Request{
+		Text:       text,
 		Vertical:   in.vertical,
 		Cursor:     in.cursor,
 		Language:   prefs.Language,
@@ -126,7 +144,15 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 		Rules:      rules,
 		Tags:       tags,
 		TagEffects: prefs.TagEffects,
+		HomeArea:   prefs.HomeArea,
+		NearMe:     near,
 	})
+	if err != nil {
+		return nil, err
+	}
+	cp := *resp
+	cp.Query = in.text
+	return &cp, nil
 }
 
 func writeSearchError(w http.ResponseWriter, err error) {
@@ -320,7 +346,19 @@ func (s *Server) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 	var p api.Prefs
-	if err := decodeJSON(r, &p); err != nil {
+	var raw json.RawMessage
+	if err := decodeJSON(r, &raw); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	// encoding/json replaces invalid UTF-8 in strings; reject it before decode.
+	if !utf8.Valid(raw) {
+		writeError(w, http.StatusBadRequest, "invalid_prefs", "preferences must be valid UTF-8")
+		return
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
@@ -342,11 +380,40 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			p.TagEffects[tag] = effect
 		}
 	}
+	if p.HomeArea != nil {
+		h := p.HomeArea
+		h.Label = strings.TrimSpace(h.Label)
+		h.CountryCode = strings.ToLower(strings.TrimSpace(h.CountryCode))
+		if !validHomeArea(*h) {
+			writeError(w, http.StatusBadRequest, "invalid_prefs", "invalid home area")
+			return
+		}
+	}
 	if err := s.store.SetPrefs(r.Context(), s.userID(r), p); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not save preferences")
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+func validHomeArea(h api.HomeArea) bool {
+	if !utf8.ValidString(h.Label) || utf8.RuneCountInString(h.Label) < 1 || utf8.RuneCountInString(h.Label) > 80 ||
+		math.IsNaN(h.Lat) || math.IsInf(h.Lat, 0) || math.Abs(h.Lat) > 90 ||
+		math.IsNaN(h.Lon) || math.IsInf(h.Lon, 0) || math.Abs(h.Lon) > 180 {
+		return false
+	}
+	for _, c := range h.Label + h.Country {
+		if unicode.IsControl(c) {
+			return false
+		}
+	}
+	if !utf8.ValidString(h.Country) || utf8.RuneCountInString(h.Country) > 80 {
+		return false
+	}
+	if h.CountryCode != "" && (len(h.CountryCode) != 2 || h.CountryCode[0] < 'a' || h.CountryCode[0] > 'z' || h.CountryCode[1] < 'a' || h.CountryCode[1] > 'z') {
+		return false
+	}
+	return true
 }
 
 // ---- domain rules ----

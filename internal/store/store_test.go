@@ -36,6 +36,7 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.PlacesInWeb = false
+	p.HomeArea = &api.HomeArea{Label: "Ghent", Lat: 51.05, Lon: 3.72, CountryCode: "be"}
 	if err := s.SetPrefs(ctx, OwnerID, p); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 	defer s.Close()
 	rows, _ := s.ProviderInstances(ctx)
 	got, _ := s.Prefs(ctx, OwnerID)
-	if len(rows) != 1 || got.SafeSearch != 2 || got.PlacesInWeb {
+	if len(rows) != 1 || got.SafeSearch != 2 || got.PlacesInWeb || got.HomeArea == nil || *got.HomeArea != *p.HomeArea {
 		t.Fatalf("rows=%d prefs=%+v", len(rows), got)
 	}
 	if tags, err := s.DomainTags(ctx, OwnerID); err != nil || len(tags) != 1 || tags[0].Domain != "example.com" {
@@ -62,7 +63,7 @@ func TestPrefsFromOlderVersionsGetDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := s.Prefs(ctx, OwnerID)
-		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb {
+		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || got.HomeArea != nil {
 			t.Errorf("prefs = %+v", got)
 		}
 		wantPaywall := api.TagEffectLabel

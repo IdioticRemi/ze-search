@@ -91,6 +91,10 @@ func placeResult(x rawResult) (api.Result, bool) {
 		objectURL = "https://openstreetmap.org/" + identity
 	}
 	info := &api.PlaceInfo{Lat: lat, Lon: lon, Category: x.MapType, Address: addressLine(x.Address)}
+	info.Country, info.CountryCode, info.Locality = x.Address.Country, strings.ToLower(x.Address.CountryCode), x.Address.Locality
+	// Type is translated upstream. Address-only matches have a road but no
+	// distinct venue name; use structured data when picking a home locality.
+	info.IsAddress = x.Address.Road != "" && (x.Address.Name == "" || strings.EqualFold(x.Address.Name, x.Address.Road) || strings.EqualFold(x.Address.Name, strings.Split(info.Address, ",")[0]))
 	for _, d := range x.Data {
 		if d.Key == "opening_hours" {
 			info.OpeningHours = d.Value

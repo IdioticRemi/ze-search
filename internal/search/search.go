@@ -102,6 +102,8 @@ type Request struct {
 	Rules      []api.DomainRule
 	Tags       []api.DomainTags
 	TagEffects map[api.DomainTag]api.TagEffect
+	HomeArea   *api.HomeArea
+	NearMe     bool
 }
 
 func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, error) {
@@ -139,7 +141,7 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 		}
 		resp = v.(*api.SearchResponse)
 	}
-	return applyDomainRules(resp, r), nil
+	return applyPlaceRules(applyDomainRules(resp, r), r.HomeArea, r.NearMe), nil
 }
 
 func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, error) {

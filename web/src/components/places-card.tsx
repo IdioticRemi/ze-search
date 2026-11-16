@@ -5,18 +5,21 @@ import { useMapsTarget } from "../lib/device";
 import { categoryLabel, mapLinks } from "../lib/map-links";
 import { linkProps } from "../lib/links";
 import { openingHours } from "../lib/opening-hours";
-import { PlaceItem } from "./places";
+import { formatDistance } from "../lib/distance";
+import { HomeAreaHint, PlaceItem } from "./places";
 
 export function PlacesCard({
   q,
   places,
   pending,
   newTab,
+  hint,
 }: {
   q: string;
   places: Result[];
   pending: boolean;
   newTab: boolean;
+  hint?: string;
 }) {
   return (
     <section
@@ -33,7 +36,9 @@ export function PlacesCard({
           More places
         </Link>
       </header>
-      {pending ? (
+      {hint === "home_area_required" ? (
+        <HomeAreaHint />
+      ) : pending ? (
         <div aria-label="Finding places" className="space-y-3 pt-2 motion-safe:animate-pulse">
           {[0, 1, 2].map((n) => (
             <div key={n} className="h-8 rounded bg-raised" />
@@ -72,7 +77,9 @@ function CompactPlace({ result, newTab }: { result: Result; newTab: boolean }) {
     >
       <span className="max-w-[45%] shrink-0 truncate font-medium text-link">{result.title}</span>
       <span className="min-w-0 truncate text-xs text-muted">
-        {[categoryLabel(place.category), address].filter(Boolean).join(" · ")}
+        {[categoryLabel(place.category), formatDistance(place.distanceM), address]
+          .filter(Boolean)
+          .join(" · ")}
       </span>
       {status && <span className="ml-auto shrink-0 text-xs text-muted">{status}</span>}
     </a>

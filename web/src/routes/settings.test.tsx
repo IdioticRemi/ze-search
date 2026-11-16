@@ -7,6 +7,9 @@ import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
 import { createDomainRule, deleteDomainRule, putDomainTags, putPrefs } from "../lib/api";
 import { SettingsPage } from "./settings";
 
+import { fetchSearch, putPrefs } from "../lib/api";
+import type { Prefs, SearchResponse } from "../gen/api";
+
 vi.mock("../lib/device", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/device")>()),
   useTheme: () => "light",
@@ -26,6 +29,7 @@ vi.mock("../lib/api", async (importOriginal) => ({
   putDomainTags: vi.fn(),
   listDomainRules: () => new Promise(() => {}),
   putPrefs: vi.fn(async (prefs: import("../gen/api").Prefs) => prefs),
+  fetchSearch: vi.fn(),
   deleteDomainRule: vi.fn(() => Promise.reject(new Error("offline"))),
   deleteCustomBang: vi.fn(() => Promise.reject(new Error("offline"))),
 }));
@@ -35,6 +39,10 @@ let container: HTMLDivElement;
 let frame: FrameRequestCallback;
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 beforeEach(() => {
+  vi.mocked(fetchSearch).mockReset();
+  vi.mocked(putPrefs)
+    .mockReset()
+    .mockImplementation(async (p) => p);
   localStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -382,3 +390,163 @@ test("failed tag saves preserve the existing site notes", async () => {
   expect(container.textContent).toContain("Couldn't save site tags.");
   expect(qc.getQueryData(["domain-tags"])).toEqual([{ domain: "example.com", tags: ["trusted"] }]);
 });
+
+const homeMatches: SearchResponse = {
+  query: "Ghent",
+  results: Array.from({ length: 6 }, (_, i) => ({
+    id: String(i),
+    kind: "place",
+    title: i === 0 ? "Ghent, East Flanders, Belgium" : `Place ${i}`,
+    url: "https://openstreetmap.org/node/1",
+    host: "openstreetmap.org",
+    displayUrl: "",
+    snippet: "",
+    sources: [],
+    place: {
+      lat: 51.05 + i / 100,
+      lon: 3.72,
+      category: "city",
+      countryCode: "be",
+      country: "Belgium",
+      address: "Ghent, Belgium",
+    },
+  })),
+  answers: [],
+  suggestions: [],
+  corrections: [],
+  degraded: [],
+  tookMs: 0,
+};
+async function typeHome(value: string) {
+  await act(async () => {
+    const input = container.querySelector<HTMLInputElement>("#home-area")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function findHome() {
+  await act(async () =>
+    container
+      .querySelector<HTMLFormElement>('form[aria-labelledby="home-area-label"]')!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+}
+
+test("home area searches only on Find, limits matches, saves and clears with result invalidation", async () => {
+  vi.mocked(fetchSearch).mockResolvedValue(homeMatches);
+  const invalidate = vi.spyOn(qc, "removeQueries");
+  await render();
+  await typeHome("G");
+  await typeHome("Ghent");
+  expect(fetchSearch).not.toHaveBeenCalled();
+  await findHome();
+  expect(fetchSearch).toHaveBeenCalledOnce();
+  expect(fetchSearch).toHaveBeenCalledWith({ q: "Ghent", type: "maps" }, expect.any(AbortSignal));
+  const matches = container.querySelectorAll<HTMLButtonElement>(
+    '[aria-label="Home area matches"] button',
+  );
+  expect(matches).toHaveLength(5);
+  let finish!: (p: Prefs) => void;
+  vi.mocked(putPrefs).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await act(async () => matches[0].click());
+  expect(document.activeElement?.id).toBe("home-area");
+  expect(container.textContent).toContain("Saving");
+  const saved = vi.mocked(putPrefs).mock.calls[0][0];
+  expect(saved.homeArea).toEqual({
+    label: "Ghent",
+    lat: 51.05,
+    lon: 3.72,
+    countryCode: "be",
+    country: "Belgium",
+  });
+  await act(async () => finish(saved));
+  expect(container.textContent).toContain("Saved");
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.homeArea?.label).toBe("Ghent");
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["search"] });
+  const clear = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent === "Clear",
+  )!;
+  await act(async () => clear.click());
+  expect(document.activeElement?.id).toBe("home-area");
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.homeArea).toBeUndefined();
+  expect(vi.mocked(putPrefs).mock.calls.at(-1)?.[0].homeArea).toBeUndefined();
+  expect(fetchSearch).toHaveBeenCalledOnce();
+});
+
+test.each(["empty", "failed", "degraded"])(
+  "home lookup %s state has no automatic retry",
+  async (state) => {
+    if (state === "failed") vi.mocked(fetchSearch).mockRejectedValue(new Error("down"));
+    else if (state === "degraded")
+      vi.mocked(fetchSearch).mockResolvedValue({
+        ...homeMatches,
+        results: [],
+        degraded: [{ provider: "SearXNG", engine: "photon", reason: "unavailable" }],
+      });
+    else vi.mocked(fetchSearch).mockResolvedValue({ ...homeMatches, results: [] });
+    await render();
+    await typeHome("Ghent");
+    await findHome();
+    expect(fetchSearch).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain(
+      state === "empty" ? "No places found" : "Couldn't find places",
+    );
+    if (state !== "empty") {
+      vi.mocked(fetchSearch).mockResolvedValue(homeMatches);
+      const retry = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent === "Retry lookup",
+      )!;
+      await act(async () => retry.click());
+      expect(fetchSearch).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('[aria-label="Home area matches"]')).not.toBeNull();
+    }
+  },
+);
+
+test.each(["street", "city"])(
+  "failed %s home save rolls back, reports error and retries the picked place",
+  async (kind) => {
+    vi.mocked(fetchSearch).mockResolvedValue({
+      ...homeMatches,
+      results: [
+        {
+          ...homeMatches.results[0],
+          title: kind === "street" ? "Street 9" : "Ghent, East Flanders, Belgium",
+          place:
+            kind === "street"
+              ? {
+                  ...homeMatches.results[0].place!,
+                  category: "Wohnstraße",
+                  locality: "Ghent",
+                  isAddress: true,
+                }
+              : { lat: 51.05, lon: 3.72 },
+        },
+      ],
+    });
+    vi.mocked(putPrefs).mockRejectedValueOnce(new Error("offline"));
+    await render();
+    await typeHome("Street 9 Ghent");
+    await findHome();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Home area matches"] button')!
+        .click(),
+    );
+    expect(container.textContent).toContain("Couldn't save");
+    expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.homeArea).toBeUndefined();
+    const retry = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "Retry",
+    )!;
+    await act(async () => retry.click());
+    expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.homeArea?.label).toBe("Ghent");
+    if (kind === "city")
+      expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.homeArea?.country).toBe("Belgium");
+    expect(fetchSearch).toHaveBeenCalledOnce();
+  },
+);
