@@ -1,4 +1,5 @@
 import { invalidateResults } from "./ai";
+import { DEFAULT_TAG_EFFECTS } from "./site-tags";
 import {
   infiniteQueryOptions,
   queryOptions,
@@ -16,6 +17,7 @@ export const DEFAULT_PREFS: Prefs = {
   favicons: true,
   suggestions: true,
   aiOnQuestion: true,
+  tagEffects: DEFAULT_TAG_EFFECTS,
 };
 
 export const searchQuery = (p: SearchParams) =>
@@ -48,8 +50,8 @@ export const imageSearchQuery = (p: { q: string; time?: string }) =>
 
 /**
  * Stops paging when the provider has no next page, repeats a cursor, or a
- * page adds nothing new (SearXNG offers a next page whenever the current
- * one is non-empty).
+ * page adds nothing new. Hidden results still count as progress, so filtering
+ * a whole page does not prevent an explicit request for the next one.
  */
 export function nextImagePage(
   last: SearchResponse,
@@ -59,7 +61,7 @@ export function nextImagePage(
 ): string | undefined {
   if (!last.next || params.includes(last.next)) return undefined;
   const seen = new Set(pages.slice(0, -1).flatMap((p) => p.results.map((r) => r.id)));
-  return last.results.some((r) => !seen.has(r.id)) ? last.next : undefined;
+  return last.hidden > 0 || last.results.some((r) => !seen.has(r.id)) ? last.next : undefined;
 }
 
 export const prefsQuery = queryOptions({

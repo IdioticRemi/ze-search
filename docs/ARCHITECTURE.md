@@ -52,8 +52,9 @@ browser ──► ze-search (Go)
   gives an instant 302. Otherwise the shell is served, the boot script fetches
   `/api/search`, and the SPA renders.
 - **Search API:** load prefs and domain rules → `search.Service.Search` → cache
-  hit, or singleflight fan-out → merge → copy, filter and rank by site rules
-  within the page → JSON.
+  hit, or singleflight fan-out → merge → copy, annotate site tags, filter and rank
+  by explicit site rules or tag effects within the page → JSON (including the
+  page's hidden count).
 - **AI answer:** the page decides (`?` suffix + pref, `ai=1`, or Ask AI) → after results render, an `EventSource` opens `/api/ai/answer` → the server reuses the cached search, sends `meta` (numbered sources), then `delta`* and `done`/`error` → the panel renders safe mini-markdown with validated `[n]` citations.
   The automatic panel reservation stays fixed for the displayed search. Browser answers are keyed by the first eight results' URLs, titles and snippets, and are reused only after any search refresh finishes.
 - **Image search:** `/search?q=…&type=images` (the boot prefetch passes `type` through). `/api/search?type=images` runs the `images` vertical; the handler rewrites thumbnail/original URLs into signed `/img` URLs on a copy of the (cached) response. The UI accumulates pages with an explicit "Show more" (`useInfiniteQuery`, client-side dedup by image id). The viewer is URL state: `img=<id>` plus `ip=<page cursor>` so deep links to later pages work; opening pushes a history entry, prev/next replace it, Back closes it. AI never runs on images.

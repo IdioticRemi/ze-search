@@ -64,6 +64,7 @@ type Result struct {
 	Sources    []Source   `json:"sources"`
 
 	Rule DomainAction `json:"rule,omitempty"`
+	Tags []DomainTag  `json:"tags,omitempty"`
 	// OriginalIndex lets optimistic rule changes use the same page positions as the server.
 	OriginalIndex *int `json:"originalIndex,omitempty"`
 	// Image is set when Kind is "image".
@@ -144,7 +145,31 @@ type Prefs struct {
 	Suggestions  bool   `json:"suggestions"`
 	// AIOnQuestion: queries ending in "?" get an AI answer automatically
 	// (Kagi-style). Off means AI only runs on demand.
-	AIOnQuestion bool `json:"aiOnQuestion"`
+	AIOnQuestion bool                    `json:"aiOnQuestion"`
+	TagEffects   map[DomainTag]TagEffect `json:"tagEffects"`
+}
+
+type DomainTag string
+
+const (
+	DomainTagPaywall     DomainTag = "paywall"
+	DomainTagConsentWall DomainTag = "consent-wall"
+	DomainTagUnreliable  DomainTag = "unreliable"
+	DomainTagTrusted     DomainTag = "trusted"
+)
+
+type TagEffect string
+
+const (
+	TagEffectLabel TagEffect = "label"
+	TagEffectLower TagEffect = "lower"
+	TagEffectHide  TagEffect = "hide"
+	TagEffectRaise TagEffect = "raise"
+)
+
+type DomainTags struct {
+	Domain string      `json:"domain"`
+	Tags   []DomainTag `json:"tags"`
 }
 
 type DomainAction string

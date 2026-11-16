@@ -33,6 +33,7 @@ import {
 } from "../lib/device";
 import { Select } from "../components/select";
 import { RULE_ACTIONS } from "../lib/site-rules";
+import { SiteTagsSettings } from "../components/site-tags-settings";
 import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
 
 const SECTIONS = [
@@ -481,6 +482,7 @@ function DomainsSection() {
             </button>
           </div>
         ))}
+      <SiteTagsSettings />
     </Section>
   );
 }

@@ -212,6 +212,86 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 			t.Errorf("%s: %s", vertical, ids(got.Results))
 		}
 	}
+	for _, tag := range []api.DomainTag{api.DomainTagPaywall, api.DomainTagConsentWall, api.DomainTagUnreliable, api.DomainTagTrusted} {
+		for _, effect := range []api.TagEffect{api.TagEffectLabel, api.TagEffectLower, api.TagEffectHide, api.TagEffectRaise} {
+			for _, rule := range []api.DomainAction{"", api.DomainActionPin, api.DomainActionRaise, api.DomainActionLower, api.DomainActionBlock} {
+				t.Run(string(tag)+"/"+string(effect)+"/"+string(rule), func(t *testing.T) {
+					req := web("q")
+					req.Tags = []api.DomainTags{{Domain: "c.com", Tags: []api.DomainTag{tag}}}
+					req.TagEffects = map[api.DomainTag]api.TagEffect{tag: effect}
+					if rule != "" {
+						req.Rules = []api.DomainRule{{Domain: "c.com", Action: rule}}
+					}
+					action := rule
+					if action == "" {
+						switch effect {
+						case api.TagEffectHide:
+							action = api.DomainActionBlock
+						case api.TagEffectLower:
+							action = api.DomainActionLower
+						case api.TagEffectRaise:
+							action = api.DomainActionRaise
+						}
+					}
+					want := "0,1,2,3,4,5,6"
+					switch action {
+					case api.DomainActionBlock:
+						want = "0,1,3,4,5,6"
+					case api.DomainActionLower:
+						want = "0,1,3,4,5,6,2"
+					case api.DomainActionRaise, api.DomainActionPin:
+						want = "2,0,1,3,4,5,6"
+					}
+					got, err := s.Search(ctx, req)
+					if err != nil || ids(got.Results) != want || got.Hidden != 7-len(got.Results) {
+						t.Fatalf("got=%+v err=%v want=%s", got, err, want)
+					}
+					for _, r := range got.Results {
+						if r.ID == "2" && (len(r.Tags) != 1 || r.Tags[0] != tag || r.Rule != rule) {
+							t.Fatalf("metadata=%+v", r)
+						}
+					}
+					cached, _ := s.results.Get(strings.Join([]string{"web", "q", "", "", "0", ""}, "\x00"))
+					if cached.Hidden != 0 {
+						t.Fatal("cached hidden mutated")
+					}
+					for _, r := range cached.Results {
+						if len(r.Tags) != 0 || r.Rule != "" || r.OriginalIndex != nil {
+							t.Fatal("cached metadata mutated")
+						}
+					}
+					if p.calls.Load() != 1 {
+						t.Fatal("effect change refetched upstream")
+					}
+				})
+			}
+		}
+	}
+	for _, tt := range []struct {
+		vertical provider.Vertical
+		effect   api.TagEffect
+		want     string
+		tags     int
+	}{
+		{provider.VerticalWeb, api.TagEffectLower, "0,1,3,4,5,6,2", 3},
+		{provider.VerticalWeb, api.TagEffectHide, "0,1,3,4,5,6", 0},
+		{provider.VerticalImages, api.TagEffectLower, "0,1,2,3,4,5,6", 0},
+		{provider.VerticalImages, api.TagEffectHide, "0,1,3,4,5,6", 0},
+		{"maps", api.TagEffectHide, "0,1,2,3,4,5,6", 0},
+		{"news", api.TagEffectLower, "0,1,3,4,5,6,2", 3},
+		{"videos", api.TagEffectLower, "0,1,3,4,5,6,2", 3},
+	} {
+		req := Request{Vertical: tt.vertical, Tags: []api.DomainTags{{Domain: "c.com", Tags: []api.DomainTag{api.DomainTagPaywall, api.DomainTagTrusted}}, {Domain: "sub.c.com", Tags: []api.DomainTag{api.DomainTagPaywall, api.DomainTagConsentWall}}}, TagEffects: map[api.DomainTag]api.TagEffect{api.DomainTagPaywall: tt.effect, api.DomainTagTrusted: api.TagEffectRaise}}
+		got := applyDomainRules(first, req)
+		if ids(got.Results) != tt.want || got.Hidden != 7-len(got.Results) {
+			t.Fatalf("%s %s: %+v", tt.vertical, tt.effect, got)
+		}
+		for _, r := range got.Results {
+			if r.ID == "2" && len(r.Tags) != tt.tags {
+				t.Fatalf("tags=%+v", r.Tags)
+			}
+		}
+	}
 }
 
 func TestCursorsRoundTripPerProvider(t *testing.T) {

@@ -92,3 +92,19 @@ test.each(["title", "url", "snippet"] as const)(
     expect(Stream.instances).toHaveLength(2);
   },
 );
+
+test("AI evidence skips unreliable results before taking eight sources", () => {
+  const results = Array.from({ length: 10 }, (_, i) => ({
+    ...result,
+    url: `https://site${i}.com`,
+    title: `Result ${i}`,
+    tags: i === 0 || i === 5 ? ["unreliable"] : ["paywall"],
+  }));
+  expect(JSON.parse(aiEvidence(results))).toEqual(
+    results
+      .filter((r) => !r.tags.includes("unreliable"))
+      .slice(0, 8)
+      .map(({ url, title, snippet }) => [url, title, snippet]),
+  );
+  expect(aiEvidence([{ ...result, tags: ["unreliable", "trusted"] }])).toBe("[]");
+});

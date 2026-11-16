@@ -15,6 +15,7 @@ import {
   AnswerCard,
   DegradedNote,
   ErrorState,
+  HiddenResultsNote,
   InfoboxCard,
   InstantAnswerCard,
   Pager,
@@ -29,6 +30,7 @@ import { deviceContext, instantAnswer } from "../lib/instant";
 import { prefsQuery, searchQuery, usePrefs } from "../lib/queries";
 import { searchRoute } from "../router";
 import { useSiteRules } from "../lib/site-rules";
+import { SiteMenuProvider } from "../components/site-menu";
 
 const TIME_OPTIONS = [
   { value: "any", label: "Any time" },
@@ -142,7 +144,15 @@ export function SearchPage() {
         : "";
 
   return (
-    <div className="min-h-dvh">
+    <SiteMenuProvider
+      key={decisionKey}
+      query={q}
+      rules={siteRules.rules}
+      sites={siteRules.sites}
+      disabled={siteRules.pending}
+      onChange={siteRules.change}
+      onToggleTag={siteRules.toggleTag}
+    >
       <h1 className="sr-only">Search results for &quot;{q}&quot;</h1>
       <header className="sticky top-0 z-20 border-b border-line bg-bg">
         <div className="safe-area-x group/header mx-auto flex max-w-[80rem] items-center gap-3 py-2.5 [--page-gutter:0.75rem] sm:[--page-gutter:1.5rem] md:gap-8">
@@ -303,7 +313,7 @@ export function SearchPage() {
                     {!instant && data.answers.length > 0 && <AnswerCard answers={data.answers} />}
 
                     {data.results.length === 0 ? (
-                      data.degraded.length > 0 ? (
+                      data.degraded.length > 0 && !data.hidden ? (
                         <SourcesFailure
                           items={data.degraded}
                           onRetry={() => void refetch()}
@@ -328,8 +338,6 @@ export function SearchPage() {
                           query={q}
                           favicons={prefs.favicons}
                           newTab={prefs.openInNewTab}
-                          onRuleChange={siteRules.change}
-                          rulePending={siteRules.pending}
                         />
                       ))
                     )}
@@ -356,7 +364,10 @@ export function SearchPage() {
                     )}
 
                     <Pager q={q} time={time} prev={data.prev} next={data.next} />
-                    {data.results.length > 0 && <DegradedNote items={data.degraded} />}
+                    {(data.results.length > 0 || data.hidden > 0) && (
+                      <DegradedNote items={data.degraded} />
+                    )}
+                    <HiddenResultsNote hidden={data.hidden} />
                   </div>
                 )}
               </main>
@@ -371,7 +382,7 @@ export function SearchPage() {
           </aside>
         )}
       </div>
-    </div>
+    </SiteMenuProvider>
   );
 }
 

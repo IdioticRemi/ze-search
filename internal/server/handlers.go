@@ -112,6 +112,10 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 	if err != nil {
 		slog.Error("load domain rules", "err", err)
 	}
+	tags, err := s.store.DomainTags(ctx, uid)
+	if err != nil {
+		slog.Error("load site tags", "err", err)
+	}
 	return s.search.Search(ctx, search.Request{
 		Text:       in.text,
 		Vertical:   in.vertical,
@@ -120,6 +124,8 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 		SafeSearch: prefs.SafeSearch,
 		TimeRange:  in.time,
 		Rules:      rules,
+		Tags:       tags,
+		TagEffects: prefs.TagEffects,
 	})
 }
 
@@ -321,6 +327,20 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 	if p.SafeSearch < 0 || p.SafeSearch > 2 || !langRe.MatchString(p.Language) {
 		writeError(w, http.StatusBadRequest, "invalid_prefs", "invalid safeSearch or language")
 		return
+	}
+	for tag, effect := range p.TagEffects {
+		if !validTagEffect(tag, effect) {
+			writeError(w, http.StatusBadRequest, "invalid_prefs", "invalid site tag effect")
+			return
+		}
+	}
+	if p.TagEffects == nil {
+		p.TagEffects = make(map[api.DomainTag]api.TagEffect)
+	}
+	for tag, effect := range store.DefaultPrefs().TagEffects {
+		if _, ok := p.TagEffects[tag]; !ok {
+			p.TagEffects[tag] = effect
+		}
 	}
 	if err := s.store.SetPrefs(r.Context(), s.userID(r), p); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not save preferences")

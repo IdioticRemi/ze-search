@@ -1,0 +1,177 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState, type FormEvent } from "react";
+import type { DomainTag, DomainTags } from "../gen/api";
+import { putDomainTags } from "../lib/api";
+import { invalidateResults } from "../lib/ai";
+import { usePrefs, useUpdatePrefs } from "../lib/queries";
+import { domainTagsQuery, EFFECT_LABELS, SITE_TAGS, toggleTag } from "../lib/site-tags";
+import { Select } from "./select";
+
+export function SiteTagsSettings() {
+  const qc = useQueryClient();
+  const query = useQuery(domainTagsQuery);
+  const sites = query.data ?? [];
+  const prefs = usePrefs();
+  const updatePrefs = useUpdatePrefs();
+  const [domain, setDomain] = useState("");
+  const [tag, setTag] = useState<DomainTag>("paywall");
+  const save = useMutation({
+    mutationFn: putDomainTags,
+    onSuccess: (saved) => {
+      qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) =>
+        [
+          ...current.filter((s) => s.domain !== saved.domain),
+          ...(saved.tags.length ? [saved] : []),
+        ].sort((a, b) => a.domain.localeCompare(b.domain)),
+      );
+      invalidateResults(qc);
+      setDomain("");
+    },
+  });
+  function add(e: FormEvent) {
+    e.preventDefault();
+    if (domain.trim()) {
+      // Preserve existing notes when the typed domain already has tags.
+      let host = domain.trim().toLowerCase();
+      try {
+        host = new URL(host.includes("://") ? host : `https://${host}`).hostname
+          .replace(/^www\./, "")
+          .replace(/\.$/, "");
+      } catch {
+        /* The server reports invalid domains. */
+      }
+      const existing = sites.find((s) => s.domain === host)?.tags ?? [];
+      save.mutate({
+        domain: domain.trim(),
+        tags: [
+          ...existing.filter(
+            (t) =>
+              t !== tag &&
+              t !== (tag === "trusted" ? "unreliable" : tag === "unreliable" ? "trusted" : ""),
+          ),
+          tag,
+        ],
+      });
+    }
+  }
+  return (
+    <div className="mt-5 border-t border-line pt-5">
+      <h3 className="font-medium text-fg">Tags</h3>
+      <p className="mt-1 text-sm leading-relaxed text-muted">
+        Tags are your own notes about a site. They show on results, and each tag can also move or
+        hide those sites.
+      </p>
+      <div className="divide-y divide-line">
+        {SITE_TAGS.map((t) => (
+          <div key={t.value} className="flex items-center justify-between gap-3 py-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-fg">{t.label}</p>
+              <p className="mt-0.5 text-sm text-muted">{t.meaning}</p>
+            </div>
+            <Select
+              label={`${t.label} effect`}
+              value={prefs.tagEffects[t.value] ?? t.defaultEffect}
+              items={t.effects.map((value) => ({ value, label: EFFECT_LABELS[value] }))}
+              onChange={(value) =>
+                updatePrefs.mutate({
+                  ...prefs,
+                  tagEffects: { ...prefs.tagEffects, [t.value]: value },
+                })
+              }
+              triggerClassName="shrink-0"
+            />
+          </div>
+        ))}
+      </div>
+      <p role="status" className="text-sm text-muted">
+        {updatePrefs.isPending ? "Saving…" : updatePrefs.isSuccess ? "Saved" : ""}
+      </p>
+      {updatePrefs.isError && (
+        <p role="alert" className="py-2 text-sm text-danger">
+          Couldn't save tag effects.
+        </p>
+      )}
+      <h4 className="mt-5 text-sm font-medium text-fg">Tagged sites</h4>
+      <form onSubmit={add} className="flex flex-wrap gap-2 py-3">
+        <label htmlFor="tag-domain" className="sr-only">
+          Site to tag
+        </label>
+        <input
+          id="tag-domain"
+          value={domain}
+          onChange={(e) => {
+            setDomain(e.target.value);
+            save.reset();
+          }}
+          placeholder="example.com"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          inputMode="url"
+          className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 text-base text-fg placeholder:text-muted sm:text-sm pointer-coarse:min-h-11"
+        />
+        <Select label="Tag for new site" value={tag} onChange={setTag} items={SITE_TAGS} />
+        <button
+          type="submit"
+          disabled={!domain.trim() || save.isPending || !query.data}
+          className="h-10 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+        >
+          Add
+        </button>
+      </form>
+      {query.isPending && <p className="py-3 text-sm text-muted">Loading tagged sites…</p>}
+      {query.isError && (
+        <p role="alert" className="py-3 text-sm text-danger">
+          Couldn't load tagged sites.
+        </p>
+      )}
+      {query.data && sites.length === 0 && (
+        <p className="py-3 text-sm text-muted">No tagged sites yet.</p>
+      )}
+      {sites.map((site) => (
+        <div key={site.domain} className="border-t border-line py-3">
+          <p className="truncate font-mono text-sm text-fg">{site.domain}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {SITE_TAGS.filter((t) => site.tags.includes(t.value)).map((t) => (
+              <button
+                key={t.value}
+                type="button"
+                disabled={save.isPending}
+                aria-label={`Remove ${t.label} from ${site.domain}`}
+                onClick={() =>
+                  save.mutate({
+                    domain: site.domain,
+                    tags: site.tags.filter((tag) => tag !== t.value),
+                  })
+                }
+                className="min-h-9 rounded-lg border border-line px-2 text-sm text-fg-soft hover:bg-hover disabled:opacity-50 pointer-coarse:min-h-11"
+              >
+                {t.label} <span aria-hidden>×</span>
+              </button>
+            ))}
+            <Select
+              label={`Add tag to ${site.domain}`}
+              value=""
+              onChange={(tag) => {
+                if (tag && !save.isPending)
+                  save.mutate({ domain: site.domain, tags: toggleTag(site.tags, tag) });
+              }}
+              items={[
+                { value: "", label: "Add tag" },
+                ...SITE_TAGS.filter((t) => !site.tags.includes(t.value)),
+              ]}
+            />
+          </div>
+        </div>
+      ))}
+      <p role="status" className="text-sm text-muted">
+        {save.isPending ? "Saving…" : save.isSuccess ? "Saved" : ""}
+      </p>
+      {save.isError && (
+        <p role="alert" className="py-2 text-sm text-danger">
+          Couldn't save site tags.
+        </p>
+      )}
+    </div>
+  );
+}

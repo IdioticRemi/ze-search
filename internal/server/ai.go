@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -89,6 +90,9 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 	var sources []ai.Source
 	meta := api.AIAnswerMeta{Sources: []api.AISource{}}
 	for _, res := range resp.Results {
+		if slices.Contains(res.Tags, api.DomainTagUnreliable) {
+			continue
+		}
 		if len(sources) == ai.MaxSources {
 			break
 		}

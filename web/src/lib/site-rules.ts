@@ -1,8 +1,18 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
-import type { DomainAction, DomainRule, Result, SearchResponse } from "../gen/api";
-import { createDomainRule, deleteDomainRule, listDomainRules } from "./api";
+import type {
+  DomainAction,
+  DomainRule,
+  DomainTag,
+  DomainTags,
+  Result,
+  SearchResponse,
+  TagEffect,
+} from "../gen/api";
+import { createDomainRule, deleteDomainRule, listDomainRules, putDomainTags } from "./api";
 import { invalidateResults } from "./ai";
+import { domainTagsQuery, matchingTags, SITE_TAGS, tagAction, toggleTag } from "./site-tags";
+import { usePrefs } from "./queries";
 
 export const RULE_ACTIONS: { value: DomainAction; label: string }[] = [
   { value: "pin", label: "Pin" },
@@ -15,8 +25,8 @@ export const domainRulesQuery = queryOptions({
   queryFn: listDomainRules,
 });
 
-export function matchingRule(host: string, rules: DomainRule[]) {
-  const byDomain = new Map(rules.map((r) => [r.domain, r]));
+export function matchingRule(host: string, rules: DomainRule[] | Map<string, DomainRule>) {
+  const byDomain = rules instanceof Map ? rules : new Map(rules.map((r) => [r.domain, r]));
   for (
     let domain = host;
     domain;
@@ -28,17 +38,27 @@ export function matchingRule(host: string, rules: DomainRule[]) {
 }
 
 /** Use the provider page positions, even when the visible page is already ranked. */
-function preview(results: Result[], rules: DomainRule[]): Result[] {
+function preview(
+  results: Result[],
+  rules: DomainRule[],
+  sites: DomainTags[],
+  effects: Record<DomainTag, TagEffect>,
+): Result[] {
+  const byDomain = new Map(rules.map((r) => [r.domain, r]));
+  const tagsByDomain = new Map(sites.map((s) => [s.domain, s.tags]));
   return results
     .map((result, i) => {
-      const rule = matchingRule(result.host, rules)?.action;
+      const rule = matchingRule(result.host, byDomain)?.action;
+      const tags = matchingTags(result.host, tagsByDomain);
+      const action = rule ?? tagAction(tags, effects);
       return {
-        result: { ...result, rule },
-        tier: rule === "pin" ? 0 : rule === "lower" ? 2 : 1,
-        key: (result.originalIndex ?? i) - (rule === "raise" ? 4.5 : 0),
+        result: { ...result, rule, tags },
+        action,
+        tier: action === "pin" ? 0 : action === "lower" ? 2 : 1,
+        key: (result.originalIndex ?? i) - (action === "raise" ? 4.5 : 0),
       };
     })
-    .filter(({ result }) => result.rule !== "block")
+    .filter(({ action }) => action !== "block")
     .sort((a, b) => a.tier - b.tier || a.key - b.key)
     .map(({ result }) => result);
 }
@@ -52,11 +72,18 @@ type Change = {
   searchKey: readonly unknown[];
   identity: string;
   visit: number;
+  tags?: DomainTag[];
+  previousTags?: DomainTag[];
+  tag?: DomainTag;
+  candidates?: Result[];
 };
 export function useSiteRules(searchKey: readonly unknown[], searchIdentity: string) {
   const qc = useQueryClient();
   const rulesQuery = useQuery(domainRulesQuery);
   const rules = rulesQuery.data ?? [];
+  const tagsQuery = useQuery(domainTagsQuery);
+  const sites = tagsQuery.data ?? [];
+  const prefs = usePrefs();
   const [notice, setNotice] = useState<{ identity: string; text: string; change?: Change }>();
   const [visit, setVisit] = useState({ identity: searchIdentity, number: 0 });
   if (visit.identity !== searchIdentity) {
@@ -69,16 +96,23 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
   }, [visit.number]);
   const mutation = useMutation({
     mutationFn: async (change: Change) => {
+      if (change.tags !== undefined)
+        return putDomainTags({ domain: change.domain, tags: change.tags });
       if (change.action) return createDomainRule({ domain: change.domain, action: change.action });
       if (change.previous) await deleteDomainRule(change.previous.id);
     },
     onMutate: async (change) => {
       await qc.cancelQueries({ queryKey: ["search"] });
       await qc.cancelQueries({ queryKey: domainRulesQuery.queryKey });
+      await qc.cancelQueries({ queryKey: domainTagsQuery.queryKey });
       const previousRules = qc.getQueryData(domainRulesQuery.queryKey) ?? [];
+      const previousSites = qc.getQueryData(domainTagsQuery.queryKey) ?? [];
       const previousPage = qc.getQueryData<SearchResponse>(change.searchKey);
-      const next = previousRules.filter((r) => r.domain !== change.domain);
-      if (change.action)
+      const next =
+        change.tags !== undefined
+          ? previousRules
+          : previousRules.filter((r) => r.domain !== change.domain);
+      if (change.tags === undefined && change.action)
         next.push({
           id: change.previous?.id ?? -1,
           domain: change.domain,
@@ -86,16 +120,28 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           createdAt: "",
         });
       qc.setQueryData(domainRulesQuery.queryKey, next);
+      const nextSites =
+        change.tags === undefined
+          ? previousSites
+          : previousSites.filter((s) => s.domain !== change.domain);
+      if (change.tags?.length) nextSites.push({ domain: change.domain, tags: change.tags });
+      qc.setQueryData(domainTagsQuery.queryKey, nextSites);
       if (change.restorePage) qc.setQueryData(change.searchKey, change.restorePage);
-      else if (previousPage)
+      else if (previousPage) {
+        const candidates = [...previousPage.results];
+        for (const candidate of change.candidates ?? []) {
+          if (!candidates.some((r) => r.id === candidate.id)) candidates.push(candidate);
+        }
+        const results = preview(candidates, next, nextSites, prefs.tagEffects);
         qc.setQueryData(change.searchKey, {
           ...previousPage,
-          results: preview(previousPage.results, next),
-          hidden:
-            (previousPage.hidden ?? 0) +
-            previousPage.results.filter((r) => matchingRule(r.host, next)?.action === "block")
-              .length,
+          results,
+          hidden: Math.max(
+            0,
+            (previousPage.hidden ?? 0) + previousPage.results.length - results.length,
+          ),
         });
+      }
       const verb: Record<string, string> = {
         pin: "Pinned",
         raise: "Raised",
@@ -105,25 +151,41 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
       if (activeVisit.current === change.visit)
         setNotice({
           identity: change.identity,
-          text: change.undo
-            ? `Restored the rule for ${change.domain}`
-            : `${change.action ? verb[change.action] : "Removed rule for"} ${change.domain}`,
+          text:
+            change.tags !== undefined
+              ? change.undo
+                ? `Restored tags for ${change.domain}`
+                : change.tags.includes(change.tag ?? "")
+                  ? `Tagged ${change.domain} as ${SITE_TAGS.find((t) => t.value === change.tag)?.label}`
+                  : `Removed ${SITE_TAGS.find((t) => t.value === change.tag)?.label} tag from ${change.domain}`
+              : change.undo
+                ? `Restored the rule for ${change.domain}`
+                : `${change.action ? verb[change.action] : "Removed rule for"} ${change.domain}`,
           change: change.undo ? undefined : { ...change, restorePage: previousPage },
         });
-      return { previousRules, previousPage };
+      return { previousRules, previousSites, previousPage };
     },
     onError: (_error, change, ctx) => {
       if (ctx) {
         qc.setQueryData(domainRulesQuery.queryKey, ctx.previousRules);
+        qc.setQueryData(domainTagsQuery.queryKey, ctx.previousSites);
         qc.setQueryData(change.searchKey, ctx.previousPage);
       }
       if (activeVisit.current === change.visit)
         setNotice({
           identity: change.identity,
-          text: `Couldn't save the rule for ${change.domain}`,
+          text: `Couldn't save ${change.tags !== undefined ? "tags" : "the rule"} for ${change.domain}`,
         });
     },
     onSuccess: (saved, change) => {
+      if (saved && "tags" in saved) {
+        qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) => [
+          ...current.filter((s) => s.domain !== saved.domain),
+          ...(saved.tags.length ? [saved] : []),
+        ]);
+        invalidateResults(qc);
+        return;
+      }
       qc.setQueryData<DomainRule[]>(domainRulesQuery.queryKey, (current = []) =>
         saved
           ? [...current.filter((r) => r.domain !== saved.domain), saved]
@@ -134,7 +196,26 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
   });
   return {
     rules,
-    pending: mutation.isPending || !rulesQuery.data,
+    sites,
+    pending: mutation.isPending || !rulesQuery.data || !tagsQuery.data,
+    toggleTag: (result: Result, tag: DomainTag) => {
+      const domain = result.host;
+      const previousTags = sites.find((s) => s.domain === domain)?.tags ?? [];
+      if (rulesQuery.data && tagsQuery.data)
+        mutation.mutate({
+          domain,
+          tags: toggleTag(previousTags, tag),
+          previousTags,
+          tag,
+          searchKey,
+          identity: searchIdentity,
+          visit: visit.number,
+          candidates: [
+            ...(notice?.change?.restorePage?.results.filter((r) => r.host === domain) ?? []),
+            result,
+          ],
+        });
+    },
     change: (host: string, action?: DomainAction) => {
       const domain = action ? host : (matchingRule(host, rules)?.domain ?? host);
       if (rulesQuery.data)
@@ -145,6 +226,7 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           searchKey,
           identity: searchIdentity,
           visit: visit.number,
+          candidates: notice?.change?.restorePage?.results.filter((r) => r.host === host),
         });
     },
     notice: notice?.identity === searchIdentity ? notice : undefined,
@@ -160,6 +242,9 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           searchKey: change.searchKey,
           identity: change.identity,
           visit: change.visit,
+          tags: change.tags !== undefined ? (change.previousTags ?? []) : undefined,
+          previousTags: change.tags,
+          tag: change.tag,
         });
     },
   };

@@ -177,7 +177,12 @@ func (s *Store) NextProviderPosition(ctx context.Context) (int, error) {
 // ---- prefs ----
 
 func DefaultPrefs() api.Prefs {
-	return api.Prefs{SafeSearch: 0, Language: "auto", OpenInNewTab: false, Favicons: true, Suggestions: true, AIOnQuestion: true}
+	return api.Prefs{SafeSearch: 0, Language: "auto", OpenInNewTab: false, Favicons: true, Suggestions: true, AIOnQuestion: true,
+		TagEffects: map[api.DomainTag]api.TagEffect{
+			api.DomainTagPaywall: api.TagEffectLabel, api.DomainTagConsentWall: api.TagEffectLabel,
+			api.DomainTagUnreliable: api.TagEffectLower, api.DomainTagTrusted: api.TagEffectRaise,
+		},
+	}
 }
 
 func (s *Store) Prefs(ctx context.Context, userID int64) (api.Prefs, error) {
@@ -193,6 +198,9 @@ func (s *Store) Prefs(ctx context.Context, userID int64) (api.Prefs, error) {
 	// Unmarshal over defaults so newly added fields get sane values.
 	if err := json.Unmarshal([]byte(data), &p); err != nil {
 		return DefaultPrefs(), nil
+	}
+	if p.TagEffects == nil {
+		p.TagEffects = DefaultPrefs().TagEffects
 	}
 	return p, nil
 }
