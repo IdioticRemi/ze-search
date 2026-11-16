@@ -6,6 +6,7 @@ import {
   useId,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -14,6 +15,7 @@ import {
 import type { Bang } from "../gen/api";
 import { fetchSuggestions, lookupBang, searchBangs } from "../lib/api";
 import { hasBang } from "../lib/format";
+import { deviceContext, instantAnswer } from "../lib/instant";
 import { usePrefs } from "../lib/queries";
 import { Favicon } from "./favicon";
 
@@ -107,6 +109,25 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
     staleTime: 10 * 60_000,
     placeholderData: (prev) => prev,
   });
+
+  // Computed on every keystroke; never while a bang is active or being typed.
+  // On the results page the card already shows the answer to the unedited query.
+  const instant = useMemo(
+    () =>
+      chip ||
+      bangMode ||
+      typed.trimStart().startsWith("!") ||
+      hasBang(typed) ||
+      (initial.trim() !== "" && typed.trim() === initial.trim())
+        ? null
+        : instantAnswer(typed, deviceContext()),
+    [typed, chip, bangMode, initial],
+  );
+  // Announce settled answers only, not one per keystroke.
+  const announced = useDebounced(
+    open && instant ? `= ${instant.result}${instant.detail ? `. ${instant.detail}` : ""}` : "",
+    500,
+  );
 
   const options: Option[] = bangMode
     ? bangEnabled
@@ -241,7 +262,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
       e.preventDefault();
       choose(options[Math.max(active, 0)]);
     } else if (e.key === "Escape") {
-      if (open && n > 0) {
+      if (showList) {
         e.preventDefault();
         setOpen(false);
         setActive(-1);
@@ -258,7 +279,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
   }
 
   const lg = size === "lg";
-  const showList = open && options.length > 0;
+  const showList = open && (options.length > 0 || instant !== null);
   const placeholder = chip
     ? `Search ${chip.name}`
     : lg
@@ -319,7 +340,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
           rows={1}
           role="combobox"
           aria-label={chip ? `Search ${chip.name}` : "Search"}
-          aria-expanded={showList}
+          aria-expanded={showList && options.length > 0}
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={active >= 0 && showList ? `${listId}-${active}` : undefined}
@@ -384,6 +405,26 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
           aria-hidden
           className={`mb-1 h-px bg-line ${lg ? "mx-5" : "mx-3.5"}`}
         />
+        {instant && (
+          // Not an option: arrow keys skip it and Enter still searches.
+          <li
+            role="presentation"
+            data-instant
+            onMouseDown={(e) => e.preventDefault()}
+            className={[
+              "flex flex-wrap items-baseline gap-x-3 gap-y-0.5",
+              lg ? "px-5 py-2" : "px-3.5 py-1.5",
+              options.length > 0 ? "mb-1" : "",
+            ].join(" ")}
+          >
+            <span className="min-w-0 font-semibold break-words text-fg tabular-nums">
+              = {instant.result}
+            </span>
+            {instant.detail && (
+              <span className="min-w-0 text-[0.8125rem] text-muted">{instant.detail}</span>
+            )}
+          </li>
+        )}
         {options.map((o, i) => (
           <li
             key={o.kind === "bang" ? `b:${o.bang.trigger}` : `q:${o.text}`}
@@ -423,6 +464,9 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
           </li>
         )}
       </ul>
+      <p className="sr-only" aria-live="polite">
+        {announced}
+      </p>
     </form>
   );
 }

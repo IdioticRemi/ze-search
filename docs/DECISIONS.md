@@ -142,3 +142,22 @@ Plan debated with GPT-6.1 Sol before implementation.
   Android and deep links work; only the open image's original is fetched.
 - **AVIF isn't proxied yet**: it can't be validated as cheaply as the others.
 
+
+## 2026-11-16: Instant answers are computed in the browser
+
+Calculator, unit, time-zone and date answers (`web/src/lib/instant`) are pure,
+synchronous TypeScript run on the device, not on the server.
+
+- **Why:** `/api/search` only returns when providers answer, so a server-side
+  answer can't be instant. A pure function can run on every keystroke in the
+  search box and be in the results page's first paint. Nothing extra leaves the
+  browser.
+- **No dependencies, no `eval`:** a small Pratt parser, hand-written unit tables,
+  and `Intl` for time zones (the browser ships the zone database).
+- **False positives are worse than misses.** The calculator refuses anything
+  that isn't entirely an expression with a real operation, and shapes that are
+  usually dates, idioms, versions or phone numbers (`9/11`, `24/7`, `2024-2025`).
+- **One answer at a time.** When a local answer exists, SearXNG's own answers
+  are hidden so its calculator and unit plugins don't repeat it.
+- **In the main bundle**, about 9 kB gzipped. A lazy chunk would miss the first
+  paint on a cold cache, which is the point of the feature.

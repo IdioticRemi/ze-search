@@ -150,3 +150,104 @@ test("Enter submits without a newline, pasted lines become spaces, and Backspace
   expect(input.value).toBe("!w cats and dogs");
   expect(input.selectionStart).toBe(2);
 });
+
+const typeInto = (input: HTMLTextAreaElement, text: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+test("an instant answer row appears while typing, arrow keys skip it, and Enter still searches", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  qc.setQueryData(["suggest", "2+2"], ["2+2 song"]);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  await typeInto(input, "2+2");
+  const row = container.querySelector("[data-instant]")!;
+  expect(row.getAttribute("role")).toBe("presentation");
+  expect(row.textContent).toContain("= 4");
+  expect(container.querySelector('[role="listbox"]')!.hasAttribute("hidden")).toBe(false);
+  // Suggestions arrive after the debounce; the row stays first.
+  await act(async () => vi.advanceTimersByTime(200));
+  expect(container.querySelector('[role="option"]')?.textContent).toContain("2+2 song");
+  const key = (k: string) =>
+    act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }),
+      );
+    });
+  await key("ArrowDown");
+  expect(input.value).toBe("2+2 song");
+  expect(input.getAttribute("aria-activedescendant")).toMatch(/-0$/);
+  await key("ArrowUp");
+  expect(input.value).toBe("2+2");
+  await key("Enter");
+  expect(navigate).toHaveBeenCalledWith({ to: "/search", search: { q: "2+2", type: undefined } });
+  vi.useRealTimers();
+});
+
+test("the instant answer opens the list without suggestions and is hidden with a bang", async () => {
+  const ref = createRef<SearchBoxHandle>();
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: false });
+  qc.setQueryData(["bangs", "lookup", "w"], {
+    trigger: "w",
+    name: "Wikipedia",
+    domain: "wikipedia.org",
+    url: "https://wikipedia.org/{q}",
+    source: "builtin",
+  });
+  const render = (initial = "") =>
+    act(async () =>
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SearchBox key={initial} initial={initial} ref={ref} />
+        </QueryClientProvider>,
+      ),
+    );
+  const listHidden = () => container.querySelector('[role="listbox"]')!.hasAttribute("hidden");
+  const row = () => container.querySelector("[data-instant]");
+  await render();
+  let input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  await typeInto(input, "15% of 80");
+  expect(row()?.textContent).toContain("= 12");
+  expect(listHidden()).toBe(false);
+  expect(input.getAttribute("aria-expanded")).toBe("false");
+  // Escape closes it like any open list.
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(listHidden()).toBe(true);
+
+  for (const text of ["2+2 !w", "!", "!w"]) {
+    await typeInto(input, text);
+    expect(row(), text).toBeNull();
+  }
+  await typeInto(input, "2+2");
+  expect(row()).not.toBeNull();
+  await act(async () => ref.current!.insertBang("w"));
+  expect(container.querySelector('[aria-label^="Bang active"]')).not.toBeNull();
+  expect(row()).toBeNull();
+  // A typed leading bang becomes the chip too, and the row stays hidden.
+  await render("x");
+  input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  await typeInto(input, "!w 2+2");
+  expect(container.querySelector('[aria-label^="Bang active"]')).not.toBeNull();
+  expect(row()).toBeNull();
+
+  // On the results page the card shows the unedited query; editing brings the row back.
+  await render("2+2");
+  input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  expect(row()).toBeNull();
+  await typeInto(input, "2+3");
+  expect(row()?.textContent).toContain("= 5");
+});

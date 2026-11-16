@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, ArrowRight, RotateCw } from "lucide-react";
-import { useId, useState } from "react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, RotateCw } from "lucide-react";
+import { useEffect, useId, useState } from "react";
 import type { Answer, Degraded, Infobox, Result } from "../gen/api";
 import { formatPublished, highlight } from "../lib/format";
+import type { InstantAnswer } from "../lib/instant";
 import { linkProps } from "../lib/links";
 import { Favicon } from "./favicon";
 
@@ -111,9 +112,12 @@ export function ResultSkeleton() {
   );
 }
 
+/** Shared by upstream answers and instant answers, so both read as one kind of card. */
+const ANSWER_CARD = "rounded-xl border border-line bg-surface px-5 py-4";
+
 export function AnswerCard({ answers }: { answers: Answer[] }) {
   return (
-    <section aria-label="Answer" className="rounded-xl border border-line bg-surface px-5 py-4">
+    <section aria-label="Answer" className={ANSWER_CARD}>
       {answers.map((a, i) => (
         <p key={i} className="text-[1.15rem] font-medium break-words text-fg">
           {a.url ? (
@@ -126,6 +130,68 @@ export function AnswerCard({ answers }: { answers: Answer[] }) {
         </p>
       ))}
     </section>
+  );
+}
+
+/**
+ * An answer computed in the browser. Rendered from the first paint with its
+ * final size, so results arriving below it never move it.
+ */
+export function InstantAnswerCard({ answer }: { answer: InstantAnswer }) {
+  return (
+    <section aria-label="Instant answer" className={`${ANSWER_CARD} flex items-start gap-3`}>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm break-words text-muted">{answer.input} =</p>
+        <p className="mt-0.5 text-[1.625rem] leading-9 font-semibold break-words text-fg tabular-nums">
+          {answer.result}
+        </p>
+        {answer.detail && <p className="mt-0.5 text-sm text-fg-soft">{answer.detail}</p>}
+      </div>
+      <CopyButton text={answer.copy} />
+    </section>
+  );
+}
+
+/** The Clipboard API only exists in secure contexts; a plain-http tailnet host needs the old way. */
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.className = "fixed top-0 left-0 opacity-0";
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand("copy");
+  area.remove();
+  if (!ok) throw new Error("copy failed");
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const t = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        copyText(text).then(
+          () => setState("copied"),
+          () => setState("failed"),
+        )
+      }
+      className="-mr-2 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm text-fg-soft hover:bg-raised hover:text-fg pointer-coarse:min-h-11"
+    >
+      {state === "copied" ? (
+        <Check aria-hidden className="size-3.5" />
+      ) : (
+        <Copy aria-hidden className="size-3.5" />
+      )}
+      <span aria-live="polite">
+        {state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy"}
+      </span>
+    </button>
   );
 }
 

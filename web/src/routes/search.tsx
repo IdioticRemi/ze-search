@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Clock, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
 import { ImageResults } from "../components/images";
 import { aiConfigQuery, aiEvidence, isQuestion } from "../lib/ai";
@@ -12,6 +12,7 @@ import {
   DegradedNote,
   ErrorState,
   InfoboxCard,
+  InstantAnswerCard,
   Pager,
   ResultItem,
   ResultSkeleton,
@@ -19,6 +20,8 @@ import {
 } from "../components/results";
 import { SearchBox } from "../components/search-box";
 import { ApiError } from "../lib/api";
+import { hasBang } from "../lib/format";
+import { deviceContext, instantAnswer } from "../lib/instant";
 import { prefsQuery, searchQuery, usePrefs } from "../lib/queries";
 import { searchRoute } from "../router";
 
@@ -105,6 +108,11 @@ export function SearchPage() {
   }
   const infobox = info.key === decisionKey ? info.box : undefined;
   const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
+  // Computed during render, so the card is in the first paint above the skeletons.
+  const instant = useMemo(
+    () => (images || page || hasBang(q) ? null : instantAnswer(q, deviceContext())),
+    [q, images, page],
+  );
 
   useEffect(() => {
     document.title = q ? `${q} – ze-search` : "ze-search";
@@ -194,6 +202,12 @@ export function SearchPage() {
                 {isPending ? "Searching…" : data ? `${data.results.length} results` : ""}
               </p>
 
+              {instant && (
+                <div className="mb-6">
+                  <InstantAnswerCard answer={instant} />
+                </div>
+              )}
+
               {showAI && (
                 <AIAnswer
                   key={JSON.stringify([q, time, aiConfig?.model, evidence])}
@@ -244,7 +258,8 @@ export function SearchPage() {
                       </p>
                     )}
 
-                    {data.answers.length > 0 && <AnswerCard answers={data.answers} />}
+                    {/* SearXNG's calculator and unit plugins would repeat the instant answer. */}
+                    {!instant && data.answers.length > 0 && <AnswerCard answers={data.answers} />}
 
                     {data.results.length === 0 ? (
                       data.degraded.length > 0 ? (
