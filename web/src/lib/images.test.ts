@@ -38,6 +38,10 @@ test("flattenImages keeps order, drops repeats across pages and remembers each p
 test.each([
   ["no next page", [page(["a"])], [""], undefined],
   ["next page", [page(["a"], "Mg")], [""], "Mg"],
+  ["hidden first page", [{ ...page([], "Mg"), hidden: 3 }], [""], "Mg"],
+  ["hidden later page", [page(["a"], "Mg"), { ...page([], "Mw"), hidden: 3 }], ["", "Mg"], "Mw"],
+  ["hidden repeated cursor", [{ ...page([], "Mg"), hidden: 3 }], ["", "Mg"], undefined],
+  ["truly empty page", [page([], "Mg")], [""], undefined],
   ["repeated cursor", [page(["a"], "Mg"), page(["b"], "Mg")], ["", "Mg"], undefined],
   [
     "page adds nothing new",

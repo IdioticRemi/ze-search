@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -30,6 +32,9 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 	}
 	p := DefaultPrefs()
 	p.SafeSearch = 2
+	if err := s.SetDomainTags(ctx, OwnerID, api.DomainTags{Domain: "example.com", Tags: []api.DomainTag{api.DomainTagPaywall}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SetPrefs(ctx, OwnerID, p); err != nil {
 		t.Fatal(err)
 	}
@@ -42,18 +47,30 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 	if len(rows) != 1 || got.SafeSearch != 2 {
 		t.Fatalf("rows=%d prefs=%+v", len(rows), got)
 	}
+	if tags, err := s.DomainTags(ctx, OwnerID); err != nil || len(tags) != 1 || tags[0].Domain != "example.com" {
+		t.Fatalf("tags=%+v err=%v", tags, err)
+	}
 }
 
 func TestPrefsFromOlderVersionsGetDefaults(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, t.TempDir())
 	defer s.Close()
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO prefs (user_id, data) VALUES (?, ?)`, OwnerID, `{"safeSearch":1}`); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := s.Prefs(ctx, OwnerID)
-	if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" {
-		t.Errorf("prefs = %+v", got)
+	for _, body := range []string{`{"safeSearch":1}`, `{"safeSearch":1,"tagEffects":{}}`, `{"safeSearch":1,"tagEffects":null}`, `{"safeSearch":1,"tagEffects":{"paywall":"hide"}}`} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO prefs (user_id, data) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET data=excluded.data`, OwnerID, body); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := s.Prefs(ctx, OwnerID)
+		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" {
+			t.Errorf("prefs = %+v", got)
+		}
+		wantPaywall := api.TagEffectLabel
+		if strings.Contains(body, `"hide"`) {
+			wantPaywall = api.TagEffectHide
+		}
+		if len(got.TagEffects) != 4 || got.TagEffects[api.DomainTagPaywall] != wantPaywall || got.TagEffects[api.DomainTagTrusted] != api.TagEffectRaise || got.TagEffects[api.DomainTagUnreliable] != api.TagEffectLower {
+			t.Errorf("effects=%+v", got.TagEffects)
+		}
 	}
 }
 
@@ -83,6 +100,32 @@ func TestBangsAndDomainRules(t *testing.T) {
 	}
 	if err := s.DeleteDomainRule(ctx, OwnerID, r.ID); err != nil {
 		t.Error(err)
+	}
+	for _, tt := range []struct {
+		tags  []api.DomainTag
+		count int
+	}{
+		{[]api.DomainTag{api.DomainTagPaywall, api.DomainTagPaywall}, 1},
+		{[]api.DomainTag{api.DomainTagConsentWall, api.DomainTagTrusted}, 2},
+		{[]api.DomainTag{api.DomainTagUnreliable}, 1},
+		{nil, 0},
+	} {
+		if err := s.SetDomainTags(ctx, OwnerID, api.DomainTags{Domain: "a.com", Tags: tt.tags}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.DomainTags(ctx, OwnerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tt.count == 0 {
+			if len(got) != 0 {
+				t.Fatal(got)
+			}
+			continue
+		}
+		if len(got) != 1 || len(got[0].Tags) != tt.count || !slices.Contains(got[0].Tags, tt.tags[0]) {
+			t.Fatalf("tags=%+v", got)
+		}
 	}
 }
 

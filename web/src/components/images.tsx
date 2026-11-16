@@ -7,7 +7,7 @@ import { ApiError } from "../lib/api";
 import { flattenImages, tileRatio, type ImageItem } from "../lib/images";
 import { linkProps } from "../lib/links";
 import { imageSearchQuery, searchQuery } from "../lib/queries";
-import { DegradedNote, ErrorState, SourcesFailure } from "./results";
+import { DegradedNote, ErrorState, HiddenResultsNote, SourcesFailure } from "./results";
 
 type Props = {
   q: string;
@@ -26,6 +26,7 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
   const items = useMemo(() => (data ? flattenImages(data.pages, data.pageParams) : []), [data]);
   const first = data?.pages[0];
+  const hidden = data?.pages.reduce((sum, page) => sum + (page.hidden ?? 0), 0) ?? 0;
 
   // Viewer: find the image among loaded pages; a deep link (new tab, reload)
   // to an image from a later page loads just that page.
@@ -151,7 +152,9 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
               </p>
             )}
             {items.length === 0 ? (
-              first.degraded.length > 0 ? (
+              hidden > 0 ? (
+                <p className="py-6 text-sm text-muted">Results were hidden by your site rules.</p>
+              ) : first.degraded.length > 0 ? (
                 <SourcesFailure
                   items={first.degraded}
                   onRetry={() => void refetch()}
@@ -166,7 +169,7 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
                 linkFor={(it) => ({ ...base, img: it.result.id, ip: it.cursor || undefined })}
               />
             )}
-            {items.length > 0 && (
+            {(items.length > 0 || hidden > 0) && (
               <ShowMore
                 hasMore={query.hasNextPage}
                 loading={query.isFetchingNextPage}
@@ -174,7 +177,8 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
                 onMore={() => void query.fetchNextPage()}
               />
             )}
-            {items.length > 0 && <DegradedNote items={first.degraded} />}
+            {(items.length > 0 || hidden > 0) && <DegradedNote items={first.degraded} />}
+            <HiddenResultsNote hidden={hidden} />
           </div>
         )}
       </main>

@@ -170,3 +170,16 @@ tier with keys i and i - 4.5; lowered results form the final tier. Stable sortin
 preserves relative order. Blocks remove results. Images only apply blocks; maps
 ignore site rules. The step otherwise works for any vertical. We never fetch
 extra pages to promote a site across page boundaries. AI uses this same order.
+
+## 2026-11-17: Reputation is the owner's tags; no automatic detection
+
+Reliability is a judgement, and this private tool's owner is the authority.
+Paywall, Cookie wall, Unreliable and Trusted are the owner's notes. We do not
+fetch result pages to detect these properties. Third-party lists require a
+separate opt-in decision and are not part of this feature.
+
+Tags accumulate across parent domains and subdomains. Explicit site rules win;
+otherwise hide outranks lower, raise and label. Effects apply after the shared
+cache on copies, within each page. Images apply hiding only; maps ignore tags.
+AI skips Unreliable sources even when their configured effect is label only,
+and the browser uses the same filtered evidence for its answer cache.
