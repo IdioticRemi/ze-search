@@ -1,4 +1,6 @@
+import type { VerticalId } from "./verticals";
 import type {
+  VerticalsResponse,
   AIConfig,
   AIConfigInput,
   AIModelsRequest,
@@ -54,7 +56,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 // ---- search ----
 
-export type SearchParams = { q: string; page?: string; time?: string; type?: "images" };
+export type SearchParams = { q: string; page?: string; time?: string; type?: VerticalId };
 
 declare global {
   interface Window {
@@ -161,3 +163,5 @@ export const discoverAIModels = (r: AIModelsRequest) =>
 
 /** URL of the server-sent event stream for an AI answer (see api.AIAnswerMeta). */
 export const aiAnswerURL = (p: SearchParams) => `/api/ai/answer?${searchQueryString(p)}`;
+
+export const getVerticals = () => request<VerticalsResponse>("/api/verticals");

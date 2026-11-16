@@ -65,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+imgproxy.Path, s.handleImage)
 
 	mux.HandleFunc("GET /api/search", s.handleSearchAPI)
+	mux.HandleFunc("GET /api/verticals", s.handleVerticals)
 	mux.HandleFunc("GET /api/prefs", s.handleGetPrefs)
 	mux.HandleFunc("PUT /api/prefs", s.handlePutPrefs)
 	mux.HandleFunc("GET /api/domain-rules", s.handleListDomainRules)

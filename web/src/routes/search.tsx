@@ -1,3 +1,7 @@
+import { useAvailableVerticals } from "../lib/available-verticals";
+import { useHiddenTabs } from "../lib/device";
+import { VERTICALS } from "../lib/verticals";
+import { VerticalTabs } from "../components/vertical-tabs";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Clock, Sparkles } from "lucide-react";
@@ -57,6 +61,9 @@ export function SearchPage() {
   const prefs = usePrefs();
   const { q, time, page, type } = params;
   const images = type === "images";
+  const available = useAvailableVerticals();
+  const hidden = useHiddenTabs();
+  const vertical = VERTICALS.find((v) => v.id === (type ?? "web"))!;
   const aiConfigQ = useQuery(aiConfigQuery);
   const prefsQ = useQuery(prefsQuery);
   const aiConfig = aiConfigQ.data;
@@ -145,24 +152,32 @@ export function SearchPage() {
         <div aria-hidden className="hidden shrink-0 md:block md:w-40" />
         <div className={`min-w-0 flex-1 ${images ? "" : "md:max-w-[44rem]"}`}>
           <div className="mb-3 flex min-h-11 flex-wrap items-center gap-2 sm:gap-3">
-            <VerticalTabs q={q} time={time} images={images} />
-            <Select
-              label="Time range"
-              value={time ?? "any"}
-              onChange={(v) =>
-                void navigate({
-                  to: "/search",
-                  search: { q, time: v === "any" ? undefined : v, type },
-                })
-              }
-              items={TIME_OPTIONS}
-              icon={<Clock aria-hidden className="size-3.5" />}
-              triggerClassName={
-                time
-                  ? "border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
-                  : "text-fg-soft"
-              }
+            <VerticalTabs
+              q={q}
+              time={time}
+              active={type ?? "web"}
+              available={available}
+              hidden={hidden}
             />
+            {vertical.time && (
+              <Select
+                label="Time range"
+                value={time ?? "any"}
+                onChange={(v) =>
+                  void navigate({
+                    to: "/search",
+                    search: { q, time: v === "any" ? undefined : v, type },
+                  })
+                }
+                items={TIME_OPTIONS}
+                icon={<Clock aria-hidden className="size-3.5" />}
+                triggerClassName={
+                  time
+                    ? "border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                    : "text-fg-soft"
+                }
+              />
+            )}
             {aiReady && !images && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
@@ -306,34 +321,6 @@ export function SearchPage() {
         )}
       </div>
     </div>
-  );
-}
-
-/** Web · Images. Links, so middle-click and history work; switching keeps q and time. */
-function VerticalTabs({ q, time, images }: { q: string; time?: string; images: boolean }) {
-  const cls = (active: boolean) =>
-    `inline-flex h-9 items-center rounded-lg px-3 text-sm pointer-coarse:min-h-11 ${
-      active ? "bg-raised font-medium text-fg" : "text-fg-soft hover:bg-hover hover:text-fg"
-    }`;
-  return (
-    <nav aria-label="Search type" className="flex shrink-0 items-center gap-0.5">
-      <Link
-        to="/search"
-        search={{ q, time }}
-        aria-current={images ? undefined : "page"}
-        className={cls(!images)}
-      >
-        Web
-      </Link>
-      <Link
-        to="/search"
-        search={{ q, time, type: "images" }}
-        aria-current={images ? "page" : undefined}
-        className={cls(images)}
-      >
-        Images
-      </Link>
-    </nav>
   );
 }
 

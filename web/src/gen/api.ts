@@ -21,6 +21,9 @@ export const ResultKindImage: ResultKind = "image";
 export type Vertical = string;
 export const VerticalWeb: Vertical = "web";
 export const VerticalImages: Vertical = "images";
+export interface VerticalsResponse {
+  verticals: Vertical[];
+}
 /**
  * ImageInfo is the payload of an image result. Result.URL, Host and Title
  * describe the page the image appears on.

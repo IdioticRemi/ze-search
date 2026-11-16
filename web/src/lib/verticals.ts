@@ -1,0 +1,10 @@
+export const VERTICALS = [
+  { id: "web", label: "Web", time: true },
+  { id: "images", label: "Images", time: true },
+] as const;
+
+export type VerticalId = (typeof VERTICALS)[number]["id"];
+
+export function isVerticalId(value: unknown): value is VerticalId {
+  return VERTICALS.some((v) => v.id === value);
+}

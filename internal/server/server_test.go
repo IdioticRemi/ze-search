@@ -426,3 +426,31 @@ func TestAIFailuresNeverLogPrivateData(t *testing.T) {
 		t.Errorf("failure should still be logged by classification:\n%s", logs.String())
 	}
 }
+
+func TestAvailableVerticals(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	w := do(h, "GET", "/api/verticals", "", nil)
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"verticals":["web","images"]}` {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	w = do(h, "GET", "/api/search?q=test&type=unknown", "", nil)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "web or images") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	svc := search.NewService([]provider.Instance{{ID: 1, Provider: &fakeProvider{}}, {ID: 2, Provider: &fakeProvider{}}})
+	srv := &Server{search: svc}
+	for _, tc := range []struct {
+		enabled bool
+		want    string
+	}{{true, `{"verticals":["web","images"]}`}, {false, `{"verticals":[]}`}, {true, `{"verticals":["web","images"]}`}} {
+		if tc.enabled {
+			svc.SetInstances([]provider.Instance{{ID: 1, Provider: &fakeProvider{}}})
+		} else {
+			svc.SetInstances(nil)
+		}
+		w = do(http.HandlerFunc(srv.handleVerticals), "GET", "/api/verticals", "", nil)
+		if strings.TrimSpace(w.Body.String()) != tc.want {
+			t.Fatalf("%s, want %s", w.Body, tc.want)
+		}
+	}
+}

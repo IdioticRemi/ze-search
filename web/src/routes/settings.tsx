@@ -1,3 +1,6 @@
+import { useAvailableVerticals } from "../lib/available-verticals";
+import { VERTICALS } from "../lib/verticals";
+import { useHiddenTabs, setTabHidden } from "../lib/device";
 import { invalidateResults } from "../lib/ai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -190,6 +193,8 @@ export function SettingsPage() {
 }
 
 function AppearanceSection() {
+  const available = useAvailableVerticals();
+  const hidden = useHiddenTabs();
   const theme = useTheme();
   const density = useDensity();
   return (
@@ -209,6 +214,19 @@ function AppearanceSection() {
           },
         ]}
       />
+      <div className="py-3 text-sm font-medium">Search tabs</div>
+      <div className="flex justify-between py-3 text-sm">
+        <span>Web</span>
+        <span className="text-muted">Always on (locked)</span>
+      </div>
+      {VERTICALS.filter((v) => v.id !== "web" && available.includes(v.id)).map((v) => (
+        <Switch
+          key={v.id}
+          label={v.label}
+          checked={!hidden.includes(v.id)}
+          onChange={(on) => setTabHidden(v.id, !on)}
+        />
+      ))}
       <Segmented<Density>
         label="Density"
         value={density}

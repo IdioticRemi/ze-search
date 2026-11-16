@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
 import { SettingsPage } from "./settings";
 
-vi.mock("../lib/device", () => ({
+vi.mock("../lib/device", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/device")>()),
   useTheme: () => "light",
   useDensity: () => "comfortable",
   setTheme: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock("../components/providers-section", () => ({ ProvidersSection: () => null
 vi.mock("../components/ai-section", () => ({ AISection: () => null }));
 vi.mock("../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/api")>()),
+  getVerticals: () => new Promise(() => {}),
   deleteDomainRule: vi.fn(() => Promise.reject(new Error("offline"))),
   deleteCustomBang: vi.fn(() => Promise.reject(new Error("offline"))),
 }));
@@ -26,6 +28,7 @@ let container: HTMLDivElement;
 let frame: FrameRequestCallback;
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 beforeEach(() => {
+  localStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     frame = callback;
@@ -50,6 +53,7 @@ beforeEach(() => {
   root = createRoot(container);
 });
 afterEach(async () => {
+  localStorage.clear();
   await act(async () => root.unmount());
   qc.clear();
   container.remove();
@@ -209,3 +213,13 @@ test.each([
     }
   },
 );
+
+test("search tabs show locked Web and save the hidden set", async () => {
+  await render();
+  expect(container.textContent).toContain("Always on (locked)");
+  expect(container.querySelector('button[aria-label="Web"]')).toBeNull();
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('button[aria-label="Images"]')!.click(),
+  );
+  expect(JSON.parse(localStorage.getItem("ze.tabs.hidden")!)).toEqual(["images"]);
+});
