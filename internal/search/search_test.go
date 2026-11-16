@@ -315,6 +315,11 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 			t.Fatalf("site rules or tags annotated places: %+v", places)
 		}
 	}
+	req := web("q")
+	places, err := s.Search(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
 	calls := p.calls.Load()
 	for _, home := range []*api.HomeArea{
 		{Lat: 51, Lon: 3, CountryCode: "be"},

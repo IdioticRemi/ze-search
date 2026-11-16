@@ -7,7 +7,7 @@ import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
 import { createDomainRule, deleteDomainRule, putDomainTags, putPrefs } from "../lib/api";
 import { SettingsPage } from "./settings";
 
-import { fetchSearch, putPrefs } from "../lib/api";
+import { fetchSearch } from "../lib/api";
 import type { Prefs, SearchResponse } from "../gen/api";
 
 vi.mock("../lib/device", async (importOriginal) => ({
