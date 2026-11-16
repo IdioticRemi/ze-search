@@ -21,6 +21,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
+	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
@@ -34,16 +35,17 @@ type Server struct {
 	bangs   *bangs.Index
 	ai      *ai.Service
 	images  *imgproxy.Service
+	rates   *rates.Service
 	shell   []byte // index.html, nil when the frontend is not built
 	csp     string
 }
 
-func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, assets fs.FS) (*Server, error) {
+func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, rs *rates.Service, assets fs.FS) (*Server, error) {
 	bx, err := bangs.Builtin()
 	if err != nil {
 		return nil, fmt.Errorf("load bangs: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images}
+	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, rates: rs}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use the Vite dev server")
@@ -66,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/search", s.handleSearchAPI)
 	mux.HandleFunc("GET /api/verticals", s.handleVerticals)
+	mux.HandleFunc("GET /api/rates", s.handleRates)
 	mux.HandleFunc("GET /api/prefs", s.handleGetPrefs)
 	mux.HandleFunc("PUT /api/prefs", s.handlePutPrefs)
 	mux.HandleFunc("GET /api/domain-rules", s.handleListDomainRules)

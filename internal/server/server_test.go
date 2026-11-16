@@ -14,10 +14,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -25,6 +27,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
@@ -75,6 +78,27 @@ const bootJS = `console.log("boot")`
 
 func newTestServer(t *testing.T) (http.Handler, *fakeProvider, *store.Store) {
 	t.Helper()
+	return newTestServerWithRates(t, &fakeRates{})
+}
+
+// fakeRates serves the ECB fixture when ok, fails otherwise, and counts
+// requests (tests never touch the network).
+type fakeRates struct {
+	ok    bool
+	calls int
+}
+
+func (f *fakeRates) Get(context.Context, string) ([]byte, http.Header, error) {
+	f.calls++
+	if !f.ok {
+		return nil, nil, errors.New("unreachable")
+	}
+	b, err := os.ReadFile("../rates/testdata/eurofxref-daily.xml")
+	return b, nil, err
+}
+
+func newTestServerWithRates(t *testing.T, rg rates.Getter) (http.Handler, *fakeProvider, *store.Store) {
+	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, t.TempDir())
 	if err != nil {
@@ -94,7 +118,7 @@ func newTestServer(t *testing.T) (http.Handler, *fakeProvider, *store.Store) {
 		t.Fatal(err)
 	}
 	images := imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{})
-	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, assets)
+	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,5 +612,61 @@ func TestAvailableVerticals(t *testing.T) {
 		if strings.TrimSpace(w.Body.String()) != tc.want {
 			t.Fatalf("%s, want %s", w.Body, tc.want)
 		}
+	}
+}
+
+func TestRatesAPI(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ok       bool
+		disabled bool
+		code     int
+		errCode  string
+		fetches  int
+	}{
+		{name: "ok", ok: true, code: 200, fetches: 1},
+		{name: "unavailable", code: 503, errCode: "rates_unavailable", fetches: 1},
+		// Off means the ECB is never contacted.
+		{name: "disabled", ok: true, disabled: true, code: 404, errCode: "rates_disabled", fetches: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rg := &fakeRates{ok: tc.ok}
+			h, _, st := newTestServerWithRates(t, rg)
+			if tc.disabled {
+				p := store.DefaultPrefs()
+				p.CurrencyRates = false
+				if err := st.SetPrefs(context.Background(), store.OwnerID, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				w := do(h, "GET", "/api/rates", "", nil)
+				if w.Code != tc.code {
+					t.Fatalf("code %d, want %d: %s", w.Code, tc.code, w.Body)
+				}
+				if tc.errCode != "" {
+					var e api.ErrorResponse
+					json.Unmarshal(w.Body.Bytes(), &e)
+					if e.Code != tc.errCode {
+						t.Errorf("error code %q, want %q", e.Code, tc.errCode)
+					}
+					continue
+				}
+				if cc := w.Header().Get("Cache-Control"); cc != "private, max-age=3600" {
+					t.Errorf("Cache-Control %q", cc)
+				}
+				var r api.Rates
+				if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
+					t.Fatal(err)
+				}
+				if r.Base != "EUR" || r.Date != "2026-11-16" || r.Rates["USD"] != 1.1014 {
+					t.Errorf("rates = %+v", r)
+				}
+			}
+			// The second request is served from the snapshot or the back-off.
+			if rg.calls != tc.fetches {
+				t.Errorf("%d ECB requests, want %d", rg.calls, tc.fetches)
+			}
+		})
 	}
 }

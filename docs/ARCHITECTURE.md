@@ -29,6 +29,7 @@ browser ──► ze-search (Go)
 | `fetch` | Hardened client for **untrusted public URLs**: https only, port 443, public unicast IPs checked at dial time (DNS-rebinding safe), ≤2 redirects, size and time caps. Never use it for configured internal services. |
 | `imgproxy` | Image results. Proxy URLs carry an HMAC over (mode, exact URL) keyed by a per-install secret in `app_settings["imgproxy"]`, so only URLs the server emitted are fetched. Cross-site requests are refused. Bytes are sniffed (JPEG/PNG/GIF/WebP, bounded dimensions, never SVG). Global, per-host and full-size concurrency caps; thumbnails (≤1 MiB) cached in memory, originals (≤16 MiB) left to the browser cache; failures remembered for 2 minutes, never retried. |
 | `favicon` | `/favicon.ico` only. Validates bytes (ICO/PNG/GIF/JPEG/WebP, ≤512px, no SVG). SQLite cache with negative caching. `Cached()` never fetches. |
+| `rates` | ECB daily reference rates, fetched through `fetch` only on demand. Singleflight, a 6-hour freshness window, a 5-second timeout and 30-minute failure back-off. Persists the last good snapshot in `app_settings["rates"]`; serves stale data during outages. `/api/rates` checks the currency preference before calling the service. |
 | `server` | Routes, CSP (inline boot script allowed by **sha256 hash computed from the built index.html**), same-origin check for mutations (CSRF), request logs **without query strings**, SPA fallback. |
 | `webui` | `//go:embed all:dist`. Vite writes its build output here. |
 

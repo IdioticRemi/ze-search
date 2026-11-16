@@ -27,12 +27,15 @@ var (
 type Client struct {
 	http    *http.Client
 	maxSize int64
+	accept  string
 }
 
 type Options struct {
 	Timeout      time.Duration
 	MaxSize      int64
 	MaxRedirects int
+	// Accept header; "image/*" when empty (favicons and image results).
+	Accept string
 }
 
 func New(o Options) *Client {
@@ -55,8 +58,13 @@ func New(o Options) *Client {
 		TLSHandshakeTimeout:   3 * time.Second,
 		ResponseHeaderTimeout: o.Timeout,
 	}
+	accept := o.Accept
+	if accept == "" {
+		accept = "image/*"
+	}
 	return &Client{
 		maxSize: o.MaxSize,
+		accept:  accept,
 		http: &http.Client{
 			Transport: tr,
 			Timeout:   o.Timeout,
@@ -86,7 +94,7 @@ func (c *Client) Get(ctx context.Context, url string) ([]byte, http.Header, erro
 	// results) throttles generic "Mozilla/5.0 (compatible; …)" clients with
 	// 429s; no other image host we checked minded either way.
 	req.Header.Set("User-Agent", "ze-search/0.1 (+https://github.com/IdioticRemi/ze-search)")
-	req.Header.Set("Accept", "image/*")
+	req.Header.Set("Accept", c.accept)
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, nil, err

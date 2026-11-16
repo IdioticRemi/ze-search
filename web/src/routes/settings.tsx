@@ -357,6 +357,12 @@ function SearchSection() {
         checked={prefs.suggestions}
         onChange={(v) => update({ suggestions: v })}
       />
+      <Switch
+        label="Currency conversion"
+        description="Your server downloads the European Central Bank's daily reference rates when you convert a currency. No search terms or amounts are sent."
+        checked={prefs.currencyRates}
+        onChange={(v) => update({ currencyRates: v })}
+      />
     </Section>
   );
 }

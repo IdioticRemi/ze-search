@@ -1,18 +1,32 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
+import { DEFAULT_PREFS, prefsQuery, ratesQuery } from "../lib/queries";
+import { getRates } from "../lib/api";
 import { SearchBox, type SearchBoxHandle } from "./search-box";
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
+vi.mock("../lib/api", async (original) => ({
+  ...(await original<typeof import("../lib/api")>()),
+  getRates: vi.fn(() => new Promise(() => {})),
+}));
+vi.mock("../lib/instant", async (original) => ({
+  ...(await original<typeof import("../lib/instant")>()),
+  deviceContext: () => ({
+    now: new Date("2026-11-17T12:00:00Z"),
+    timeZone: "Europe/Brussels",
+    locale: "en-US",
+  }),
+}));
 let qc: QueryClient;
 let root: Root;
 let container: HTMLDivElement;
 let frames: FrameRequestCallback[];
 beforeEach(() => {
+  notifyManager.setScheduler(queueMicrotask);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   frames = [];
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
@@ -25,6 +39,9 @@ beforeEach(() => {
   );
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   navigate.mockClear();
+  vi.mocked(getRates)
+    .mockReset()
+    .mockReturnValue(new Promise(() => {}));
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false });
   container = document.createElement("div");
@@ -36,6 +53,8 @@ afterEach(async () => {
   qc.clear();
   container.remove();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0));
 });
 
 test.each(["composing", "Safari 229"])(
@@ -156,6 +175,44 @@ const typeInto = (input: HTMLTextAreaElement, text: string) =>
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+
+test.each(["cached", "loading", "disabled", "failed"])("currency dropdown: %s", async (state) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    suggestions: false,
+    currencyRates: state !== "disabled",
+  });
+  const snapshot = { base: "EUR", date: "2026-11-16", rates: { USD: 1.1014 } };
+  if (state === "cached") qc.setQueryData(ratesQuery.queryKey, snapshot);
+  if (state === "failed") vi.mocked(getRates).mockRejectedValue(new Error("offline"));
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  await typeInto(input, "100 usd to eur");
+  const row = () => container.querySelector("[data-instant]");
+  if (state === "cached") expect(row()?.textContent).toContain("90.79 EUR");
+  else expect(row()).toBeNull();
+  await act(async () => vi.advanceTimersByTime(150));
+  expect(getRates).toHaveBeenCalledTimes(state === "loading" || state === "failed" ? 1 : 0);
+  await typeInto(input, "1000 usd to eur");
+  await act(async () => vi.advanceTimersByTime(150));
+  expect(getRates).toHaveBeenCalledTimes(state === "loading" || state === "failed" ? 1 : 0);
+  if (state === "loading") {
+    await act(async () => qc.setQueryData(ratesQuery.queryKey, snapshot));
+    expect(row()?.textContent).toContain("907.94 EUR");
+    expect(row()?.textContent).toContain("ECB reference rate, 16 Nov 2026");
+  }
+  if (state === "disabled" || state === "failed") expect(row()).toBeNull();
+  await typeInto(input, "cats");
+  expect(row()).toBeNull();
+});
 
 test("an instant answer row appears while typing, arrow keys skip it, and Enter still searches", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

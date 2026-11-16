@@ -145,8 +145,10 @@ type Prefs struct {
 	Suggestions  bool   `json:"suggestions"`
 	// AIOnQuestion: queries ending in "?" get an AI answer automatically
 	// (Kagi-style). Off means AI only runs on demand.
-	AIOnQuestion bool                    `json:"aiOnQuestion"`
-	TagEffects   map[DomainTag]TagEffect `json:"tagEffects"`
+	AIOnQuestion bool `json:"aiOnQuestion"`
+	// CurrencyRates controls on-demand ECB downloads.
+	CurrencyRates bool                    `json:"currencyRates"`
+	TagEffects    map[DomainTag]TagEffect `json:"tagEffects"`
 }
 
 type DomainTag string
@@ -170,6 +172,16 @@ const (
 type DomainTags struct {
 	Domain string      `json:"domain"`
 	Tags   []DomainTag `json:"tags"`
+}
+
+// Rates are the ECB euro foreign exchange reference rates.
+type Rates struct {
+	// Base is always "EUR".
+	Base string `json:"base"`
+	// Date is the ECB's reference date, e.g. "2026-11-16" (the last working day).
+	Date string `json:"date"`
+	// Rates maps ISO 4217 codes to units per euro.
+	Rates map[string]float64 `json:"rates"`
 }
 
 type DomainAction string

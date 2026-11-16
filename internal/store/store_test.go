@@ -61,7 +61,7 @@ func TestPrefsFromOlderVersionsGetDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := s.Prefs(ctx, OwnerID)
-		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" {
+		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates {
 			t.Errorf("prefs = %+v", got)
 		}
 		wantPaywall := api.TagEffectLabel

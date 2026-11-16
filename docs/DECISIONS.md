@@ -183,3 +183,16 @@ otherwise hide outranks lower, raise and label. Effects apply after the shared
 cache on copies, within each page. Images apply hiding only; maps ignore tags.
 AI skips Unreliable sources even when their configured effect is label only,
 and the browser uses the same filtered evidence for its answer cache.
+
+## 2026-11-17: Currency conversion uses ECB reference rates on demand
+
+The server downloads the fixed public ECB daily XML file through `internal/fetch`.
+No queries, amounts or currency pairs are sent. These are reference rates, not
+trading rates; answers always show the ECB date and mark dates over four days
+old as outdated. Unsupported currencies have no fallback source.
+
+Refresh is lazy and singleflight: fresh for six hours, one attempt with a
+five-second timeout, then a thirty-minute back-off on failure. The last good
+snapshot is persisted and remains usable during an outage or restart. There
+is no background polling. Currency conversion defaults on; turning it off
+prevents browser rates requests and server ECB fetches.

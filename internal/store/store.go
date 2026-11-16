@@ -177,7 +177,7 @@ func (s *Store) NextProviderPosition(ctx context.Context) (int, error) {
 // ---- prefs ----
 
 func DefaultPrefs() api.Prefs {
-	return api.Prefs{SafeSearch: 0, Language: "auto", OpenInNewTab: false, Favicons: true, Suggestions: true, AIOnQuestion: true,
+	return api.Prefs{SafeSearch: 0, Language: "auto", OpenInNewTab: false, Favicons: true, Suggestions: true, AIOnQuestion: true, CurrencyRates: true,
 		TagEffects: map[api.DomainTag]api.TagEffect{
 			api.DomainTagPaywall: api.TagEffectLabel, api.DomainTagConsentWall: api.TagEffectLabel,
 			api.DomainTagUnreliable: api.TagEffectLower, api.DomainTagTrusted: api.TagEffectRaise,

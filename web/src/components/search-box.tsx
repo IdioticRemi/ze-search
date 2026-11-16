@@ -16,8 +16,9 @@ import {
 import type { Bang } from "../gen/api";
 import { fetchSuggestions, lookupBang, searchBangs } from "../lib/api";
 import { hasBang } from "../lib/format";
-import { deviceContext, instantAnswer } from "../lib/instant";
-import { usePrefs } from "../lib/queries";
+import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
+import { convert } from "../lib/instant/currency";
+import { prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
 import { Favicon } from "./favicon";
 
 export type SearchBoxHandle = {
@@ -113,7 +114,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
 
   // Computed on every keystroke; never while a bang is active or being typed.
   // On the results page the card already shows the answer to the unedited query.
-  const instant = useMemo(
+  const local = useMemo(
     () =>
       chip ||
       bangMode ||
@@ -124,6 +125,35 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
         : instantAnswer(typed, deviceContext()),
     [typed, chip, bangMode, initial],
   );
+  const currency =
+    local ||
+    chip ||
+    bangMode ||
+    hasBang(typed) ||
+    (initial.trim() !== "" && typed.trim() === initial.trim())
+      ? null
+      : currencyCandidate(typed);
+  const currencyOn = useQuery(prefsQuery).data?.currencyRates === true;
+  // Amount edits reuse one rates query; only a settled currency shape enables it.
+  const currencyShape = useDebounced(currency ? `${currency.from}:${currency.to}` : null, 120);
+  const rates = useQuery({
+    ...ratesQuery,
+    enabled:
+      open && currencyOn && !!currency && currencyShape === `${currency.from}:${currency.to}`,
+  });
+  const conversion =
+    currency && currencyOn && rates.data ? convert(currency, rates.data, deviceContext()) : null;
+  const instant =
+    local ??
+    (conversion?.ok
+      ? conversion.answer
+      : conversion
+        ? {
+            result:
+              "missing" in conversion ? `No ECB rate for ${conversion.missing}` : conversion.error,
+            detail: undefined,
+          }
+        : null);
   // Announce settled answers only, not one per keystroke.
   const announced = useDebounced(
     open && instant ? `= ${instant.result}${instant.detail ? `. ${instant.detail}` : ""}` : "",

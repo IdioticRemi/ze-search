@@ -160,6 +160,10 @@ export interface Prefs {
    * (Kagi-style). Off means AI only runs on demand.
    */
   aiOnQuestion: boolean;
+  /**
+   * CurrencyRates controls on-demand ECB downloads.
+   */
+  currencyRates: boolean;
   tagEffects: { [key: DomainTag]: TagEffect};
 }
 export type DomainTag = string;
@@ -175,6 +179,23 @@ export const TagEffectRaise: TagEffect = "raise";
 export interface DomainTags {
   domain: string;
   tags: DomainTag[];
+}
+/**
+ * Rates are the ECB euro foreign exchange reference rates.
+ */
+export interface Rates {
+  /**
+   * Base is always "EUR".
+   */
+  base: string;
+  /**
+   * Date is the ECB's reference date, e.g. "2026-11-16" (the last working day).
+   */
+  date: string;
+  /**
+   * Rates maps ISO 4217 codes to units per euro.
+   */
+  rates: { [key: string]: number /* float64 */};
 }
 export type DomainAction = string;
 export const DomainActionBlock: DomainAction = "block";
