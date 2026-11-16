@@ -1,3 +1,4 @@
+import { PlaceItem, PlacesEmpty } from "../components/places";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { useHiddenTabs } from "../lib/device";
 import { VERTICALS } from "../lib/verticals";
@@ -61,6 +62,7 @@ export function SearchPage() {
   const prefs = usePrefs();
   const { q, time, page, type } = params;
   const images = type === "images";
+  const maps = type === "maps";
   const available = useAvailableVerticals();
   const hidden = useHiddenTabs();
   const vertical = VERTICALS.find((v) => v.id === (type ?? "web"))!;
@@ -71,7 +73,7 @@ export function SearchPage() {
   // null means a decision still needs data. Any definitive negative releases
   // results immediately; explicit requests don't depend on automatic prefs.
   const explicit = params.ai === "1";
-  const wantsAI = !images && !page && (explicit || isQuestion(q));
+  const wantsAI = !images && !maps && !page && (explicit || isQuestion(q));
   const configKnown = aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
   const autoAllowed = prefsQ.data?.aiOnQuestion;
   const decision =
@@ -92,10 +94,10 @@ export function SearchPage() {
     setPanel({ ...panel, decision });
   }
   const aiDecided = panel.decision !== null;
-  const showAI = aiReady && !images && !page && (panel.decision === true || panel.asked);
+  const showAI = aiReady && !images && !maps && !page && (panel.decision === true || panel.asked);
 
   const query = useQuery({
-    ...searchQuery({ q, page, time }),
+    ...searchQuery({ q, page: maps ? undefined : page, time: maps ? undefined : time, type }),
     enabled: q.trim() !== "" && !images,
     placeholderData: keepPreviousData,
   });
@@ -178,7 +180,7 @@ export function SearchPage() {
                 }
               />
             )}
-            {aiReady && !images && !showAI && !page && data && data.results.length > 0 && (
+            {aiReady && !images && !maps && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
                 onClick={() => setPanel((p) => ({ ...p, asked: true }))}
@@ -268,19 +270,25 @@ export function SearchPage() {
                           onRetry={() => void refetch()}
                           retrying={isFetching}
                         />
+                      ) : maps ? (
+                        <PlacesEmpty q={q} />
                       ) : (
                         <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
                       )
                     ) : (
-                      data.results.map((r) => (
-                        <ResultItem
-                          key={r.id}
-                          result={r}
-                          query={q}
-                          favicons={prefs.favicons}
-                          newTab={prefs.openInNewTab}
-                        />
-                      ))
+                      data.results.map((r) =>
+                        r.kind === "place" && r.place ? (
+                          <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
+                        ) : (
+                          <ResultItem
+                            key={r.id}
+                            result={r}
+                            query={q}
+                            favicons={prefs.favicons}
+                            newTab={prefs.openInNewTab}
+                          />
+                        ),
+                      )
                     )}
 
                     {data.suggestions.length > 0 && (
@@ -304,7 +312,7 @@ export function SearchPage() {
                       </section>
                     )}
 
-                    <Pager q={q} time={time} prev={data.prev} next={data.next} />
+                    {!maps && <Pager q={q} time={time} prev={data.prev} next={data.next} />}
                     {data.results.length > 0 && <DegradedNote items={data.degraded} />}
                   </div>
                 )}

@@ -101,3 +101,14 @@ export function setTabHidden(id: VerticalId, hidden: boolean) {
   else ids.delete(id);
   write("ze.tabs.hidden", JSON.stringify([...ids]));
 }
+
+export type MapsTarget = "device" | "osm" | "google" | "apple";
+export const isAndroid = () => /Android/i.test(navigator.userAgent);
+export const getMapsTarget = (): MapsTarget =>
+  read(
+    "ze.maps",
+    isAndroid() ? ["device", "osm", "google", "apple"] : ["osm", "google", "apple"],
+    isAndroid() ? "device" : "osm",
+  );
+export const setMapsTarget = (target: MapsTarget) => write("ze.maps", target);
+export const useMapsTarget = () => useSyncExternalStore(subscribe, getMapsTarget);

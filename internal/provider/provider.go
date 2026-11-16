@@ -21,6 +21,7 @@ type Vertical = api.Vertical
 const (
 	VerticalWeb    = api.VerticalWeb
 	VerticalImages = api.VerticalImages
+	VerticalMaps   = api.VerticalMaps
 )
 
 // ErrUnsupportedVertical is returned by providers asked for a vertical they

@@ -142,3 +142,14 @@ Plan debated with GPT-6.1 Sol before implementation.
   Android and deep links work; only the open image's original is fetched.
 - **AVIF isn't proxied yet**: it can't be validated as cheaply as the others.
 
+
+## 2026-11-16: Places are text, maps are handed off
+
+Maps answers come from the configured SearXNG's OpenStreetMap services. We
+show names, addresses and hours, then hand off through plain links to the
+device maps app or the preferred maps site. No tiles, photos, routing or
+browser geolocation. The target is device-local. A strict hours parser falls
+back to the unmodified string; status is withheld when the device offset is
+more than 1.5 hours from longitude / 15, since upstream has no time zone.
+For distant places, a weekday-labelled schedule is selected using solar time,
+rather than calling the device weekday “Today” in an unknown place time zone.

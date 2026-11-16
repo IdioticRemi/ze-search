@@ -1,3 +1,4 @@
+import { isAndroid, useMapsTarget, setMapsTarget } from "../lib/device";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { VERTICALS } from "../lib/verticals";
 import { useHiddenTabs, setTabHidden } from "../lib/device";
@@ -195,6 +196,7 @@ export function SettingsPage() {
 function AppearanceSection() {
   const available = useAvailableVerticals();
   const hidden = useHiddenTabs();
+  const mapsTarget = useMapsTarget();
   const theme = useTheme();
   const density = useDensity();
   return (
@@ -224,9 +226,29 @@ function AppearanceSection() {
           key={v.id}
           label={v.label}
           checked={!hidden.includes(v.id)}
+          description={
+            v.id === "maps"
+              ? "Maps searches are answered by OpenStreetMap services through your SearXNG."
+              : undefined
+          }
           onChange={(on) => setTabHidden(v.id, !on)}
         />
       ))}
+      {available.includes("maps") && (
+        <SelectRow
+          label="Open maps in"
+          value={mapsTarget}
+          onChange={(v) => {
+            if (v === "device" || v === "osm" || v === "google" || v === "apple") setMapsTarget(v);
+          }}
+          options={[
+            ...(isAndroid() ? [{ value: "device" as const, label: "Device maps app" }] : []),
+            { value: "osm", label: "OpenStreetMap" },
+            { value: "google", label: "Google Maps" },
+            { value: "apple", label: "Apple Maps" },
+          ]}
+        />
+      )}
       <Segmented<Density>
         label="Density"
         value={density}

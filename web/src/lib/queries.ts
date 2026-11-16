@@ -24,8 +24,11 @@ export const searchQuery = (p: SearchParams) =>
     queryFn: ({ signal }) => fetchSearch(p, signal),
     staleTime: 5 * 60_000,
     gcTime: 30 * 60_000,
+    refetchOnWindowFocus: p.type === "maps" ? false : undefined,
+    refetchOnReconnect: p.type === "maps" ? false : undefined,
     // Be gentle with upstream: only retry pure network blips, never upstream errors.
-    retry: (count, err) => err instanceof ApiError && err.status === 0 && count < 1,
+    retry: (count, err) =>
+      p.type !== "maps" && err instanceof ApiError && err.status === 0 && count < 1,
   });
 
 /** Image results accumulate pages ("Show more") instead of paginating. */

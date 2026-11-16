@@ -154,6 +154,15 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 	if len(first.Results) != 2 || len(blocked.Results) != 1 || p.calls.Load() != 1 {
 		t.Errorf("first=%d blocked=%d calls=%d", len(first.Results), len(blocked.Results), p.calls.Load())
 	}
+	place := res("p1", "openstreetmap.org", "node/1")
+	place.Kind = api.ResultKindPlace
+	p.results = []api.Result{place}
+	s.SetInstances([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
+	req.BlockedDomains = []string{"openstreetmap.org"}
+	places, err := s.Search(ctx, req)
+	if err != nil || len(places.Results) != 1 {
+		t.Fatalf("domain rules filtered places: %+v, %v", places, err)
+	}
 }
 
 func TestCursorsRoundTripPerProvider(t *testing.T) {

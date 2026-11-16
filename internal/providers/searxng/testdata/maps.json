@@ -1,0 +1,275 @@
+{
+  "results": [
+    {
+      "title": "Mayana Bakery",
+      "url": "https://openstreetmap.org/node/13779471500",
+      "osm": {
+        "type": "node",
+        "id": 13779471500
+      },
+      "geojson": {
+        "type": "Point",
+        "coordinates": [
+          3.7266116,
+          51.0445594
+        ]
+      },
+      "address": {
+        "name": "Mayana Bakery",
+        "house_number": "99;101",
+        "road": "Sint-Pietersnieuwstraat",
+        "locality": "Ghent",
+        "postcode": "9000",
+        "country": "Belgium",
+        "country_code": "be"
+      },
+      "data": [
+        {
+          "label": "open days",
+          "key": "opening_hours",
+          "value": "Mo-Sa 11:00-18:00"
+        }
+      ],
+      "links": [],
+      "type": "bakery",
+      "latitude": "51.0445594",
+      "longitude": "3.7266116",
+      "engines": [
+        "photon",
+        "openstreetmap"
+      ]
+    },
+    {
+      "title": "Norman bakery",
+      "url": "https://openstreetmap.org/node/13658591182",
+      "osm": {
+        "type": "node",
+        "id": 13658591182
+      },
+      "geojson": {
+        "type": "Point",
+        "coordinates": [
+          3.7222165,
+          51.0457626
+        ]
+      },
+      "address": {
+        "name": "Norman bakery",
+        "house_number": "9;9A-9E",
+        "road": "Kortrijksepoortstraat",
+        "locality": "Ghent",
+        "postcode": "9000",
+        "country": "Belgium",
+        "country_code": "be"
+      },
+      "data": [
+        {
+          "label": "open days",
+          "key": "opening_hours",
+          "value": "Mo,Th,Fr 07:00-18:00; Sa 07:00-17:00; Su 07:00-14:00; Tu,We off"
+        }
+      ],
+      "links": [],
+      "type": "bakery",
+      "latitude": "51.0457626",
+      "longitude": "3.7222165",
+      "engines": [
+        "photon",
+        "openstreetmap"
+      ]
+    },
+    {
+      "title": "Kultur Bakery",
+      "url": "https://openstreetmap.org/node/9562793369",
+      "osm": {
+        "type": "node",
+        "id": 9562793369
+      },
+      "geojson": {
+        "type": "Point",
+        "coordinates": [
+          3.7243186,
+          51.0523
+        ]
+      },
+      "address": {
+        "name": "Kultur Bakery",
+        "house_number": "8",
+        "road": "Voldersstraat",
+        "locality": "Ghent",
+        "postcode": "9000",
+        "country": "Belgium",
+        "country_code": "be"
+      },
+      "data": [
+        {
+          "label": "open days",
+          "key": "opening_hours",
+          "value": "Tu-Fr 08:30-18:00, Sa 08:00-18:00, Su 08:00-13:00"
+        },
+        {
+          "label": "disabled accessibility",
+          "key": "wheelchair",
+          "value": "no"
+        }
+      ],
+      "links": [
+        {
+          "label": "official website",
+          "url": "https://www.kultur-gent.com/",
+          "url_label": "https://www.kultur-gent.com/"
+        },
+        {
+          "label": "Email",
+          "url": "mailto:hallo@kultur-gent.com",
+          "url_label": "hallo@kultur-gent.com"
+        },
+        {
+          "label": "phone number",
+          "url": "tel:+32 9 430 07 00",
+          "url_label": "+32 9 430 07 00"
+        }
+      ],
+      "type": "bakery",
+      "latitude": "51.0523000",
+      "longitude": "3.7243186",
+      "engines": [
+        "photon",
+        "openstreetmap"
+      ]
+    },
+    {
+      "title": "Ghent, Gent, East Flanders, Flanders, Belgium",
+      "url": "https://openstreetmap.org/relation/897671",
+      "osm": {
+        "type": "relation",
+        "id": 897671
+      },
+      "geojson": {
+        "type": "Point",
+        "coordinates": [
+          3.7250121,
+          51.0538286
+        ]
+      },
+      "address": null,
+      "data": [],
+      "links": [
+        {
+          "label": "official website",
+          "url": "https://stad.gent",
+          "url_label": "https://stad.gent"
+        },
+        {
+          "label": "Wikipedia",
+          "url": "https://en.wikipedia.org/wiki/Ghent",
+          "url_label": "Ghent (en)"
+        },
+        {
+          "label": "Wikidata",
+          "url": "https://wikidata.org/wiki/Q1296",
+          "url_label": "Ghent"
+        }
+      ],
+      "type": "administrative territorial entity",
+      "latitude": 51.0538286,
+      "longitude": 3.7250121,
+      "engines": [
+        "openstreetmap",
+        "photon"
+      ]
+    },
+    {
+      "title": "Polygon fixture",
+      "url": "https://openstreetmap.org/relation/897671",
+      "osm": {
+        "type": "way",
+        "id": 123
+      },
+      "geojson": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              3,
+              51
+            ],
+            [
+              4,
+              51
+            ],
+            [
+              3,
+              51
+            ]
+          ]
+        ]
+      },
+      "address": null,
+      "data": [],
+      "links": [
+        {
+          "label": "official website",
+          "url": "https://stad.gent",
+          "url_label": "https://stad.gent"
+        },
+        {
+          "label": "Wikipedia",
+          "url": "https://en.wikipedia.org/wiki/Ghent",
+          "url_label": "Ghent (en)"
+        },
+        {
+          "label": "Wikidata",
+          "url": "https://wikidata.org/wiki/Q1296",
+          "url_label": "Ghent"
+        }
+      ],
+      "type": "administrative territorial entity",
+      "latitude": "51.05",
+      "longitude": "3.72",
+      "engines": [
+        "openstreetmap",
+        "photon"
+      ]
+    },
+    {
+      "title": "Invalid coordinates",
+      "url": "https://openstreetmap.org/node/13779471500",
+      "osm": {
+        "type": "node",
+        "id": 13779471500
+      },
+      "geojson": {
+        "type": "Point",
+        "coordinates": [
+          3.7266116,
+          51.0445594
+        ]
+      },
+      "address": {
+        "name": "Mayana Bakery",
+        "house_number": "99;101",
+        "road": "Sint-Pietersnieuwstraat",
+        "locality": "Ghent",
+        "postcode": "9000",
+        "country": "Belgium",
+        "country_code": "be"
+      },
+      "data": [
+        {
+          "label": "open days",
+          "key": "opening_hours",
+          "value": "Mo-Sa 11:00-18:00"
+        }
+      ],
+      "links": [],
+      "type": "bakery",
+      "latitude": "NaN",
+      "longitude": "3.7266116",
+      "engines": [
+        "photon",
+        "openstreetmap"
+      ]
+    }
+  ]
+}

@@ -256,7 +256,7 @@ func applyDomainRules(resp *api.SearchResponse, blocked []string) *api.SearchRes
 	cp := *resp
 	cp.Results = make([]api.Result, 0, len(resp.Results))
 	for _, r := range resp.Results {
-		if !isBlocked(r.Host, blocked) {
+		if r.Kind == api.ResultKindPlace || !isBlocked(r.Host, blocked) {
 			cp.Results = append(cp.Results, r)
 		}
 	}

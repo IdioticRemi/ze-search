@@ -2,6 +2,7 @@ package searxng
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,109 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 )
+
+func TestMapsVerticalFixture(t *testing.T) {
+	body, err := os.ReadFile("testdata/maps.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("categories") != "map" || r.URL.Query().Has("time_range") {
+			t.Errorf("wrong map parameters")
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	c, _ := New(Config{URL: srv.URL})
+	resp, err := c.Search(context.Background(), provider.Query{Text: "bakery ghent", Vertical: provider.VerticalMaps, TimeRange: api.TimeRangeWeek})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 5 || resp.Next != "" || resp.Prev != "" {
+		t.Fatalf("response: %+v", resp)
+	}
+	if p := resp.Results[0].Place; p == nil || p.Lat != 51.0445594 || p.Lon != 3.7266116 || p.Address != "Sint-Pietersnieuwstraat 99, 9000 Ghent, Belgium" || p.OpeningHours != "Mo-Sa 11:00-18:00" {
+		t.Fatalf("shop: %+v", p)
+	}
+	if p := resp.Results[2].Place; p.Website != "https://www.kultur-gent.com/" || p.Phone != "+32 9 430 07 00" {
+		t.Fatalf("contacts: %+v", p)
+	}
+	if p := resp.Results[3].Place; p.Lat != 51.0538286 {
+		t.Fatalf("numeric city coordinate: %+v", p)
+	}
+	if resp.Results[4].Place.Lat != 51.05 {
+		t.Fatal("polygon must use latitude, not geometry")
+	}
+}
+
+func TestPlaceAddressOrder(t *testing.T) {
+	for _, tc := range []struct{ country, want string }{
+		{"be", "Main Street 9, 12345 Springfield, Country"},
+		{"de", "Main Street 9, 12345 Springfield, Country"},
+		{"us", "9 Main Street, Springfield 12345, Country"},
+		{"ca", "9 Main Street, Springfield 12345, Country"},
+		{"gb", "9 Main Street, Springfield 12345, Country"},
+		{"ie", "9 Main Street, Springfield 12345, Country"},
+		{"au", "9 Main Street, Springfield 12345, Country"},
+		{"nz", "9 Main Street, Springfield 12345, Country"},
+		{"fr", "9 Main Street, Springfield 12345, Country"},
+	} {
+		t.Run(tc.country, func(t *testing.T) {
+			got := addressLine(mapAddress{Name: "Shop", HouseNumber: "9;9A", Road: "Main Street", Locality: "Springfield", Postcode: "12345", Country: "Country", CountryCode: tc.country})
+			if got != tc.want {
+				t.Fatalf("%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlaceValidation(t *testing.T) {
+	for _, tc := range []struct {
+		lat, lon string
+		valid    bool
+	}{
+		{`"51"`, `3`, true}, {`0`, `0`, true}, {`90`, `180`, true}, {`-90`, `-180`, true},
+		{`null`, `3`, false}, {`"bad"`, `3`, false}, {`"NaN"`, `3`, false}, {`"Inf"`, `3`, false}, {`91`, `3`, false}, {`51`, `181`, false},
+	} {
+		t.Run(tc.lat+tc.lon, func(t *testing.T) {
+			var raw rawResult
+			if err := json.Unmarshal([]byte(`{"title":"Place","latitude":`+tc.lat+`,"longitude":`+tc.lon+`}`), &raw); err != nil {
+				t.Fatal(err)
+			}
+			_, ok := placeResult(raw)
+			if ok != tc.valid {
+				t.Fatalf("valid=%v", ok)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		phone string
+		valid bool
+	}{
+		{"+32 (9) 430-07-00", true}, {"123456", true}, {"12345", false}, {"123456789012345678901", false}, {"javascript:123456", false}, {"123456 ext 3", false},
+	} {
+		if validPhone(tc.phone) != tc.valid {
+			t.Errorf("phone %q", tc.phone)
+		}
+	}
+	var raw rawResult
+	json.Unmarshal([]byte(`{"title":"Place","latitude":51,"longitude":3,"links":[{"url":"javascript:alert(1)","url_label":"javascript:alert(1)"},{"url":"tel:123abc456","url_label":"123abc456"}]}`), &raw)
+	r, _ := placeResult(raw)
+	if r.Place.Website != "" || r.Place.Phone != "" {
+		t.Fatal("unsafe contacts survived")
+	}
+	json.Unmarshal([]byte(`{"title":"Place","latitude":51,"longitude":3,"links":[{"label":"Mastodon","url":"https://social.example/@shop","url_label":"https://social.example/@shop"}]}`), &raw)
+	r, _ = placeResult(raw)
+	if r.Place.Website != "" {
+		t.Fatal("social contact became Website")
+	}
+	first := r.ID
+	raw.Longitude = json.RawMessage(`3.00000001`)
+	r, _ = placeResult(raw)
+	if r.ID != first {
+		t.Fatal("fallback coordinate rounding changed identity")
+	}
+}
 
 func fixtureServer(t *testing.T, status int, body string) *Client {
 	t.Helper()

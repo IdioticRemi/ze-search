@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   params: {
     q: "A question?",
     ai: undefined as "1" | undefined,
-  } as { q: string; ai?: "1"; type?: "images"; img?: string; ip?: string; time?: string },
+  } as { q: string; ai?: "1"; type?: "images" | "maps"; img?: string; ip?: string; time?: string },
   navigate: vi.fn(),
   historyState: {} as { zeViewer?: boolean },
 }));
@@ -487,4 +487,36 @@ test("five tabs scroll as one row and drop time for a target without a time filt
   expect(new URL(links[0].href).searchParams.get("time")).toBe("week");
   expect(scroll).toHaveBeenCalledWith({ inline: "nearest", block: "nearest", behavior: "instant" });
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+});
+
+test("Maps renders places without AI, time filter or pager", async () => {
+  mocks.params = { q: "bakery ghent", type: "maps", ai: "1", time: "week" };
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  qc.setQueryData(searchQuery({ q: "bakery ghent", type: "maps" }).queryKey, {
+    query: "bakery ghent",
+    results: [
+      {
+        id: "p1",
+        kind: "place",
+        title: "Bakery",
+        url: "https://openstreetmap.org/node/1",
+        host: "openstreetmap.org",
+        displayUrl: "",
+        snippet: "",
+        sources: [],
+        place: { lat: 51, lon: 3, address: "Main Street 9" },
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    tookMs: 0,
+    next: "ignored",
+  });
+  await render();
+  expect(container.querySelector("[data-result-link]")?.textContent).toBe("Bakery");
+  expect(container.querySelector('[aria-label="Time range"]')).toBeNull();
+  expect(container.textContent).not.toContain("Next");
+  expectNoPanel();
 });
