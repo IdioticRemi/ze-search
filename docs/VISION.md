@@ -34,6 +34,7 @@ Android; any mainstream browser should work).
 | Next | AI follow-ups (conversation on top of an answer), optionally reading the top pages (through `internal/fetch`) for deeper answers. |
 | ✅ Images | SearXNG images vertical: Web · Images tabs, justified grid with "Show more", URL-driven viewer (keyboard, swipe, Back closes), signed image proxy through `internal/fetch`. |
 | ✅ Site rules | Pin, raise, lower or block sites; owner reputation tags with configurable effects; page-local ranking with Undo. |
+| ✅ Maps | Text places, common opening hours and hand-off to a maps app; no drawn map or geolocation. |
 | Later | News vertical; lenses. |
 | Later | Rich provider integrations with their own result kinds and renderers: YouTube (video), Spotify (track/album, OAuth per user), Crunchyroll (series). |
 | Later | Auth modes `password` and `proxy` for exposure beyond a private tailnet; multi-user profiles; opt-in local history; declarative YAML provider config. |

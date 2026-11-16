@@ -30,7 +30,7 @@ func init() {
 		Type:        Type,
 		Name:        "SearXNG",
 		Description: "Privacy-respecting metasearch engine. Requires the json output format to be enabled.",
-		Verticals:   []string{string(provider.VerticalWeb), string(provider.VerticalImages)},
+		Verticals:   []string{string(provider.VerticalWeb), string(provider.VerticalImages), string(provider.VerticalMaps)},
 	}, func(cfg, _ json.RawMessage) (provider.Provider, error) {
 		var c Config
 		if err := json.Unmarshal(cfg, &c); err != nil {
@@ -79,7 +79,7 @@ func New(c Config) (*Client, error) {
 }
 
 func (c *Client) Verticals() []provider.Vertical {
-	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages}
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalMaps}
 }
 
 // categories maps our verticals to SearXNG categories.
@@ -87,6 +87,7 @@ var categories = map[provider.Vertical]string{
 	"":                      "general",
 	provider.VerticalWeb:    "general",
 	provider.VerticalImages: "images",
+	provider.VerticalMaps:   "map",
 }
 
 func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Response, error) {
@@ -112,7 +113,7 @@ func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Respon
 	if q.Language != "" && q.Language != "auto" {
 		v.Set("language", q.Language)
 	}
-	if q.TimeRange != api.TimeRangeAny {
+	if q.Vertical != provider.VerticalMaps && q.TimeRange != api.TimeRangeAny {
 		v.Set("time_range", string(q.TimeRange))
 	}
 
@@ -122,10 +123,10 @@ func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Respon
 	}
 
 	resp := raw.toResponse(q.Vertical)
-	if len(resp.Results) > 0 && page < 50 {
+	if q.Vertical != provider.VerticalMaps && len(resp.Results) > 0 && page < 50 {
 		resp.Next = strconv.Itoa(page + 1)
 	}
-	if page > 1 {
+	if q.Vertical != provider.VerticalMaps && page > 1 {
 		resp.Prev = strconv.Itoa(page - 1)
 	}
 	return resp, nil
@@ -246,6 +247,24 @@ func (c *Client) getJSON(ctx context.Context, path string, v url.Values, dst any
 // ---- upstream JSON mapping ----
 
 type rawResult struct {
+	Latitude  json.RawMessage `json:"latitude"`
+	Longitude json.RawMessage `json:"longitude"`
+	MapType   string          `json:"type"`
+	Address   mapAddress      `json:"address"`
+	OSM       struct {
+		Type string `json:"type"`
+		ID   int64  `json:"id"`
+	} `json:"osm"`
+	Data []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	} `json:"data"`
+	Links []struct {
+		URL      string `json:"url"`
+		URLLabel string `json:"url_label"`
+		Label    string `json:"label"`
+	} `json:"links"`
+
 	URL           string   `json:"url"`
 	Title         string   `json:"title"`
 	Content       string   `json:"content"`
@@ -284,6 +303,12 @@ func (r *rawResponse) toResponse(v provider.Vertical) *provider.Response {
 		Degraded:    []api.Degraded{},
 	}
 	for _, x := range r.Results {
+		if v == provider.VerticalMaps {
+			if res, ok := placeResult(x); ok {
+				out.Results = append(out.Results, res)
+			}
+			continue
+		}
 		if v == provider.VerticalImages {
 			if res, ok := imageResult(x); ok {
 				out.Results = append(out.Results, res)

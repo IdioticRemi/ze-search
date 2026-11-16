@@ -1,6 +1,7 @@
 export const VERTICALS = [
   { id: "web", label: "Web", time: true },
   { id: "images", label: "Images", time: true },
+  { id: "maps", label: "Maps", time: false },
 ] as const;
 
 export type VerticalId = (typeof VERTICALS)[number]["id"];

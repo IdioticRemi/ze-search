@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   } as {
     q: string;
     ai?: "1";
-    type?: "images";
+    type?: "images" | "maps";
     img?: string;
     ip?: string;
     time?: string;
@@ -1008,3 +1008,42 @@ test("blocking adjacent results from one site focuses the next surviving title",
   await act(async () => frame(0));
   expect(document.activeElement?.textContent).toBe("Result 2");
 });
+
+test.each(["bakery ghent", "1+2", "100 USD to EUR"])(
+  "Maps renders %s without AI, instant answers, time filter or pager",
+  async (q) => {
+    mocks.params = { q, type: "maps", ai: "1", time: "week" };
+    qc.setQueryData(aiConfigQuery.queryKey, config);
+    qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, currencyRates: true });
+    qc.setQueryData(searchQuery({ q, type: "maps" }).queryKey, {
+      hidden: 0,
+      query: q,
+      results: [
+        {
+          id: "p1",
+          kind: "place",
+          title: "Bakery",
+          url: "https://openstreetmap.org/node/1",
+          host: "openstreetmap.org",
+          displayUrl: "",
+          snippet: "",
+          sources: [],
+          place: { lat: 51, lon: 3, address: "Main Street 9" },
+        },
+      ],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      degraded: [],
+      tookMs: 0,
+      next: "ignored",
+    });
+    await render();
+    expect(container.querySelector("[data-result-link]")?.textContent).toBe("Bakery");
+    expect(container.querySelector('[aria-label="Time range"]')).toBeNull();
+    expect(container.textContent).not.toContain("Next");
+    expectNoPanel();
+    expect(getRates).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="Instant answer"]')).toBeNull();
+  },
+);
