@@ -12,6 +12,7 @@ import type {
   ProviderTestResult,
   DomainRule,
   DomainRuleInput,
+  DomainTags,
   ErrorResponse,
   Prefs,
   SearchResponse,
@@ -117,6 +118,10 @@ export const createDomainRule = (r: DomainRuleInput) =>
   request<DomainRule>("/api/domain-rules", { method: "POST", body: JSON.stringify(r) });
 export const deleteDomainRule = (id: number) =>
   request<void>(`/api/domain-rules/${id}`, { method: "DELETE" });
+
+export const listDomainTags = () => request<DomainTags[]>("/api/domain-tags");
+export const putDomainTags = (tags: DomainTags) =>
+  request<DomainTags>("/api/domain-tags", { method: "PUT", body: JSON.stringify(tags) });
 
 export const searchBangs = (q: string, limit = 8, signal?: AbortSignal) =>
   request<Bang[]>(`/api/bangs?q=${encodeURIComponent(q)}&limit=${limit}`, { signal });

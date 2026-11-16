@@ -71,6 +71,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/domain-rules", s.handleListDomainRules)
 	mux.HandleFunc("POST /api/domain-rules", s.handleCreateDomainRule)
 	mux.HandleFunc("DELETE /api/domain-rules/{id}", s.handleDeleteDomainRule)
+	mux.HandleFunc("GET /api/domain-tags", s.handleListDomainTags)
+	mux.HandleFunc("PUT /api/domain-tags", s.handlePutDomainTags)
 	mux.HandleFunc("GET /api/ai/config", s.handleGetAIConfig)
 	mux.HandleFunc("PUT /api/ai/config", s.handlePutAIConfig)
 	mux.HandleFunc("POST /api/ai/models", s.handleAIModels)

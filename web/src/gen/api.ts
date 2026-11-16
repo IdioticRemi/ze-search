@@ -66,6 +66,7 @@ export interface Result {
   published?: string /* RFC3339 */;
   sources: Source[];
   rule?: DomainAction;
+  tags?: DomainTag[];
   /**
    * OriginalIndex lets optimistic rule changes use the same page positions as the server.
    */
@@ -159,6 +160,21 @@ export interface Prefs {
    * (Kagi-style). Off means AI only runs on demand.
    */
   aiOnQuestion: boolean;
+  tagEffects: { [key: DomainTag]: TagEffect};
+}
+export type DomainTag = string;
+export const DomainTagPaywall: DomainTag = "paywall";
+export const DomainTagConsentWall: DomainTag = "consent-wall";
+export const DomainTagUnreliable: DomainTag = "unreliable";
+export const DomainTagTrusted: DomainTag = "trusted";
+export type TagEffect = string;
+export const TagEffectLabel: TagEffect = "label";
+export const TagEffectLower: TagEffect = "lower";
+export const TagEffectHide: TagEffect = "hide";
+export const TagEffectRaise: TagEffect = "raise";
+export interface DomainTags {
+  domain: string;
+  tags: DomainTag[];
 }
 export type DomainAction = string;
 export const DomainActionBlock: DomainAction = "block";

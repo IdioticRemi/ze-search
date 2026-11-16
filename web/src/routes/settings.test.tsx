@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
-import { createDomainRule, deleteDomainRule } from "../lib/api";
+import { createDomainRule, deleteDomainRule, putDomainTags, putPrefs } from "../lib/api";
 import { SettingsPage } from "./settings";
 
 vi.mock("../lib/device", async (importOriginal) => ({
@@ -22,6 +22,9 @@ vi.mock("../lib/api", async (importOriginal) => ({
   getVerticals: () => new Promise(() => {}),
 
   createDomainRule: vi.fn(),
+  listDomainTags: vi.fn(() => Promise.resolve([])),
+  putDomainTags: vi.fn(),
+  putPrefs: vi.fn(async (prefs) => prefs),
   listDomainRules: () => new Promise(() => {}),
   deleteDomainRule: vi.fn(() => Promise.reject(new Error("offline"))),
   deleteCustomBang: vi.fn(() => Promise.reject(new Error("offline"))),
@@ -277,4 +280,91 @@ test("site rules can be added with an action, changed and removed", async () => 
   );
   expect(deleteDomainRule).toHaveBeenCalledWith(1, expect.anything());
   expect(container.textContent).toContain("Saved");
+});
+
+test.each([
+  ["Paywall", ["Label only", "Lower", "Hide"]],
+  ["Cookie wall", ["Label only", "Lower", "Hide"]],
+  ["Unreliable", ["Label only", "Lower", "Hide"]],
+  ["Trusted", ["Label only", "Raise"]],
+] as const)("%s effects offer only allowed choices", async (label, choices) => {
+  await render();
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="' + label + ' effect"]')!.click(),
+  );
+  expect([...document.querySelectorAll('[role="option"]')].map((e) => e.textContent)).toEqual(
+    choices,
+  );
+});
+test("tag effects save and invalidate browser search pages", async () => {
+  qc.setQueryData(["search", "cached"], { results: [] });
+  await render();
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Paywall effect"]')!.click(),
+  );
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((e) => e.textContent === "Hide")!
+      .click(),
+  );
+  expect(putPrefs).toHaveBeenCalled();
+  expect(qc.getQueryData<typeof DEFAULT_PREFS>(prefsQuery.queryKey)?.tagEffects.paywall).toBe(
+    "hide",
+  );
+  expect(qc.getQueryData(["search", "cached"])).toBeUndefined();
+});
+test("typing a domain tags it, preserves existing notes, and supports adding and removing tags", async () => {
+  qc.setQueryData(["domain-tags"], [{ domain: "example.com", tags: ["consent-wall"] }]);
+  vi.mocked(putDomainTags).mockImplementation(async (input) => ({
+    ...input,
+    domain: "example.com",
+  }));
+  await render();
+  const input = container.querySelector<HTMLInputElement>("#tag-domain")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "https://www.example.com/article",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () =>
+    input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+  expect(putDomainTags).toHaveBeenCalledWith(
+    { domain: "https://www.example.com/article", tags: ["consent-wall", "paywall"] },
+    expect.anything(),
+  );
+  expect(container.querySelector('[aria-label="Remove Paywall from example.com"]')).not.toBeNull();
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Add tag to example.com"]')!.click(),
+  );
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((e) => e.textContent === "Trusted")!
+      .click(),
+  );
+  expect(qc.getQueryData(["domain-tags"])).toEqual([
+    { domain: "example.com", tags: ["consent-wall", "paywall", "trusted"] },
+  ]);
+  for (const label of ["Cookie wall", "Paywall", "Trusted"])
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Remove ' + label + ' from example.com"]')!
+        .click(),
+    );
+  expect(qc.getQueryData(["domain-tags"])).toEqual([]);
+  expect(container.textContent).toContain("No tagged sites yet.");
+});
+test("failed tag saves preserve the existing site notes", async () => {
+  qc.setQueryData(["domain-tags"], [{ domain: "example.com", tags: ["trusted"] }]);
+  vi.mocked(putDomainTags).mockRejectedValue(new Error("offline"));
+  await render();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Remove Trusted from example.com"]')!
+      .click(),
+  );
+  expect(container.textContent).toContain("Couldn't save site tags.");
+  expect(qc.getQueryData(["domain-tags"])).toEqual([{ domain: "example.com", tags: ["trusted"] }]);
 });

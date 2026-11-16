@@ -215,6 +215,94 @@ func TestSearchAPIAppliesDomainRulesAndCaches(t *testing.T) {
 	if w := do(h, "GET", "/api/search", "", nil); w.Code != 400 {
 		t.Errorf("missing q: %d", w.Code)
 	}
+	t.Run("tag effects after cache", func(t *testing.T) {
+		h, fp, _ := newTestServer(t)
+		for _, tt := range []struct {
+			effect    string
+			wantFirst string
+			hidden    int
+		}{
+			{"label", "a.example.com", 0}, {"lower", "blocked.org", 0}, {"hide", "blocked.org", 1}, {"label", "a.example.com", 0},
+		} {
+			w := do(h, "PUT", "/api/domain-tags", `{"domain":"example.com","tags":["paywall"]}`, sameOriginHdr)
+			if w.Code != 200 {
+				t.Fatal(w.Body)
+			}
+			w = do(h, "PUT", "/api/prefs", `{"language":"auto","tagEffects":{"paywall":"`+tt.effect+`"}}`, sameOriginHdr)
+			if w.Code != 200 {
+				t.Fatal(w.Body)
+			}
+			w = do(h, "GET", "/api/search?q=hello", "", nil)
+			var got api.SearchResponse
+			json.Unmarshal(w.Body.Bytes(), &got)
+			if got.Hidden != tt.hidden || got.Results[0].Host != tt.wantFirst {
+				t.Fatalf("response=%+v", got)
+			}
+			for _, r := range got.Results {
+				if r.Host == "a.example.com" && (len(r.Tags) != 1 || r.Tags[0] != api.DomainTagPaywall) {
+					t.Fatalf("tags=%+v", r)
+				}
+			}
+			if fp.calls != 1 {
+				t.Fatal("changing effects purged search cache")
+			}
+		}
+	})
+}
+
+func TestDomainTagsAndEffectsAPI(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	for _, tt := range []struct {
+		body string
+		code int
+	}{
+		{`{"domain":"https://www.example.com/path","tags":["paywall","paywall"]}`, 200},
+		{`{"domain":"a.example","tags":["trusted","consent-wall"]}`, 200},
+		{`{"domain":"bad host","tags":["trusted"]}`, 400},
+		{`{"domain":"example.com","tags":["unknown"]}`, 400},
+		{`{"domain":"example.com","tags":["trusted","unreliable"]}`, 400},
+		{`{"domain":"example.com","tags":["unreliable","trusted"]}`, 400},
+	} {
+		if w := do(h, "PUT", "/api/domain-tags", tt.body, sameOriginHdr); w.Code != tt.code {
+			t.Errorf("%s: %d %s", tt.body, w.Code, w.Body)
+		}
+	}
+	w := do(h, "GET", "/api/domain-tags", "", nil)
+	var tags []api.DomainTags
+	json.Unmarshal(w.Body.Bytes(), &tags)
+	if w.Code != 200 || len(tags) != 2 || tags[0].Domain != "a.example" || tags[1].Domain != "example.com" || len(tags[1].Tags) != 1 {
+		t.Fatalf("tags=%+v code=%d", tags, w.Code)
+	}
+	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"example.com","tags":[]}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	w = do(h, "GET", "/api/domain-tags", "", nil)
+	json.Unmarshal(w.Body.Bytes(), &tags)
+	if len(tags) != 1 {
+		t.Fatal(tags)
+	}
+	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"example.com","tags":["trusted"]}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
+		t.Errorf("cross-site: %d", w.Code)
+	}
+	for _, tag := range []string{"paywall", "consent-wall", "unreliable", "trusted", "unknown"} {
+		for _, effect := range []string{"label", "lower", "hide", "raise", "unknown"} {
+			want := 400
+			if tag != "unknown" && (effect == "label" || tag == "trusted" && effect == "raise" || tag != "trusted" && (effect == "lower" || effect == "hide")) {
+				want = 200
+			}
+			w := do(h, "PUT", "/api/prefs", `{"language":"auto","tagEffects":{"`+tag+`":"`+effect+`"}}`, sameOriginHdr)
+			if w.Code != want {
+				t.Fatalf("%s/%s: %d %s", tag, effect, w.Code, w.Body)
+			}
+			if want == 200 {
+				var p api.Prefs
+				json.Unmarshal(w.Body.Bytes(), &p)
+				if len(p.TagEffects) != 4 || p.TagEffects[api.DomainTag(tag)] != api.TagEffect(effect) {
+					t.Fatal(p)
+				}
+			}
+		}
+	}
 }
 
 func TestImageSearchIsProxied(t *testing.T) {
@@ -425,6 +513,17 @@ func TestAIAnswerSSE(t *testing.T) {
 		if !strings.Contains(out, `"n":1,"title":"B"`) {
 			t.Errorf("AI sources not reranked: %s", out)
 		}
+	}
+	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"blocked.org","tags":["unreliable"]}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	// The explicit pin still ranks B first, but AI must skip it even with label-only effects.
+	if w := do(h, "PUT", "/api/prefs", `{"language":"auto","tagEffects":{"unreliable":"label"}}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	w := do(h, "GET", "/api/ai/answer?q=hello%3F", "", nil)
+	if out := w.Body.String(); !strings.Contains(out, `"n":1,"title":"A"`) || strings.Contains(out, `"title":"B"`) {
+		t.Fatalf("unreliable evidence was used: %s", out)
 	}
 }
 

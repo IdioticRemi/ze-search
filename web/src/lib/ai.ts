@@ -21,7 +21,12 @@ export type AnswerState =
 // Match the server's first eight sources, including evidence that can change
 // without changing the result URLs. This stays only in the in-memory cache.
 export const aiEvidence = (results: Result[]) =>
-  JSON.stringify(results.slice(0, 8).map(({ url, title, snippet }) => [url, title, snippet]));
+  JSON.stringify(
+    results
+      .filter((r) => !r.tags?.includes("unreliable"))
+      .slice(0, 8)
+      .map(({ url, title, snippet }) => [url, title, snippet]),
+  );
 
 // Finished answers live in the query cache (bounded by gcTime, keyed by URL,
 // model and evidence) so back/forward re-renders instantly. They are dropped together

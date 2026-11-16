@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
-import { createDomainRule, deleteDomainRule, fetchSearch } from "../lib/api";
+import { createDomainRule, deleteDomainRule, fetchSearch, putDomainTags } from "../lib/api";
 import type { SearchResponse } from "../gen/api";
 import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
 import { VerticalTabs } from "../components/vertical-tabs";
@@ -62,6 +62,8 @@ vi.mock("../lib/api", async (importOriginal) => {
     fetchSearch: vi.fn(() =>
       Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
     ),
+    listDomainTags: vi.fn(() => Promise.resolve([])),
+    putDomainTags: vi.fn(),
     listDomainRules: vi.fn(() => Promise.resolve([])),
     createDomainRule: vi.fn(),
     deleteDomainRule: vi.fn(() => Promise.resolve()),
@@ -767,4 +769,167 @@ test("a new search clears rule feedback and returning does not revive Undo", asy
   await render();
   expect(container.textContent).not.toContain("Pinned site5.com");
   expect(container.querySelector("[data-rule-status]")).toBeNull();
+});
+
+test.each(["paywall", "consent-wall", "unreliable", "trusted"])(
+  "tag %s updates labels and effects, stays open and supports Undo",
+  async (tag) => {
+    ruleResults();
+    vi.mocked(putDomainTags).mockImplementation(async (tags) => tags);
+    await render();
+    await openSiteMenu();
+    const labels = {
+      paywall: "Paywall",
+      "consent-wall": "Cookie wall",
+      unreliable: "Unreliable",
+      trusted: "Trusted",
+    };
+    const checkbox = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
+      (e) => e.textContent === labels[tag as keyof typeof labels],
+    )!;
+    await act(async () => checkbox.click());
+    expect(putDomainTags).toHaveBeenCalledWith({ domain: "site5.com", tags: [tag] });
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(checkbox.getAttribute("aria-checked")).toBe("true");
+    const result = [...container.querySelectorAll("[data-result]")].find((r) =>
+      r.textContent?.includes("site5.com"),
+    )!;
+    expect(result.textContent).toContain(labels[tag as keyof typeof labels]);
+    expect(container.textContent).toContain(
+      "Tagged site5.com as " + labels[tag as keyof typeof labels],
+    );
+    if (tag === "unreliable")
+      expect([...container.querySelectorAll("[data-result-link]")].at(-1)?.textContent).toBe(
+        "Result 5",
+      );
+    if (tag === "trusted")
+      expect([...container.querySelectorAll("[data-result-link]")][1].textContent).toBe("Result 5");
+    await act(async () =>
+      checkbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    );
+    await act(async () =>
+      [...container.querySelectorAll<HTMLButtonElement>("button")]
+        .find((b) => b.textContent === "Undo")!
+        .click(),
+    );
+    expect(putDomainTags).toHaveBeenLastCalledWith({ domain: "site5.com", tags: [] });
+    expect(qc.getQueryData(["domain-tags"])).toEqual([]);
+  },
+);
+test("tag hide keeps the menu open, counts removals and can be toggled back", async () => {
+  ruleResults();
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    tagEffects: { ...DEFAULT_PREFS.tagEffects, paywall: "hide" },
+  });
+  vi.mocked(putDomainTags).mockImplementation(async (tags) => tags);
+  await render();
+  await openSiteMenu();
+  const checkbox = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')!;
+  await act(async () => checkbox.click());
+  expect(container.querySelectorAll("[data-result-link]")).toHaveLength(6);
+  expect(container.textContent).toContain("1 results hidden by your site rules.");
+  expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  await act(async () => checkbox.click());
+  expect(container.querySelectorAll("[data-result-link]")).toHaveLength(7);
+  expect(container.textContent).not.toContain("results hidden by your site rules.");
+});
+test("contradictory tags clear each other and failed tag saves roll back", async () => {
+  ruleResults();
+  qc.setQueryData(["domain-tags"], [{ domain: "site5.com", tags: ["unreliable"] }]);
+  let reject!: (reason: Error) => void;
+  vi.mocked(putDomainTags).mockImplementation(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  await render();
+  await openSiteMenu();
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')]
+      .find((e) => e.textContent === "Trusted")!
+      .click(),
+  );
+  expect(qc.getQueryData(["domain-tags"])).toEqual([{ domain: "site5.com", tags: ["trusted"] }]);
+  await act(async () => reject(new Error("offline")));
+  expect(qc.getQueryData(["domain-tags"])).toEqual([{ domain: "site5.com", tags: ["unreliable"] }]);
+  expect(container.textContent).toContain("Couldn't save tags for site5.com");
+});
+test.each([
+  [undefined, false],
+  [undefined, true],
+  ["images", false],
+  ["images", true],
+] as const)("%s announces completely hidden pages (degraded: %s)", async (type, degraded) => {
+  ruleResults();
+  mocks.params.type = type;
+  const response = {
+    query: mocks.params.q,
+    results: [],
+    hidden: 3,
+    next: "more",
+    tookMs: 0,
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: degraded ? [{ provider: "Fixture", reason: "Timeout" }] : [],
+  };
+  const key = type ? imageSearchQuery(mocks.params).queryKey : searchQuery(mocks.params).queryKey;
+  qc.setQueryData(key, type ? { pages: [response], pageParams: [""] } : response);
+  await render();
+  expect(container.textContent).toContain("Results were hidden by your site rules.");
+  expect(container.textContent).toContain("3 results hidden by your site rules.");
+  expect(container.textContent).not.toContain("Try fewer");
+  if (type === "images") {
+    const more = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("Show more"),
+    );
+    expect(more).toBeDefined();
+    expect(fetchSearch).not.toHaveBeenCalled();
+    await act(async () => more!.click());
+    expect(fetchSearch).toHaveBeenCalledWith(
+      { q: mocks.params.q, time: undefined, type: "images", page: "more" },
+      expect.anything(),
+    );
+  }
+});
+test("metadata shows at most two tags, with remaining tags available to screen readers", async () => {
+  ruleResults();
+  const key = searchQuery(mocks.params).queryKey;
+  const page = qc.getQueryData<SearchResponse>(key)!;
+  qc.setQueryData(key, {
+    ...page,
+    results: [{ ...page.results[0], tags: ["paywall", "consent-wall", "trusted"] }],
+  });
+  await render();
+  expect(container.textContent).toContain("Paywall");
+  expect(container.textContent).toContain("Cookie wall");
+  expect(container.textContent).toContain("+1");
+  expect(container.querySelector("[data-result] .sr-only")?.textContent).toBe("Trusted");
+});
+
+test("blocking adjacent results from one site focuses the next surviving title", async () => {
+  ruleResults();
+  const key = searchQuery(mocks.params).queryKey;
+  const page = qc.getQueryData<SearchResponse>(key)!;
+  qc.setQueryData(key, {
+    ...page,
+    results: page.results.map((r, i) => (i < 2 ? { ...r, host: "same.com" } : r)),
+  });
+  vi.mocked(createDomainRule).mockImplementation(() => new Promise(() => {}));
+  let frame!: FrameRequestCallback;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frame = callback;
+    return 1;
+  });
+  await render();
+  await openSiteMenu(0);
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      .find((e) => e.textContent === "Block")!
+      .click(),
+  );
+  await act(async () => frame(0));
+  expect(document.activeElement?.textContent).toBe("Result 2");
 });

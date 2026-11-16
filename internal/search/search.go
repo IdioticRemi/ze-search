@@ -99,7 +99,9 @@ type Request struct {
 	SafeSearch int
 	TimeRange  api.TimeRange
 	// Rules apply to copies after the shared cache.
-	Rules []api.DomainRule
+	Rules      []api.DomainRule
+	Tags       []api.DomainTags
+	TagEffects map[api.DomainTag]api.TagEffect
 }
 
 func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, error) {
@@ -257,6 +259,10 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 	for _, rule := range req.Rules {
 		rules[rule.Domain] = rule.Action
 	}
+	tags := make(map[string][]api.DomainTag, len(req.Tags))
+	for _, site := range req.Tags {
+		tags[site.Domain] = site.Tags
+	}
 	cp := *resp
 	cp.Hidden = 0
 	cp.Results = make([]api.Result, 0, len(resp.Results))
@@ -269,11 +275,14 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 	for i, r := range resp.Results {
 		r.OriginalIndex = &i
 		var action api.DomainAction
+		collected := map[api.DomainTag]bool{}
 		// Walk from the host towards its parents: the longest match wins.
 		for host := r.Host; host != ""; {
-			if a, ok := rules[host]; ok {
+			if a, ok := rules[host]; ok && action == "" {
 				action = a
-				break
+			}
+			for _, tag := range tags[host] {
+				collected[tag] = true
 			}
 			_, rest, ok := strings.Cut(host, ".")
 			if !ok {
@@ -281,14 +290,39 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 			}
 			host = rest
 		}
+		r.Rule = action
+		r.Tags = nil
+		strongest := 0
+		for _, tag := range []api.DomainTag{api.DomainTagPaywall, api.DomainTagConsentWall, api.DomainTagUnreliable, api.DomainTagTrusted} {
+			if !collected[tag] {
+				continue
+			}
+			r.Tags = append(r.Tags, tag)
+			effect := req.TagEffects[tag]
+			strength := map[api.TagEffect]int{api.TagEffectHide: 3, api.TagEffectLower: 2, api.TagEffectRaise: 1}[effect]
+			if strength > strongest {
+				strongest = strength
+			}
+		}
+		if action == "" {
+			switch strongest {
+			case 3:
+				action = api.DomainActionBlock
+			case 2:
+				action = api.DomainActionLower
+			case 1:
+				action = api.DomainActionRaise
+			}
+		}
 		if action == api.DomainActionBlock {
 			cp.Hidden++
 			continue
 		}
 		if req.Vertical == provider.VerticalImages {
 			action = ""
+			r.Rule = ""
+			r.Tags = nil
 		}
-		r.Rule = action
 		item := ranked{result: r, tier: 1, key: float64(i)}
 		switch action {
 		case api.DomainActionPin:

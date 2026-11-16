@@ -11,8 +11,9 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import type { Answer, Degraded, Infobox, Result, DomainAction } from "../gen/api";
+import type { Answer, Degraded, Infobox, Result } from "../gen/api";
 import { SiteMenu } from "./site-menu";
+import { SiteTags } from "./site-tags";
 import { formatPublished, highlight } from "../lib/format";
 import type { InstantAnswer } from "../lib/instant";
 import { linkProps } from "../lib/links";
@@ -28,15 +29,11 @@ export function ResultItem({
   query,
   favicons,
   newTab,
-  onRuleChange,
-  rulePending = false,
 }: {
   result: Result;
   query: string;
   favicons: boolean;
   newTab: boolean;
-  onRuleChange?: (domain: string, action?: DomainAction) => void;
-  rulePending?: boolean;
 }) {
   const [showSources, setShowSources] = useState(false);
   const sourcesId = useId();
@@ -62,6 +59,7 @@ export function ResultItem({
         <div className="mb-1 flex min-w-0 items-center gap-2 text-[0.8125rem] leading-[1.125rem]">
           <Favicon host={result.host} enabled={favicons} size="sm" />
           <span className="min-w-0 truncate font-medium text-fg-soft">{result.host}</span>
+          <SiteTags tags={result.tags} />
           {result.rule &&
             result.rule !== "block" &&
             (() => {
@@ -89,14 +87,7 @@ export function ResultItem({
               {`${src.length} sources`}
             </button>
           )}
-          {onRuleChange && (
-            <SiteMenu
-              result={result}
-              query={query}
-              disabled={rulePending}
-              onChange={onRuleChange}
-            />
-          )}
+          <SiteMenu result={result} />
         </div>
         <h2 className="text-[1.125rem] leading-[1.5625rem] font-medium text-pretty sm:text-[1.25rem] sm:leading-[1.6875rem]">
           <a
@@ -296,6 +287,18 @@ export function DegradedNote({ items }: { items: Degraded[] }) {
     <p className="flex items-start gap-2 text-[0.8rem] text-muted">
       <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
       <span>Some sources didn't respond: {degradedNames(items)}.</span>
+    </p>
+  );
+}
+
+export function HiddenResultsNote({ hidden }: { hidden: number }) {
+  if (!hidden) return null;
+  return (
+    <p className="text-sm text-muted">
+      {hidden} results hidden by your site rules.{" "}
+      <a href="/settings#domains" className="text-link hover:underline">
+        Site rules
+      </a>
     </p>
   );
 }
