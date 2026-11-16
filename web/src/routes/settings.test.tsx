@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
 import { createDomainRule, deleteDomainRule, putDomainTags, putPrefs } from "../lib/api";
 import { SettingsPage } from "./settings";
-import { putPrefs } from "../lib/api";
 
 vi.mock("../lib/device", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/device")>()),
@@ -25,7 +24,6 @@ vi.mock("../lib/api", async (importOriginal) => ({
   createDomainRule: vi.fn(),
   listDomainTags: vi.fn(() => Promise.resolve([])),
   putDomainTags: vi.fn(),
-  putPrefs: vi.fn(async (prefs) => prefs),
   listDomainRules: () => new Promise(() => {}),
   putPrefs: vi.fn(async (prefs: import("../gen/api").Prefs) => prefs),
   deleteDomainRule: vi.fn(() => Promise.reject(new Error("offline"))),
