@@ -15,6 +15,8 @@ import type { SearchResponse } from "../gen/api";
 import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { SearchPage } from "./search";
+import { setTabHidden } from "../lib/device";
+import { verticalsQuery } from "../lib/available-verticals";
 
 const mocks = vi.hoisted(() => ({
   params: {
@@ -1047,3 +1049,164 @@ test.each(["bakery ghent", "1+2", "100 USD to EUR"])(
     expect(container.querySelector('[aria-label="Instant answer"]')).toBeNull();
   },
 );
+
+const placeResponse: SearchResponse = {
+  query: "bakery ghent",
+  results: [
+    {
+      id: "p1",
+      kind: "place",
+      title: "Local bakery",
+      url: "https://openstreetmap.org/node/1",
+      host: "openstreetmap.org",
+      displayUrl: "",
+      snippet: "",
+      sources: [],
+      place: { lat: 51, lon: 3, address: "Main Street 9" },
+    },
+  ],
+  answers: [],
+  corrections: [],
+  suggestions: [],
+  degraded: [],
+  tookMs: 0,
+};
+const emptyResponse: SearchResponse = { ...placeResponse, results: [] };
+
+test.each([
+  { q: "bakery ghent", off: false, ai: false, available: true, request: true },
+  { q: "rust lifetimes", off: false, ai: false, available: true, request: false },
+  { q: "bakery ghent", off: true, ai: false, available: true, request: false },
+  { q: "bakery ghent", off: false, ai: true, available: true, request: false },
+  { q: "bakery ghent", off: false, ai: false, available: false, request: false },
+])("local card request conditions: %j", async ({ q, off, ai, available, request }) => {
+  mocks.params = { q, ai: ai ? "1" : undefined };
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, placesInWeb: !off });
+  qc.setQueryData(verticalsQuery.queryKey, available ? ["web", "images", "maps"] : ["web"]);
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  qc.setQueryData(searchQuery({ q }).queryKey, emptyResponse);
+  vi.mocked(fetchSearch).mockResolvedValue(placeResponse);
+  await act(async () => setTabHidden("maps", true));
+  await render();
+  const mapsCalls = vi.mocked(fetchSearch).mock.calls.filter(([p]) => p.type === "maps");
+  expect(mapsCalls.length > 0).toBe(request);
+  expect(container.querySelector('[aria-label="Places"]') !== null).toBe(request);
+  if (request) {
+    expect(container.textContent).toContain("Local bakery");
+    expect(container.textContent).toContain("Directions");
+    expect(container.querySelector('[aria-label="Places"] [data-result-link]')).toBeNull();
+  }
+});
+
+test("empty lookup removes the reserved slot before web results arrive", async () => {
+  mocks.params = { q: "bakery ghent" };
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "maps"]);
+  let finishMaps!: (response: SearchResponse) => void;
+  vi.mocked(fetchSearch).mockImplementation((p) =>
+    p.type === "maps"
+      ? new Promise((resolve) => {
+          finishMaps = resolve;
+        })
+      : new Promise(() => {}),
+  );
+  await render();
+  expect(container.querySelector('[aria-label="Places"]')?.className).toContain("h-56");
+  expect(container.querySelector('[aria-label="Finding places"]')).not.toBeNull();
+  await act(async () => finishMaps(emptyResponse));
+  expect(container.querySelector('[aria-label="Places"]')).toBeNull();
+  expect(container.textContent).not.toContain("No results for");
+});
+
+test("place layout times out without cancelling the Maps cache request", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-11-16T12:00:00Z"));
+  try {
+    mocks.params = { q: "bakery ghent" };
+    qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+    qc.setQueryData(verticalsQuery.queryKey, ["web", "maps"]);
+    qc.setQueryData(searchQuery({ q: mocks.params.q }).queryKey, emptyResponse);
+    let finishMaps!: (response: SearchResponse) => void;
+    vi.mocked(fetchSearch).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishMaps = resolve;
+        }),
+    );
+    await render();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2499);
+    });
+    expect(container.querySelector('[aria-label="Places"]')).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(container.querySelector('[aria-label="Places"]')).toBeNull();
+    await act(async () => finishMaps(placeResponse));
+    expect(qc.getQueryData(searchQuery({ q: mocks.params.q, type: "maps" }).queryKey)).toEqual(
+      placeResponse,
+    );
+    expect(container.querySelector('[aria-label="Places"]')).toBeNull();
+    mocks.params = { q: "bakery ghent", type: "maps" };
+    await render();
+    mocks.params = { q: "bakery ghent" };
+    await render();
+    expect(container.querySelector('[aria-label="Places"]')).not.toBeNull();
+    expect(vi.mocked(fetchSearch).mock.calls.filter(([p]) => p.type === "maps")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("page two and unresolved preferences never start a Maps lookup", async () => {
+  mocks.params = { q: "bakery ghent" };
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "maps"]);
+  qc.setQueryData(searchQuery({ q: mocks.params.q }).queryKey, emptyResponse);
+  await render();
+  expect(vi.mocked(fetchSearch).mock.calls.filter(([p]) => p.type === "maps")).toHaveLength(0);
+  await act(async () =>
+    qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, placesInWeb: false }),
+  );
+  expect(vi.mocked(fetchSearch).mock.calls.filter(([p]) => p.type === "maps")).toHaveLength(0);
+  mocks.params = { q: "bakery ghent", page: "second" };
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(searchQuery(mocks.params).queryKey, emptyResponse);
+  await render();
+  expect(vi.mocked(fetchSearch).mock.calls.filter(([p]) => p.type === "maps")).toHaveLength(0);
+  expect(container.querySelector('[aria-label="Places"]')).toBeNull();
+});
+
+test("failed Maps lookup is silent and never retries", async () => {
+  mocks.params = { q: "bakery ghent" };
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "maps"]);
+  qc.setQueryData(searchQuery({ q: mocks.params.q }).queryKey, emptyResponse);
+  vi.mocked(fetchSearch).mockRejectedValue(new Error("maps unavailable"));
+  await render();
+  expect(vi.mocked(fetchSearch).mock.calls.filter(([p]) => p.type === "maps")).toHaveLength(1);
+  expect(container.querySelector('[aria-label="Places"]')).toBeNull();
+  expect(container.textContent).not.toContain("maps unavailable");
+  expectResults();
+});
+
+test("an old in-flight place lookup cannot populate a new query", async () => {
+  mocks.params = { q: "bakery ghent" };
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "maps"]);
+  qc.setQueryData(searchQuery(mocks.params).queryKey, emptyResponse);
+  let finishOld!: (response: SearchResponse) => void;
+  vi.mocked(fetchSearch).mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishOld = resolve;
+      }),
+  );
+  await render();
+  mocks.params = { q: "rust lifetimes" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, emptyResponse);
+  await render();
+  await act(async () => finishOld(placeResponse));
+  expect(container.querySelector('[aria-label="Places"]')).toBeNull();
+  expect(container.textContent).not.toContain("Local bakery");
+  expect(vi.mocked(fetchSearch).mock.calls.filter(([p]) => p.type === "maps")).toHaveLength(1);
+});

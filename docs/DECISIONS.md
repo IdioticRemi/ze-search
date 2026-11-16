@@ -207,3 +207,13 @@ back to the unmodified string; status is withheld when the device offset is
 more than 1.5 hours from longitude / 15, since upstream has no time zone.
 For distant places, a weekday-labelled schedule is selected using solar time,
 rather than calling the device weekday “Today” in an unknown place time zone.
+
+## 2026-11-16: Conservative place cards for local web queries
+
+A pure client classifier recognises short proximity, address and venue-plus-place
+queries and vetoes quoted, scoped, question and technical queries. Only these
+queries, with the owner’s places preference on, incur a cached Maps lookup.
+Cards use the side column at xl and a fixed 224px slot below xl from the first
+render. Empty/error lookups remove the slot; this one shift is accepted when
+web results won the race. After 2.5 seconds following web results, layout gives
+up but the request finishes into the shared Maps-tab cache. AI replaces the card.

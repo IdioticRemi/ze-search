@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
 import { createDomainRule, deleteDomainRule, putDomainTags, putPrefs } from "../lib/api";
 import { SettingsPage } from "./settings";
+import { putPrefs } from "../lib/api";
 
 vi.mock("../lib/device", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/device")>()),
@@ -26,6 +27,7 @@ vi.mock("../lib/api", async (importOriginal) => ({
   putDomainTags: vi.fn(),
   putPrefs: vi.fn(async (prefs) => prefs),
   listDomainRules: () => new Promise(() => {}),
+  putPrefs: vi.fn(async (prefs: import("../gen/api").Prefs) => prefs),
   deleteDomainRule: vi.fn(() => Promise.reject(new Error("offline"))),
   deleteCustomBang: vi.fn(() => Promise.reject(new Error("offline"))),
 }));
@@ -280,6 +282,20 @@ test("site rules can be added with an action, changed and removed", async () => 
   );
   expect(deleteDomainRule).toHaveBeenCalledWith(1, expect.anything());
   expect(container.textContent).toContain("Saved");
+ });
+
+test("places preference saves and turns off through the normal prefs mutation", async () => {
+  await render();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Show places for local searches"]')!
+      .click(),
+  );
+  expect(vi.mocked(putPrefs)).toHaveBeenCalledWith(
+    expect.objectContaining({ placesInWeb: false }),
+    expect.anything(),
+  );
+  expect(qc.getQueryData(prefsQuery.queryKey)).toMatchObject({ placesInWeb: false });
 });
 
 test.each([

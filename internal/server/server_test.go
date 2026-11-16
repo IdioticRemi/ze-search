@@ -392,6 +392,21 @@ func TestCrossSiteMutationRejected(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("same-origin PUT: %d %s", w.Code, w.Body)
 	}
+	for _, enabled := range []bool{true, false} {
+		prefs := store.DefaultPrefs()
+		prefs.PlacesInWeb = enabled
+		body, _ := json.Marshal(prefs)
+		w = do(h, "PUT", "/api/prefs", string(body), map[string]string{"Sec-Fetch-Site": "same-origin"})
+		if w.Code != 200 {
+			t.Fatalf("save preference: %d %s", w.Code, w.Body)
+		}
+		w = do(h, "GET", "/api/prefs", "", nil)
+		var got api.Prefs
+		json.Unmarshal(w.Body.Bytes(), &got)
+		if got.PlacesInWeb != enabled {
+			t.Fatalf("places preference did not round-trip: %+v", got)
+		}
+	}
 }
 
 func TestSuggestAndOpenSearch(t *testing.T) {

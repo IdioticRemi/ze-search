@@ -175,6 +175,7 @@ export interface Prefs {
    * (Kagi-style). Off means AI only runs on demand.
    */
   aiOnQuestion: boolean;
+  placesInWeb: boolean;
   /**
    * CurrencyRates controls on-demand ECB downloads.
    */

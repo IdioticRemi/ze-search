@@ -160,6 +160,7 @@ type Prefs struct {
 	// AIOnQuestion: queries ending in "?" get an AI answer automatically
 	// (Kagi-style). Off means AI only runs on demand.
 	AIOnQuestion bool `json:"aiOnQuestion"`
+	PlacesInWeb  bool `json:"placesInWeb"`
 	// CurrencyRates controls on-demand ECB downloads.
 	CurrencyRates bool                    `json:"currencyRates"`
 	TagEffects    map[DomainTag]TagEffect `json:"tagEffects"`

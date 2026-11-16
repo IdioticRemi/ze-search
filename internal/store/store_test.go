@@ -35,6 +35,7 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 	if err := s.SetDomainTags(ctx, OwnerID, api.DomainTags{Domain: "example.com", Tags: []api.DomainTag{api.DomainTagPaywall}}); err != nil {
 		t.Fatal(err)
 	}
+	p.PlacesInWeb = false
 	if err := s.SetPrefs(ctx, OwnerID, p); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +45,7 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 	defer s.Close()
 	rows, _ := s.ProviderInstances(ctx)
 	got, _ := s.Prefs(ctx, OwnerID)
-	if len(rows) != 1 || got.SafeSearch != 2 {
+	if len(rows) != 1 || got.SafeSearch != 2 || got.PlacesInWeb {
 		t.Fatalf("rows=%d prefs=%+v", len(rows), got)
 	}
 	if tags, err := s.DomainTags(ctx, OwnerID); err != nil || len(tags) != 1 || tags[0].Domain != "example.com" {
@@ -61,7 +62,7 @@ func TestPrefsFromOlderVersionsGetDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := s.Prefs(ctx, OwnerID)
-		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates {
+		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb {
 			t.Errorf("prefs = %+v", got)
 		}
 		wantPaywall := api.TagEffectLabel
