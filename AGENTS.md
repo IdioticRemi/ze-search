@@ -63,6 +63,13 @@ Windows note: in Git Bash, Go and `vp` may not be on `PATH`. Prefix commands wit
 `vp run check` passing locally should mean CI passes. CI additionally runs
 `go test -race` and a Docker build and smoke test.
 
+**T3 Code worktrees** run `go run ./tools/setup-worktree` (from `t3.json`) in
+the background on creation: `vp install`, Go module download, and a warm build
+of packages, tests and tools. While `.t3/setup-running` names a live PID, wait
+for it instead of running `vp install` yourself. It ends with `.t3/setup-done`
+or `.t3/setup-failed` (with the error tail). No marker at all means setup never
+ran here: run it yourself.
+
 ## Where code lives
 
 - `cmd/ze-search`: wiring, graceful shutdown, first-run provider seeding.
