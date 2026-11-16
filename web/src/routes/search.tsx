@@ -28,6 +28,7 @@ import { hasBang } from "../lib/format";
 import { deviceContext, instantAnswer } from "../lib/instant";
 import { prefsQuery, searchQuery, usePrefs } from "../lib/queries";
 import { searchRoute } from "../router";
+import { useSiteRules } from "../lib/site-rules";
 
 const TIME_OPTIONS = [
   { value: "any", label: "Any time" },
@@ -44,7 +45,7 @@ function useResultKeys() {
       if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== "j" && e.key !== "k")) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
-      if (document.querySelector("dialog[open]")) return;
+      if (document.querySelector('dialog[open], [role="menu"]')) return;
       const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-result-link]")];
       if (links.length === 0) return;
       e.preventDefault();
@@ -103,6 +104,7 @@ export function SearchPage() {
     placeholderData: keepPreviousData,
   });
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
+  const siteRules = useSiteRules(searchQuery({ q, page, time }).queryKey, decisionKey);
   // Keep the displayed infobox and its disclosure stable during background refreshes.
   const hasData = !!data && !isPlaceholderData;
   const [info, setInfo] = useState({
@@ -227,7 +229,7 @@ export function SearchPage() {
                 <AIAnswer
                   key={JSON.stringify([q, time, aiConfig?.model, evidence])}
                   params={{ q, time }}
-                  ready={!!data && !isPlaceholderData && !isFetching}
+                  ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
                   evidence={evidence}
                   favicons={prefs.favicons}
                   newTab={prefs.openInNewTab}
@@ -247,6 +249,30 @@ export function SearchPage() {
               )}
 
               <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
+                {siteRules.notice && (
+                  <p
+                    role="status"
+                    data-rule-status
+                    tabIndex={-1}
+                    className="mb-3 text-sm text-muted"
+                  >
+                    {siteRules.notice.text}
+                    {siteRules.notice.change && (
+                      <>
+                        {" "}
+                        ·{" "}
+                        <button
+                          type="button"
+                          disabled={siteRules.pending}
+                          onClick={siteRules.undo}
+                          className="text-link hover:underline pointer-coarse:min-h-11"
+                        >
+                          Undo
+                        </button>
+                      </>
+                    )}
+                  </p>
+                )}
                 {(isPending || !aiDecided) && <ResultSkeleton />}
 
                 {error && !data && aiDecided && (
@@ -283,6 +309,14 @@ export function SearchPage() {
                           onRetry={() => void refetch()}
                           retrying={isFetching}
                         />
+                      ) : data.hidden > 0 ? (
+                        <p className="py-6 text-sm text-muted">
+                          Results were hidden by your site rules.{" "}
+                          <a href="/settings#domains" className="text-link hover:underline">
+                            Review site rules
+                          </a>
+                          .
+                        </p>
                       ) : (
                         <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
                       )
@@ -294,6 +328,8 @@ export function SearchPage() {
                           query={q}
                           favicons={prefs.favicons}
                           newTab={prefs.openInNewTab}
+                          onRuleChange={siteRules.change}
+                          rulePending={siteRules.pending}
                         />
                       ))
                     )}

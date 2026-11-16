@@ -22,6 +22,7 @@ const page = (ids: string[], next = ""): SearchResponse => ({
   corrections: [],
   degraded: [],
   next,
+  hidden: 0,
   tookMs: 1,
 });
 

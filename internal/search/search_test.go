@@ -144,15 +144,73 @@ func TestCacheAndInflightCoalescing(t *testing.T) {
 }
 
 func TestDomainRulesApplyAfterCache(t *testing.T) {
-	p := &stubProvider{results: []api.Result{res("1", "a.com", "x"), res("2", "sub.blocked.org", "x")}}
+	p := &stubProvider{results: []api.Result{res("0", "a.com", "x"), res("1", "b.com", "x"), res("2", "sub.c.com", "x"), res("3", "d.com", "x"), res("4", "e.com", "x"), res("5", "f.com", "x"), res("6", "g.com", "x")}}
 	s := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
 	ctx := context.Background()
 	first, _ := s.Search(ctx, web("q"))
-	req := web("q")
-	req.BlockedDomains = []string{"blocked.org"}
-	blocked, _ := s.Search(ctx, req)
-	if len(first.Results) != 2 || len(blocked.Results) != 1 || p.calls.Load() != 1 {
-		t.Errorf("first=%d blocked=%d calls=%d", len(first.Results), len(blocked.Results), p.calls.Load())
+	for _, tt := range []struct {
+		name   string
+		rules  []api.DomainRule
+		want   string
+		marked string
+	}{
+		{"block", []api.DomainRule{{Domain: "c.com", Action: api.DomainActionBlock}}, "0,1,3,4,5,6", ""},
+		{"pin", []api.DomainRule{{Domain: "f.com", Action: api.DomainActionPin}}, "5,0,1,2,3,4,6", "5"},
+		{"lower", []api.DomainRule{{Domain: "a.com", Action: api.DomainActionLower}}, "1,2,3,4,5,6,0", "0"},
+		{"raise", []api.DomainRule{{Domain: "g.com", Action: api.DomainActionRaise}}, "0,1,6,2,3,4,5", "6"},
+		{"raise near top", []api.DomainRule{{Domain: "c.com", Action: api.DomainActionRaise}}, "2,0,1,3,4,5,6", "2"},
+		{"two raised", []api.DomainRule{{Domain: "f.com", Action: api.DomainActionRaise}, {Domain: "g.com", Action: api.DomainActionRaise}}, "0,5,1,6,2,3,4", "5"},
+		{"longest", []api.DomainRule{{Domain: "c.com", Action: api.DomainActionBlock}, {Domain: "sub.c.com", Action: api.DomainActionPin}}, "2,0,1,3,4,5,6", "2"},
+		{"mixed", []api.DomainRule{{Domain: "f.com", Action: api.DomainActionPin}, {Domain: "g.com", Action: api.DomainActionPin}, {Domain: "a.com", Action: api.DomainActionLower}, {Domain: "c.com", Action: api.DomainActionRaise}, {Domain: "d.com", Action: api.DomainActionBlock}}, "5,6,2,1,4,0", "5"},
+		{"no match", []api.DomainRule{{Domain: "com.invalid", Action: api.DomainActionPin}}, "0,1,2,3,4,5,6", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := web("q")
+			req.Rules = tt.rules
+			got, err := s.Search(ctx, req)
+			if err != nil || ids(got.Results) != tt.want {
+				t.Fatalf("results=%v err=%v want=%s", ids(got.Results), err, tt.want)
+			}
+			if got.Hidden != len(first.Results)-len(got.Results) {
+				t.Errorf("hidden=%d", got.Hidden)
+			}
+			cached, ok := s.results.Get(strings.Join([]string{"web", "q", "", "", "0", ""}, "\x00"))
+			if !ok || cached.Hidden != 0 {
+				t.Fatal("cached hidden count changed")
+			}
+			for _, r := range cached.Results {
+				if r.Rule != "" || r.OriginalIndex != nil {
+					t.Fatal("cached result metadata changed")
+				}
+			}
+			for _, r := range got.Results {
+				if r.ID == tt.marked && r.Rule == "" {
+					t.Error("missing rule mark")
+				}
+			}
+			if ids(first.Results) != "0,1,2,3,4,5,6" || p.calls.Load() != 1 {
+				t.Fatal("cache changed or refetched")
+			}
+			for _, r := range first.Results {
+				if r.Rule != "" {
+					t.Fatal("cached rule mutated")
+				}
+			}
+		})
+	}
+	for _, vertical := range []provider.Vertical{provider.VerticalImages, "maps", "news", "videos"} {
+		req := Request{Vertical: vertical, Rules: []api.DomainRule{{Domain: "a.com", Action: api.DomainActionLower}, {Domain: "b.com", Action: api.DomainActionBlock}}}
+		got := applyDomainRules(first, req)
+		want := "2,3,4,5,6,0"
+		if vertical == provider.VerticalImages {
+			want = "0,2,3,4,5,6"
+		}
+		if vertical == "maps" {
+			want = "0,1,2,3,4,5,6"
+		}
+		if ids(got.Results) != want {
+			t.Errorf("%s: %s", vertical, ids(got.Results))
+		}
 	}
 }
 

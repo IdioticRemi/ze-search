@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,6 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/cache"
 	"github.com/IdioticRemi/ze-search/internal/provider"
-	"github.com/IdioticRemi/ze-search/internal/search/urlnorm"
 )
 
 const (
@@ -98,8 +98,8 @@ type Request struct {
 	Language   string
 	SafeSearch int
 	TimeRange  api.TimeRange
-	// BlockedDomains are removed from the (possibly cached) response.
-	BlockedDomains []string
+	// Rules apply to copies after the shared cache.
+	Rules []api.DomainRule
 }
 
 func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, error) {
@@ -123,13 +123,13 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 			// Nothing found while sources were failing is a failure, not an
 			// answer: the UI offers a retry, which must reach the providers.
 			if len(resp.Degraded) > 0 {
-				return applyDomainRules(resp, r.BlockedDomains), nil
+				return applyDomainRules(resp, r), nil
 			}
 			ttl = emptyResultTTL
 		}
 		s.results.Set(key, resp, ttl)
 	}
-	return applyDomainRules(resp, r.BlockedDomains), nil
+	return applyDomainRules(resp, r), nil
 }
 
 func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, error) {
@@ -249,27 +249,67 @@ func merge(lists [][]api.Result) []api.Result {
 	}
 }
 
-func applyDomainRules(resp *api.SearchResponse, blocked []string) *api.SearchResponse {
-	if len(blocked) == 0 {
+func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse {
+	if req.Vertical == "maps" {
 		return resp
 	}
+	rules := make(map[string]api.DomainAction, len(req.Rules))
+	for _, rule := range req.Rules {
+		rules[rule.Domain] = rule.Action
+	}
 	cp := *resp
+	cp.Hidden = 0
 	cp.Results = make([]api.Result, 0, len(resp.Results))
-	for _, r := range resp.Results {
-		if !isBlocked(r.Host, blocked) {
-			cp.Results = append(cp.Results, r)
+	type ranked struct {
+		result api.Result
+		tier   int
+		key    float64
+	}
+	items := make([]ranked, 0, len(resp.Results))
+	for i, r := range resp.Results {
+		r.OriginalIndex = &i
+		var action api.DomainAction
+		// Walk from the host towards its parents: the longest match wins.
+		for host := r.Host; host != ""; {
+			if a, ok := rules[host]; ok {
+				action = a
+				break
+			}
+			_, rest, ok := strings.Cut(host, ".")
+			if !ok {
+				break
+			}
+			host = rest
 		}
+		if action == api.DomainActionBlock {
+			cp.Hidden++
+			continue
+		}
+		if req.Vertical == provider.VerticalImages {
+			action = ""
+		}
+		r.Rule = action
+		item := ranked{result: r, tier: 1, key: float64(i)}
+		switch action {
+		case api.DomainActionPin:
+			item.tier = 0
+		case api.DomainActionRaise:
+			item.key -= 4.5
+		case api.DomainActionLower:
+			item.tier = 2
+		}
+		items = append(items, item)
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].tier != items[j].tier {
+			return items[i].tier < items[j].tier
+		}
+		return items[i].key < items[j].key
+	})
+	for _, item := range items {
+		cp.Results = append(cp.Results, item.result)
 	}
 	return &cp
-}
-
-func isBlocked(host string, blocked []string) bool {
-	for _, d := range blocked {
-		if urlnorm.HostMatches(host, d) {
-			return true
-		}
-	}
-	return false
 }
 
 // Suggest returns autocomplete entries from the first provider that offers them.

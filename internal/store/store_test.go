@@ -74,6 +74,13 @@ func TestBangsAndDomainRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	updated, err := s.UpsertDomainRule(ctx, OwnerID, "a.com", api.DomainActionPin)
+	if err != nil || updated.ID != r.ID || updated.Action != api.DomainActionPin {
+		t.Fatalf("upsert=%+v err=%v", updated, err)
+	}
+	if rules, err := s.DomainRules(ctx, OwnerID); err != nil || len(rules) != 1 || rules[0].Action != api.DomainActionPin {
+		t.Fatalf("rules=%+v err=%v", rules, err)
+	}
 	if err := s.DeleteDomainRule(ctx, OwnerID, r.ID); err != nil {
 		t.Error(err)
 	}

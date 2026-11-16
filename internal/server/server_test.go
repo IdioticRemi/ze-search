@@ -174,6 +174,37 @@ func TestSearchAPIAppliesDomainRulesAndCaches(t *testing.T) {
 	if fp.calls != 1 {
 		t.Errorf("provider called %d times, want 1 (cache)", fp.calls)
 	}
+	for _, tt := range []struct {
+		action string
+		first  string
+		count  int
+	}{
+		{"pin", "blocked.org", 2}, {"raise", "blocked.org", 2}, {"lower", "a.example.com", 2}, {"block", "a.example.com", 1},
+	} {
+		t.Run(tt.action, func(t *testing.T) {
+			w := do(h, "POST", "/api/domain-rules", `{"domain":"blocked.org","action":"`+tt.action+`"}`, sameOriginHdr)
+			if w.Code != 200 {
+				t.Fatalf("save: %d %s", w.Code, w.Body)
+			}
+			w = do(h, "GET", "/api/search?q=hello", "", nil)
+			var got api.SearchResponse
+			json.Unmarshal(w.Body.Bytes(), &got)
+			if len(got.Results) != tt.count || got.Results[0].Host != tt.first {
+				t.Fatalf("results=%+v", got.Results)
+			}
+			for _, r := range got.Results {
+				if r.Host == "blocked.org" && string(r.Rule) != tt.action {
+					t.Errorf("rule=%s", r.Rule)
+				}
+			}
+			if fp.calls != 1 {
+				t.Fatal("rules purged cache")
+			}
+		})
+	}
+	if w := do(h, "POST", "/api/domain-rules", `{"domain":"example.com","action":"boost"}`, sameOriginHdr); w.Code != 400 {
+		t.Errorf("invalid action: %d", w.Code)
+	}
 
 	if w := do(h, "GET", "/api/search?q=hello&page="+resp.Next, "", nil); w.Code != 200 || fp.calls != 2 {
 		t.Errorf("page 2: %d calls=%d", w.Code, fp.calls)
@@ -371,6 +402,9 @@ func TestAIAnswerSSE(t *testing.T) {
 	if w := do(h, "PUT", "/api/ai/config", body, sameOriginHdr); w.Code != 200 {
 		t.Fatalf("config: %d %s", w.Code, w.Body)
 	}
+	if w := do(h, "POST", "/api/domain-rules", `{"domain":"blocked.org","action":"pin"}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
 
 	for i, wantCached := range []bool{false, true} {
 		w := do(h, "GET", "/api/ai/answer?q=hello%3F", "", nil)
@@ -387,6 +421,9 @@ func TestAIAnswerSSE(t *testing.T) {
 		}
 		if !strings.Contains(out, `"n":1`) {
 			t.Errorf("run %d: sources missing", i)
+		}
+		if !strings.Contains(out, `"n":1,"title":"B"`) {
+			t.Errorf("AI sources not reranked: %s", out)
 		}
 	}
 }

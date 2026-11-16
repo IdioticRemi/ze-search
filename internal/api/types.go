@@ -62,6 +62,10 @@ type Result struct {
 	Snippet    string     `json:"snippet"`
 	Published  *time.Time `json:"published,omitempty"`
 	Sources    []Source   `json:"sources"`
+
+	Rule DomainAction `json:"rule,omitempty"`
+	// OriginalIndex lets optimistic rule changes use the same page positions as the server.
+	OriginalIndex *int `json:"originalIndex,omitempty"`
 	// Image is set when Kind is "image".
 	Image *ImageInfo `json:"image,omitempty"`
 }
@@ -109,6 +113,7 @@ const (
 // Next and Prev are opaque continuation cursors: pass them back verbatim as
 // the `page` query parameter. They are empty when there is no such page.
 type SearchResponse struct {
+	Hidden      int        `json:"hidden"`
 	Query       string     `json:"query"`
 	Results     []Result   `json:"results"`
 	Answers     []Answer   `json:"answers"`
@@ -146,6 +151,9 @@ type DomainAction string
 
 const (
 	DomainActionBlock DomainAction = "block"
+	DomainActionLower DomainAction = "lower"
+	DomainActionRaise DomainAction = "raise"
+	DomainActionPin   DomainAction = "pin"
 )
 
 type DomainRule struct {

@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
-import { fetchSearch } from "../lib/api";
+import { createDomainRule, deleteDomainRule, fetchSearch } from "../lib/api";
 import type { SearchResponse } from "../gen/api";
 import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
 import { VerticalTabs } from "../components/vertical-tabs";
@@ -62,6 +62,9 @@ vi.mock("../lib/api", async (importOriginal) => {
     fetchSearch: vi.fn(() =>
       Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
     ),
+    listDomainRules: vi.fn(() => Promise.resolve([])),
+    createDomainRule: vi.fn(),
+    deleteDomainRule: vi.fn(() => Promise.resolve()),
     getAIConfig: () => new Promise(() => {}),
     getPrefs: () => new Promise(() => {}),
     getVerticals: () => new Promise(() => {}),
@@ -106,6 +109,7 @@ beforeEach(() => {
     corrections: [],
     suggestions: [],
     degraded: [],
+    hidden: 0,
     tookMs: 0,
   });
   container = document.createElement("div");
@@ -151,6 +155,7 @@ test("corrections and related searches keep the time filter", async () => {
     corrections: ["cat"],
     suggestions: ["kittens"],
     degraded: [],
+    hidden: 0,
     tookMs: 0,
   });
   await render();
@@ -194,6 +199,7 @@ test.each([
     corrections: [],
     suggestions: [],
     degraded: [],
+    hidden: 0,
     tookMs: 0,
   });
   await render();
@@ -235,6 +241,7 @@ test.each([undefined, "images"] as const)(
       answers: [],
       corrections: [],
       suggestions: [],
+      hidden: 0,
       tookMs: 0,
       degraded: [{ provider: "Home search", engine: "Example engine", reason: "Timeout" }],
     };
@@ -441,6 +448,7 @@ function seedImages() {
     corrections: [],
     suggestions: [],
     degraded: [],
+    hidden: 0,
     tookMs: 0,
   };
   qc.setQueryData(imageSearchQuery({ q: mocks.params.q }).queryKey, {
@@ -559,4 +567,204 @@ test("five tabs scroll as one row and drop time for a target without a time filt
   expect(new URL(links[0].href).searchParams.get("time")).toBe("week");
   expect(scroll).toHaveBeenCalledWith({ inline: "nearest", block: "nearest", behavior: "instant" });
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+});
+
+function ruleResults() {
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(["domain-rules"], []);
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: mocks.params.q,
+    results: Array.from({ length: 7 }, (_, i) => ({
+      id: String(i),
+      originalIndex: i,
+      kind: "web",
+      title: "Result " + i,
+      host: "site" + i + ".com",
+      url: "https://site" + i + ".com",
+      displayUrl: "site" + i + ".com",
+      snippet: "",
+      sources: [],
+    })),
+    answers: [],
+    suggestions: [],
+    corrections: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 0,
+  });
+  vi.mocked(fetchSearch).mockImplementation(() => new Promise(() => {}));
+}
+async function openSiteMenu(index = 5) {
+  const trigger = container.querySelectorAll<HTMLButtonElement>('[aria-label^="Site rules for"]')[
+    index
+  ];
+  await act(async () => {
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  return trigger;
+}
+test.each(["pin", "raise", "lower", "block"])(
+  "site menu applies %s optimistically and Undo restores the page",
+  async (action) => {
+    ruleResults();
+    let resolve!: (value: Awaited<ReturnType<typeof createDomainRule>>) => void;
+    vi.mocked(createDomainRule).mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolve = r;
+        }),
+    );
+    await render();
+    await openSiteMenu();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    const item =
+      document.querySelector<HTMLElement>('[role="menuitemradio"][data-value="' + action + '"]') ??
+      [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+        (e) => e.textContent?.toLowerCase() === action,
+      )!;
+    await act(async () => item.click());
+    expect(createDomainRule).toHaveBeenCalledWith({ domain: "site5.com", action });
+    const titles = [...container.querySelectorAll("[data-result-link]")].map((e) => e.textContent);
+    if (action === "block") expect(titles).not.toContain("Result 5");
+    else if (action === "lower") expect(titles.at(-1)).toBe("Result 5");
+    else expect(titles[action === "pin" ? 0 : 1]).toBe("Result 5");
+    expect(qc.getQueryData<unknown[]>(["domain-rules"])).toHaveLength(1);
+    await act(async () => resolve({ id: 10, domain: "site5.com", action, createdAt: "" }));
+    const undo = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "Undo",
+    )!;
+    await act(async () => undo.click());
+    expect(deleteDomainRule).toHaveBeenCalledWith(10);
+    expect([...container.querySelectorAll("[data-result-link]")].map((e) => e.textContent)).toEqual(
+      Array.from({ length: 7 }, (_, i) => "Result " + i),
+    );
+  },
+);
+test("site menu ignores j/k, traps Tab and Escape restores trigger focus", async () => {
+  ruleResults();
+  await render();
+  const trigger = await openSiteMenu();
+  const first = document.querySelector<HTMLElement>('[role="menuitemradio"]')!;
+  await act(async () => {
+    first.focus();
+    first.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(first);
+  await act(async () =>
+    first.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(document.activeElement?.getAttribute("role")).toBe("menuitemradio");
+  await act(async () =>
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
+  );
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+test("failed site rule rolls back results and rule list", async () => {
+  ruleResults();
+  vi.mocked(createDomainRule).mockRejectedValue(new Error("offline"));
+  await render();
+  await openSiteMenu();
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      .find((e) => e.textContent === "Block")!
+      .click(),
+  );
+  expect(container.textContent).toContain("Couldn't save the rule for site5.com");
+  expect(container.querySelectorAll("[data-result-link]")).toHaveLength(7);
+  expect(qc.getQueryData(["domain-rules"])).toEqual([]);
+});
+
+test("a pending rule save pauses AI and a late failure cannot overwrite the next search", async () => {
+  ruleResults();
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  let reject!: (reason: Error) => void;
+  vi.mocked(createDomainRule).mockImplementation(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  await render();
+  await openSiteMenu();
+  await act(async () => document.querySelector<HTMLElement>('[role="menuitemradio"]')!.click());
+  expect(container.querySelector('[aria-label="AI answer"]')?.getAttribute("data-ready")).toBe(
+    "false",
+  );
+  mocks.params = { q: "Next query" };
+  const key = searchQuery(mocks.params).queryKey;
+  const next = {
+    query: "Next query",
+    hidden: 0,
+    results: [],
+    answers: [],
+    suggestions: [],
+    corrections: [],
+    degraded: [],
+    tookMs: 0,
+  };
+  qc.setQueryData(key, next);
+  await render();
+  await act(async () => reject(new Error("offline")));
+  expect(qc.getQueryData(key)).toEqual(next);
+  expect(container.textContent).not.toContain("Couldn't save the rule");
+});
+test("an unrelated change does not raise an already raised result twice", async () => {
+  ruleResults();
+  const key = searchQuery(mocks.params).queryKey;
+  const page = qc.getQueryData<SearchResponse>(key)!;
+  const rules = [{ id: 1, domain: "site5.com", action: "raise", createdAt: "" }];
+  qc.setQueryData(["domain-rules"], rules);
+  const original = page.results.map((r, i) => ({
+    ...r,
+    originalIndex: i,
+    rule: i === 5 ? "raise" : undefined,
+  }));
+  qc.setQueryData(key, {
+    ...page,
+    results: [original[0], original[5], ...original.slice(1, 5), original[6]],
+  });
+  vi.mocked(createDomainRule).mockImplementation(() => new Promise(() => {}));
+  await render();
+  await openSiteMenu(6);
+  await act(async () => document.querySelector<HTMLElement>('[role="menuitemradio"]')!.click());
+  expect(
+    [...container.querySelectorAll("[data-result-link]")].slice(0, 3).map((e) => e.textContent),
+  ).toEqual(["Result 6", "Result 0", "Result 5"]);
+});
+
+test("all-blocked pages explain site rules instead of suggesting new words", async () => {
+  ruleResults();
+  const key = searchQuery(mocks.params).queryKey;
+  qc.setQueryData(key, { ...qc.getQueryData<SearchResponse>(key)!, results: [], hidden: 7 });
+  await render();
+  expect(container.textContent).toContain("Results were hidden by your site rules");
+  expect(container.textContent).not.toContain("Try fewer");
+});
+
+test("a new search clears rule feedback and returning does not revive Undo", async () => {
+  ruleResults();
+  vi.mocked(createDomainRule).mockResolvedValue({
+    id: 10,
+    domain: "site5.com",
+    action: "pin",
+    createdAt: "",
+  });
+  await render();
+  await openSiteMenu();
+  await act(async () => document.querySelector<HTMLElement>('[role="menuitemradio"]')!.click());
+  expect(container.textContent).toContain("Pinned site5.com");
+  const original = mocks.params;
+  mocks.params = { q: "Another query" };
+  await render();
+  mocks.params = original;
+  await render();
+  expect(container.textContent).not.toContain("Pinned site5.com");
+  expect(container.querySelector("[data-rule-status]")).toBeNull();
 });

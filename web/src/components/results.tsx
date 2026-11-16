@@ -1,7 +1,18 @@
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, RotateCw } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Copy,
+  RotateCw,
+  Pin,
+  ChevronUp,
+  ChevronDown,
+} from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import type { Answer, Degraded, Infobox, Result } from "../gen/api";
+import type { Answer, Degraded, Infobox, Result, DomainAction } from "../gen/api";
+import { SiteMenu } from "./site-menu";
 import { formatPublished, highlight } from "../lib/format";
 import type { InstantAnswer } from "../lib/instant";
 import { linkProps } from "../lib/links";
@@ -17,11 +28,15 @@ export function ResultItem({
   query,
   favicons,
   newTab,
+  onRuleChange,
+  rulePending = false,
 }: {
   result: Result;
   query: string;
   favicons: boolean;
   newTab: boolean;
+  onRuleChange?: (domain: string, action?: DomainAction) => void;
+  rulePending?: boolean;
 }) {
   const [showSources, setShowSources] = useState(false);
   const sourcesId = useId();
@@ -47,6 +62,21 @@ export function ResultItem({
         <div className="mb-1 flex min-w-0 items-center gap-2 text-[0.8125rem] leading-[1.125rem]">
           <Favicon host={result.host} enabled={favicons} size="sm" />
           <span className="min-w-0 truncate font-medium text-fg-soft">{result.host}</span>
+          {result.rule &&
+            result.rule !== "block" &&
+            (() => {
+              const Icon =
+                result.rule === "pin" ? Pin : result.rule === "raise" ? ChevronUp : ChevronDown;
+              return (
+                <span
+                  role="img"
+                  aria-label={`${result.rule === "pin" ? "Pinned" : result.rule === "raise" ? "Raised" : "Lowered"} site`}
+                  className="shrink-0 text-muted"
+                >
+                  <Icon aria-hidden className="size-3.5" />
+                </span>
+              );
+            })()}
           {path && <span className="min-w-0 flex-1 truncate text-muted">{path}</span>}
           {src.length > 1 && (
             <button
@@ -58,6 +88,14 @@ export function ResultItem({
             >
               {`${src.length} sources`}
             </button>
+          )}
+          {onRuleChange && (
+            <SiteMenu
+              result={result}
+              query={query}
+              disabled={rulePending}
+              onChange={onRuleChange}
+            />
           )}
         </div>
         <h2 className="text-[1.125rem] leading-[1.5625rem] font-medium text-pretty sm:text-[1.25rem] sm:leading-[1.6875rem]">

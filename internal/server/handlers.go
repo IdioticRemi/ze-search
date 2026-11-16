@@ -112,20 +112,14 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 	if err != nil {
 		slog.Error("load domain rules", "err", err)
 	}
-	var blocked []string
-	for _, rule := range rules {
-		if rule.Action == api.DomainActionBlock {
-			blocked = append(blocked, rule.Domain)
-		}
-	}
 	return s.search.Search(ctx, search.Request{
-		Text:           in.text,
-		Vertical:       in.vertical,
-		Cursor:         in.cursor,
-		Language:       prefs.Language,
-		SafeSearch:     prefs.SafeSearch,
-		TimeRange:      in.time,
-		BlockedDomains: blocked,
+		Text:       in.text,
+		Vertical:   in.vertical,
+		Cursor:     in.cursor,
+		Language:   prefs.Language,
+		SafeSearch: prefs.SafeSearch,
+		TimeRange:  in.time,
+		Rules:      rules,
 	})
 }
 
@@ -357,7 +351,7 @@ func (s *Server) handleCreateDomainRule(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid_domain", "enter a domain like example.com")
 		return
 	}
-	if in.Action != api.DomainActionBlock {
+	if in.Action != api.DomainActionBlock && in.Action != api.DomainActionLower && in.Action != api.DomainActionRaise && in.Action != api.DomainActionPin {
 		writeError(w, http.StatusBadRequest, "invalid_action", "unsupported action")
 		return
 	}

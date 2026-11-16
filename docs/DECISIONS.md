@@ -161,3 +161,12 @@ synchronous TypeScript run on the device, not on the server.
   are hidden so its calculator and unit plugins don't repeat it.
 - **In the main bundle**, about 9 kB gzipped. A lazy chunk would miss the first
   paint on a cold cache, which is the point of the feature.
+
+## 2026-11-16: Site rules rank within each page
+
+Rules apply after the shared search cache, on copies. The longest matching domain
+wins. Pinned results form the first tier; ordinary and raised results share a
+tier with keys i and i - 4.5; lowered results form the final tier. Stable sorting
+preserves relative order. Blocks remove results. Images only apply blocks; maps
+ignore site rules. The step otherwise works for any vertical. We never fetch
+extra pages to promote a site across page boundaries. AI uses this same order.
