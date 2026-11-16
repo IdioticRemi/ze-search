@@ -111,25 +111,33 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 	resp, ok := s.results.Get(key)
 	if !ok {
 		v, err, _ := s.sf.Do("s\x00"+key, func() (any, error) {
+			// A caller can miss the cache just before a previous flight fills
+			// it. Recheck here, and publish before releasing this flight.
+			if cached, ok := s.results.Get(key); ok {
+				return cached, nil
+			}
 			// Detach from the first caller's cancellation so a closed tab
 			// doesn't fail the shared request for everyone else.
 			ctx := context.WithoutCancel(ctx)
-			return s.fanOut(ctx, r)
+			resp, err := s.fanOut(ctx, r)
+			if err != nil {
+				return nil, err
+			}
+			ttl := resultTTL
+			if len(resp.Results) == 0 {
+				// A retry of empty results with failing sources must reach them.
+				if len(resp.Degraded) > 0 {
+					return resp, nil
+				}
+				ttl = emptyResultTTL
+			}
+			s.results.Set(key, resp, ttl)
+			return resp, nil
 		})
 		if err != nil {
 			return nil, err
 		}
 		resp = v.(*api.SearchResponse)
-		ttl := resultTTL
-		if len(resp.Results) == 0 {
-			// Nothing found while sources were failing is a failure, not an
-			// answer: the UI offers a retry, which must reach the providers.
-			if len(resp.Degraded) > 0 {
-				return applyDomainRules(resp, r), nil
-			}
-			ttl = emptyResultTTL
-		}
-		s.results.Set(key, resp, ttl)
 	}
 	return applyDomainRules(resp, r), nil
 }

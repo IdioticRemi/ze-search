@@ -123,12 +123,16 @@ func TestCacheAndInflightCoalescing(t *testing.T) {
 	}
 	s := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
 
-	done := make(chan error, 2)
-	go func() { _, err := s.Search(context.Background(), web("q")); done <- err }()
+	const callers = 32
+	done := make(chan error, callers)
+	start := make(chan struct{})
+	for range callers {
+		go func() { <-start; _, err := s.Search(context.Background(), web("  q  ")); done <- err }()
+	}
+	close(start)
 	<-p.started // first request is in flight
-	go func() { _, err := s.Search(context.Background(), web("  q  ")); done <- err }()
 	close(p.gate)
-	for range 2 {
+	for range callers {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
