@@ -2,6 +2,7 @@ package pages
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"slices"
@@ -22,7 +23,7 @@ type Passage struct {
 const (
 	minPassage = 40  // shorter paragraphs are mostly UI chrome
 	minPage    = 200 // less than this in total: client-rendered or a wall
-	maxDepth   = 256 // deeper nesting is ignored (pathological markup)
+	maxDepth   = 256 // deeper nesting makes the page unreadable (pathological markup)
 	maxTokens  = 200_000
 	// maxKept bounds what one cached page holds; selection needs far less.
 	maxKept = 100_000
@@ -84,7 +85,7 @@ type found struct {
 // and collect block-level text. No JavaScript runs, so client-rendered pages
 // yield little and are reported as ErrUnreadable. contentType selects the
 // charset (falling back to <meta> and then UTF-8).
-func Extract(body []byte, contentType string) ([]Passage, error) {
+func Extract(ctx context.Context, body []byte, contentType string) ([]Passage, error) {
 	r, err := charset.NewReader(bytes.NewReader(body), contentType)
 	if err != nil {
 		return nil, err
@@ -127,6 +128,9 @@ func Extract(body []byte, contentType string) ([]Passage, error) {
 	}
 
 	for n := 0; n < maxTokens; n++ {
+		if n%4096 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err() // the reading deadline passed; stop working
+		}
 		tt := z.Next()
 		if tt == html.ErrorToken {
 			if !errors.Is(z.Err(), io.EOF) {
@@ -167,8 +171,10 @@ func Extract(body []byte, contentType string) ([]Passage, error) {
 			for len(stack) > 0 && slices.Contains(closes[tag], stack[len(stack)-1].name) {
 				pop()
 			}
-			if len(stack) >= maxDepth && !drop {
-				continue // pathological nesting; dropped elements still count
+			if len(stack) >= maxDepth {
+				// Real pages nest far less. Bailing out also keeps stray end
+				// tags (each scans the stack) from making extraction quadratic.
+				return nil, ErrUnreadable
 			}
 			t := openTag{name: tag, drop: drop, container: -1}
 			if tag == "article" || tag == "main" {

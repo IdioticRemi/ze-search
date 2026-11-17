@@ -110,7 +110,8 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if text, ok := s.ai.Cached(in.text, sources); ok {
-		meta.Cached = true
+		// A deep answer already sent its meta before reading pages.
+		meta.Cached = !deep
 		if (deep || send("meta", meta) == nil) && send("delta", api.AIAnswerDelta{Text: text}) == nil {
 			send("done", struct{}{})
 		}

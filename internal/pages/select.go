@@ -47,7 +47,10 @@ func Select(question string, passages []Passage) []string {
 	}
 	var cands []cand
 	first := -1
-	heading := 0 // the matching terms of the latest heading
+	// The matching terms of the latest heading. The bonus covers its whole
+	// section, not only the passage right under it: on real pages a heading
+	// often introduces several short paragraphs.
+	heading := 0
 	for i, p := range passages {
 		hits := 0
 		for t := range terms(p.Text) {

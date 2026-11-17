@@ -179,7 +179,9 @@ export function AIAnswer({
             : ""}
       </p>
 
-      <div className="mt-1 flex h-9 items-center gap-3">
+      {/* 44px on touch from the first render, so Go deeper's touch target
+          fits the row without overlapping the follow-up field. */}
+      <div className="mt-1 flex h-9 items-center gap-3 pointer-coarse:h-11">
         {!busy && (overflows || expanded) && (
           <button
             type="button"

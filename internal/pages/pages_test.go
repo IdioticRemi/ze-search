@@ -61,7 +61,7 @@ func TestExtract(t *testing.T) {
 		{file: "malformed.html", contentType: "text/html",
 			want: []string{"unclosed paragraph about Rust ownership", "second unclosed paragraph explaining borrowing", "stray list item"}},
 	} {
-		got, err := Extract(fixture(t, tt.file), tt.contentType)
+		got, err := Extract(context.Background(), fixture(t, tt.file), tt.contentType)
 		if !errors.Is(err, tt.err) {
 			t.Errorf("%s: err = %v, want %v", tt.file, err, tt.err)
 			continue
@@ -80,9 +80,21 @@ func TestExtract(t *testing.T) {
 	}
 	// The Content-Type header's charset wins over guessing.
 	latin := []byte("<p>" + strings.Repeat("Un caf\xe9 cr\xe8me, s'il vous pla\xeet, avec du lait. ", 6) + "</p>")
-	got, err := Extract(latin, "text/html; charset=iso-8859-1")
+	got, err := Extract(context.Background(), latin, "text/html; charset=iso-8859-1")
 	if err != nil || !strings.Contains(texts(got), "Un café crème, s'il vous plaît") {
 		t.Errorf("header charset: %v %q", err, texts(got))
+	}
+	// Hostile nesting is unreadable, not slow: each stray end tag scans the
+	// open-element stack, so unbounded depth would make extraction quadratic.
+	hostile := strings.Repeat(`<b hidden>`, 100_000) + strings.Repeat(`</x>`, 100_000)
+	if _, err := Extract(context.Background(), []byte(hostile), "text/html"); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("hostile nesting: %v", err)
+	}
+	// A reading deadline that has passed stops extraction.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Extract(ctx, fixture(t, "article.html"), "text/html"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled extraction: %v", err)
 	}
 }
 

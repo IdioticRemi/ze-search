@@ -98,9 +98,12 @@ export function useAIAnswer(
 
   useEffect(() => {
     if (!enabled || evidence === undefined) return;
-    const from = deepRun > 0 ? deepFrom.current : null;
+    // A press of Go deeper is consumed once it settles: a later re-run (a
+    // background search refresh toggling `enabled`) replays the cache
+    // instead of reading the pages again.
+    const from = deepFrom.current;
     // Retry removes the cached answer itself, so `attempt` only has to
-    // re-run this effect: later re-runs (a search refresh) still replay.
+    // re-run this effect: later re-runs still replay.
     const cached = !from ? qc.getQueryData<AnswerState>(cacheKey) : undefined;
     if (cached) {
       setState(cached);
@@ -137,6 +140,7 @@ export function useAIAnswer(
     es.addEventListener("done", () => {
       settled = true;
       deepActive.current = null;
+      deepFrom.current = null;
       es.close();
       if (!meta) return;
       // No page could be read: keep the snippet answer, and say so. Either
@@ -155,6 +159,7 @@ export function useAIAnswer(
       if (settled) return;
       settled = true;
       deepActive.current = null;
+      deepFrom.current = null;
       es.close();
       let message = "The AI answer couldn't be loaded.";
       const data = (e as MessageEvent<string>).data;
@@ -191,6 +196,7 @@ export function useAIAnswer(
       // rather than leaving a partial deeper one.
       const from = deepActive.current;
       deepActive.current = null;
+      deepFrom.current = null;
       setState((s) =>
         s.status !== "streaming"
           ? s

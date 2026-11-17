@@ -136,5 +136,5 @@ func (r *Reader) fetch(ctx context.Context, u string) ([]Passage, error) {
 	if mt != "text/html" && mt != "application/xhtml+xml" {
 		return nil, ErrNotHTML
 	}
-	return Extract(body, ct)
+	return Extract(ctx, body, ct)
 }

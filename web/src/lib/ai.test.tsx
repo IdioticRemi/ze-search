@@ -360,19 +360,19 @@ test("after a successful Retry, a search refresh replays the answer and keeps it
 // ---- Go deeper ----
 
 let answer: ReturnType<typeof useAIAnswer>;
-function DeepHarness() {
-  const a = useAIAnswer({ q: "A question?" }, true, "test", "deep-ev");
+function DeepHarness({ ready = true }: { ready?: boolean }) {
+  const a = useAIAnswer({ q: "A question?" }, ready, "test", "deep-ev");
   useEffect(() => {
     state = a.state;
     answer = a;
   });
   return null;
 }
-async function renderDeep(key = "a") {
+async function renderDeep(key = "a", ready = true) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={qc}>
-        <DeepHarness key={key} />
+        <DeepHarness key={key} ready={ready} />
       </QueryClientProvider>,
     ),
   );
@@ -462,4 +462,34 @@ test("a failed or stopped Go deeper keeps the snippet answer and can be pressed 
   });
   await act(async () => answer.stop());
   expect(state).toEqual({ status: "done", meta: snippet, text: "Snippet answer" });
+});
+
+test("a background refresh after Go deeper replays the cache instead of reading pages again", async () => {
+  await snippetAnswer();
+  const refresh = async () => {
+    await renderDeep("a", false);
+    await renderDeep("a", true);
+  };
+  // After a finished deeper answer.
+  await act(async () => answer.deepen());
+  await act(async () => {
+    const deep = Stream.instances[1];
+    deep.send("meta", snippet);
+    deep.send("status", { read: [1] });
+    deep.send("delta", { text: "Deep answer" });
+    deep.send("done", {});
+  });
+  await refresh();
+  expect(Stream.instances).toHaveLength(2);
+  expect(state).toMatchObject({ status: "done", text: "Deep answer", read: [1] });
+});
+
+test("a background refresh after a stopped Go deeper keeps the snippet answer", async () => {
+  await snippetAnswer();
+  await act(async () => answer.deepen());
+  await act(async () => answer.stop());
+  await renderDeep("a", false);
+  await renderDeep("a", true);
+  expect(Stream.instances).toHaveLength(2);
+  expect(state).toMatchObject({ status: "done", text: "Snippet answer" });
 });
