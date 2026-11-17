@@ -7,11 +7,158 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 )
+
+func TestNewsMetadata(t *testing.T) {
+	for _, published := range []*string{nil, new("2025-01-02")} {
+		r := rawResponse{Results: []rawResult{{URL: "https://example.com/story", Title: "Story", Metadata: "18/04/2024 | Outlet", PublishedDate: published}}}
+		got := r.toResponse(provider.VerticalNews).Results[0]
+		want := "2024-04-18"
+		if published != nil {
+			want = "2025-01-02"
+		}
+		if got.Publisher != "Outlet" || got.Published == nil || got.Published.Format("2006-01-02") != want {
+			t.Fatalf("news: %+v", got)
+		}
+		if r.toResponse(provider.VerticalWeb).Results[0].Publisher != "" {
+			t.Fatal("news metadata leaked to web")
+		}
+	}
+	for _, tc := range []struct{ input, date, publisher string }{
+		{"18/04/2024 | Yahoo Finance", "2024-04-18", "Yahoo Finance"},
+		{"03/04/2024 | Outlet", "2024-04-03", "Outlet"},
+		{"1 hour ago | Space.com", "", "Space.com"},
+		{"2024-04-18 | Outlet", "", "Outlet"},
+		{"31/02/2024 | Outlet", "", "Outlet"},
+		{" | Outlet", "", ""},
+		{"1 hour ago | ", "", ""},
+		{"01/01/1994 | Outlet", "", "Outlet"},
+		{"01/01/2099 | Outlet", "", "Outlet"},
+		{"", "", ""},
+	} {
+		d, p := parseNewsMetadata(tc.input)
+		date := ""
+		if d != nil {
+			date = d.Format("2006-01-02")
+		}
+		if date != tc.date || p != tc.publisher {
+			t.Errorf("%q: %q, %q", tc.input, date, p)
+		}
+	}
+	for _, date := range []string{"1994-01-01", "2099-01-01", time.Now().Add(48 * time.Hour).Format(time.RFC3339)} {
+		if _, ok := parseDate(date); ok {
+			t.Errorf("accepted %q", date)
+		}
+	}
+}
+
+func TestNewsFixture(t *testing.T) {
+	body, err := os.ReadFile("testdata/news.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("categories") != "news" || r.URL.Query().Get("time_range") != "week" {
+			t.Error("wrong news parameters")
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	c, _ := New(Config{URL: srv.URL})
+	resp, err := c.Search(context.Background(), provider.Query{Text: "space", Vertical: provider.VerticalNews, TimeRange: api.TimeRangeWeek})
+	if err != nil || len(resp.Results) != 6 || len(resp.Degraded) != 1 || resp.Next != "2" {
+		t.Fatalf("response=%+v err=%v", resp, err)
+	}
+	if resp.Results[0].Publisher != "Space.com" || resp.Results[0].Published != nil {
+		t.Fatalf("relative metadata must retain publisher without guessing age: %+v", resp.Results[0])
+	}
+	// Absolute metadata and missing dates aren't present in this live sample.
+	// Exercise them separately without inventing upstream fixture data.
+	date := "2025-01-02"
+	raw := rawResponse{Results: []rawResult{
+		{URL: "https://a.example/1", Title: "A", Metadata: "18/04/2024 | Outlet"},
+		{URL: "https://a.example/2", Title: "B", Metadata: "18/04/2024 | Outlet", PublishedDate: &date},
+		{URL: "https://a.example/3", Title: "C"},
+	}}
+	got := raw.toResponse(provider.VerticalNews).Results
+	if got[0].Published.Format("2006-01-02") != "2024-04-18" || got[0].Publisher != "Outlet" || got[1].Published.Format("2006-01-02") != date || got[2].Published != nil {
+		t.Fatalf("results=%+v", got)
+	}
+	if raw.toResponse(provider.VerticalWeb).Results[0].Publisher != "" {
+		t.Fatal("metadata applied outside news")
+	}
+}
+
+func TestVideoFixture(t *testing.T) {
+	body, err := os.ReadFile("testdata/videos.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("categories") != "videos" || q.Get("time_range") != "week" || q.Get("safesearch") != "2" {
+			t.Error("wrong video parameters")
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	c, _ := New(Config{URL: srv.URL})
+	resp, err := c.Search(context.Background(), provider.Query{Text: "space", Vertical: provider.VerticalVideos, TimeRange: api.TimeRangeWeek, SafeSearch: 2})
+	if err != nil || len(resp.Results) != 8 || resp.Next != "2" {
+		t.Fatalf("response: %+v, %v", resp, err)
+	}
+	if v := resp.Results[0].Video; v == nil || v.DurationSec != 2722 || v.Author != "Fedi.Video on PeerTube" || v.Views != 172 {
+		t.Fatalf("video: %+v", v)
+	}
+	for _, r := range resp.Results {
+		if r.Kind != api.ResultKindVideo || r.Video == nil {
+			t.Fatal("missing video payload")
+		}
+	}
+}
+
+func TestVideoFields(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{`"1:00"`, 60}, {`"1:02:03"`, 3723}, {`42`, 42}, {`"42"`, 42}, {`"0:00"`, 0}, {`null`, 0}, {`""`, 0}, {`"live"`, 0}, {`-1`, 0}, {`1.5`, 0}, {`"1:60"`, 0}, {`"1:02:60"`, 0}, {`"1:2:3:4"`, 0}, {`"99999999999999"`, 0}, {`{}`, 0},
+	} {
+		if got := parseDuration(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("duration %s: %d want %d", tc.raw, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		raw  string
+		want int64
+	}{{`123`, 123}, {`"456"`, 456}, {`null`, 0}, {`"many"`, 0}, {`-1`, 0}, {`1.2`, 0}, {`"9223372036854775808"`, 0}} {
+		if got := parseCount(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("views %s: %d", tc.raw, got)
+		}
+	}
+	var ids []string
+	for _, thumb := range []string{"", "http://example.com/thumb.jpg", "javascript:alert(1)", "https://example.com/thumb.jpg"} {
+		raw := rawResponse{Results: []rawResult{{URL: "https://youtube.com/watch?v=A", Title: "A", Thumbnail: thumb}, {URL: "https://youtube.com/watch?v=B", Title: "B"}}}
+		got := raw.toResponse(provider.VerticalVideos).Results
+		if len(got) != 2 || got[0].ID == got[1].ID {
+			t.Fatalf("distinct videos lost: %+v", got)
+		}
+		if (got[0].Video.Thumbnail != "") != strings.HasPrefix(thumb, "https:") {
+			t.Errorf("thumbnail %q", thumb)
+		}
+		ids = append(ids, got[0].ID)
+	}
+	for _, id := range ids {
+		if id != ids[0] {
+			t.Fatal("thumbnail changed video identity")
+		}
+	}
+}
 
 func TestMapsVerticalFixture(t *testing.T) {
 	body, err := os.ReadFile("testdata/maps.json")
@@ -242,7 +389,7 @@ func TestSearchMapsImagesFixture(t *testing.T) {
 		t.Errorf("ids/hosts: %+v", resp.Results[:2])
 	}
 
-	if _, err := c.Search(context.Background(), provider.Query{Text: "x", Vertical: "videos"}); !errors.Is(err, provider.ErrUnsupportedVertical) {
+	if _, err := c.Search(context.Background(), provider.Query{Text: "x", Vertical: "unknown"}); !errors.Is(err, provider.ErrUnsupportedVertical) {
 		t.Errorf("unsupported vertical: %v", err)
 	}
 }

@@ -69,6 +69,31 @@ export function nextImagePage(
   return last.hidden > 0 || last.results.some((r) => !seen.has(r.id)) ? last.next : undefined;
 }
 
+/** Video pages share the image cursor guards; rows are revealed in local batches. */
+export const videoSearchQuery = (p: { q: string; time?: string }) =>
+  infiniteQueryOptions({
+    queryKey: ["search", "@videos", p.q, p.time ?? ""],
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await fetchSearch(
+        { ...p, type: "videos", page: pageParam || undefined },
+        signal,
+      );
+      // A failed later page must leave the previous cursor available for an
+      // explicit retry, rather than becoming a successful end of the list.
+      if (pageParam && !page.results.length && !page.hidden && page.degraded.length) {
+        throw new ApiError(502, "upstream_unavailable", "Sources didn't respond. Try again.");
+      }
+      return page;
+    },
+    initialPageParam: "",
+    getNextPageParam: nextImagePage,
+    staleTime: 5 * 60_000,
+    gcTime: 30 * 60_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: (count, err) => err instanceof ApiError && err.status === 0 && count < 1,
+  });
+
 export const prefsQuery = queryOptions({
   queryKey: ["prefs"],
   queryFn: getPrefs,
