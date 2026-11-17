@@ -17,6 +17,7 @@ import type {
   Prefs,
   Rates,
   SearchResponse,
+  TagList,
 } from "../gen/api";
 
 export class ApiError extends Error {
@@ -129,6 +130,9 @@ export const deleteDomainRule = (id: number) =>
 export const listDomainTags = () => request<DomainTags[]>("/api/domain-tags");
 export const putDomainTags = (tags: DomainTags) =>
   request<DomainTags>("/api/domain-tags", { method: "PUT", body: JSON.stringify(tags) });
+
+/** Bundled reputation lists; the data itself stays on the server. */
+export const listTagLists = () => request<TagList[]>("/api/tag-lists");
 
 export const searchBangs = (q: string, limit = 8, signal?: AbortSignal) =>
   request<Bang[]>(`/api/bangs?q=${encodeURIComponent(q)}&limit=${limit}`, { signal });

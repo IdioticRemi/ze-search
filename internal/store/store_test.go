@@ -58,12 +58,12 @@ func TestPrefsFromOlderVersionsGetDefaults(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, t.TempDir())
 	defer s.Close()
-	for _, body := range []string{`{"safeSearch":1}`, `{"safeSearch":1,"tagEffects":{}}`, `{"safeSearch":1,"tagEffects":null}`, `{"safeSearch":1,"tagEffects":{"paywall":"hide"}}`} {
+	for _, body := range []string{`{"safeSearch":1}`, `{"safeSearch":1,"tagEffects":{}}`, `{"safeSearch":1,"tagEffects":null}`, `{"safeSearch":1,"tagEffects":{"paywall":"hide"}}`, `{"safeSearch":1,"tagLists":null}`} {
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO prefs (user_id, data) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET data=excluded.data`, OwnerID, body); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := s.Prefs(ctx, OwnerID)
-		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || got.HomeArea != nil {
+		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || got.HomeArea != nil || got.TagLists == nil || len(got.TagLists) != 0 {
 			t.Errorf("prefs = %+v", got)
 		}
 		wantPaywall := api.TagEffectLabel
@@ -104,28 +104,31 @@ func TestBangsAndDomainRules(t *testing.T) {
 		t.Error(err)
 	}
 	for _, tt := range []struct {
-		tags  []api.DomainTag
-		count int
+		tags      []api.DomainTag
+		count     int
+		dismissed []api.DomainTag
 	}{
-		{[]api.DomainTag{api.DomainTagPaywall, api.DomainTagPaywall}, 1},
-		{[]api.DomainTag{api.DomainTagConsentWall, api.DomainTagTrusted}, 2},
-		{[]api.DomainTag{api.DomainTagUnreliable}, 1},
-		{nil, 0},
+		{[]api.DomainTag{api.DomainTagPaywall, api.DomainTagPaywall}, 1, nil},
+		{[]api.DomainTag{api.DomainTagConsentWall, api.DomainTagTrusted}, 2, nil},
+		{[]api.DomainTag{api.DomainTagUnreliable}, 1, []api.DomainTag{api.DomainTagPaywall}},
+		// A domain with only dismissals is still listed.
+		{nil, 0, []api.DomainTag{api.DomainTagUnreliable}},
+		{nil, 0, nil},
 	} {
-		if err := s.SetDomainTags(ctx, OwnerID, api.DomainTags{Domain: "a.com", Tags: tt.tags}); err != nil {
+		if err := s.SetDomainTags(ctx, OwnerID, api.DomainTags{Domain: "a.com", Tags: tt.tags, Dismissed: tt.dismissed}); err != nil {
 			t.Fatal(err)
 		}
 		got, err := s.DomainTags(ctx, OwnerID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tt.count == 0 {
+		if tt.count == 0 && tt.dismissed == nil {
 			if len(got) != 0 {
 				t.Fatal(got)
 			}
 			continue
 		}
-		if len(got) != 1 || len(got[0].Tags) != tt.count || !slices.Contains(got[0].Tags, tt.tags[0]) {
+		if len(got) != 1 || len(got[0].Tags) != tt.count || (tt.count > 0 && !slices.Contains(got[0].Tags, tt.tags[0])) || !slices.Equal(got[0].Dismissed, append([]api.DomainTag{}, tt.dismissed...)) {
 			t.Fatalf("tags=%+v", got)
 		}
 	}

@@ -1,9 +1,10 @@
 import { Menu } from "@base-ui/react/menu";
+import { useQuery } from "@tanstack/react-query";
 import { Check, MoreHorizontal } from "lucide-react";
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import type { DomainAction, DomainRule, DomainTag, DomainTags, Result } from "../gen/api";
 import { matchingRule, RULE_ACTIONS } from "../lib/site-rules";
-import { matchingTags, SITE_TAGS } from "../lib/site-tags";
+import { matchingTags, resultTags, SITE_TAGS, tagListsQuery } from "../lib/site-tags";
 
 const MenuContext = createContext<{
   handle: Menu.Handle<Result>;
@@ -66,6 +67,7 @@ export function SiteMenuProvider({
   onToggleTag: (result: Result, tag: DomainTag) => void;
 }) {
   const [handle] = useState(() => Menu.createHandle<Result>());
+  const lists = useQuery(tagListsQuery).data ?? [];
   const origin = useRef<HTMLElement | null>(null);
   const nextLinks = useRef<HTMLElement[]>([]);
   function prepare(trigger: HTMLElement) {
@@ -164,27 +166,39 @@ export function SiteMenuProvider({
                           Tags
                         </Menu.GroupLabel>
                         <InheritedTags host={result.host} sites={sites} />
-                        {SITE_TAGS.map((tag) => (
-                          <Menu.CheckboxItem
-                            key={tag.value}
-                            checked={
-                              sites
-                                .find((s) => s.domain === result.host)
-                                ?.tags.includes(tag.value) ?? false
-                            }
-                            disabled={disabled}
-                            closeOnClick={false}
-                            onCheckedChange={() => onToggleTag(result, tag.value)}
-                            className={itemClass}
-                          >
-                            <span className="size-4">
-                              <Menu.CheckboxItemIndicator>
-                                <Check aria-hidden className="size-4" />
-                              </Menu.CheckboxItemIndicator>
-                            </span>
-                            {tag.label}
-                          </Menu.CheckboxItem>
-                        ))}
+                        {SITE_TAGS.map((tag) => {
+                          const own =
+                            sites.find((s) => s.domain === result.host)?.tags.includes(tag.value) ??
+                            false;
+                          // Recomputed from live tags so a dismissal unchecks at once.
+                          const listed = own
+                            ? undefined
+                            : resultTags(result, sites).listTags.find((t) => t.tag === tag.value);
+                          const listName = lists.find((l) => l.id === listed?.list)?.name;
+                          return (
+                            <Menu.CheckboxItem
+                              key={tag.value}
+                              checked={own || listed !== undefined}
+                              disabled={disabled}
+                              closeOnClick={false}
+                              onCheckedChange={() => onToggleTag(result, tag.value)}
+                              className={itemClass}
+                            >
+                              <span className="size-4 shrink-0">
+                                <Menu.CheckboxItemIndicator>
+                                  <Check aria-hidden className="size-4" />
+                                </Menu.CheckboxItemIndicator>
+                              </span>
+                              {tag.label}
+                              {listed && (
+                                <span className="ml-auto min-w-0 truncate text-xs text-muted">
+                                  <span className="sr-only">, from </span>
+                                  {listName ?? "a list"}
+                                </span>
+                              )}
+                            </Menu.CheckboxItem>
+                          );
+                        })}
                       </Menu.Group>
                       <Menu.Separator className="my-1 border-t border-line" />
                       <Menu.LinkItem

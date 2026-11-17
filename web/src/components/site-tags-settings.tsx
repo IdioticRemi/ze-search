@@ -4,7 +4,15 @@ import type { DomainTag, DomainTags } from "../gen/api";
 import { putDomainTags } from "../lib/api";
 import { invalidateResults } from "../lib/ai";
 import { usePrefs, useUpdatePrefs } from "../lib/queries";
-import { domainTagsQuery, EFFECT_LABELS, SITE_TAGS, toggleTag } from "../lib/site-tags";
+import {
+  domainTagsQuery,
+  EFFECT_LABELS,
+  oppositeTag,
+  SITE_TAGS,
+  tagListsQuery,
+  toggleTag,
+} from "../lib/site-tags";
+import { SwitchButton } from "./controls";
 import { Select } from "./select";
 
 export function SiteTagsSettings() {
@@ -21,7 +29,7 @@ export function SiteTagsSettings() {
       qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) =>
         [
           ...current.filter((s) => s.domain !== saved.domain),
-          ...(saved.tags.length ? [saved] : []),
+          ...(saved.tags.length || saved.dismissed.length ? [saved] : []),
         ].sort((a, b) => a.domain.localeCompare(b.domain)),
       );
       invalidateResults(qc);
@@ -40,17 +48,11 @@ export function SiteTagsSettings() {
       } catch {
         /* The server reports invalid domains. */
       }
-      const existing = sites.find((s) => s.domain === host)?.tags ?? [];
+      const existing = sites.find((s) => s.domain === host);
       save.mutate({
         domain: domain.trim(),
-        tags: [
-          ...existing.filter(
-            (t) =>
-              t !== tag &&
-              t !== (tag === "trusted" ? "unreliable" : tag === "unreliable" ? "trusted" : ""),
-          ),
-          tag,
-        ],
+        tags: [...(existing?.tags ?? []).filter((t) => t !== tag && t !== oppositeTag(tag)), tag],
+        dismissed: (existing?.dismissed ?? []).filter((t) => t !== tag),
       });
     }
   }
@@ -91,6 +93,7 @@ export function SiteTagsSettings() {
           Couldn't save tag effects.
         </p>
       )}
+      <TagLists />
       <h4 className="mt-5 text-sm font-medium text-fg">Tagged sites</h4>
       <form onSubmit={add} className="flex flex-wrap gap-2 py-3">
         <label htmlFor="tag-domain" className="sr-only">
@@ -142,6 +145,7 @@ export function SiteTagsSettings() {
                   save.mutate({
                     domain: site.domain,
                     tags: site.tags.filter((tag) => tag !== t.value),
+                    dismissed: site.dismissed,
                   })
                 }
                 className="min-h-9 rounded-lg border border-line px-2 text-sm text-fg-soft hover:bg-hover disabled:opacity-50 pointer-coarse:min-h-11"
@@ -149,12 +153,35 @@ export function SiteTagsSettings() {
                 {t.label} <span aria-hidden>×</span>
               </button>
             ))}
+            {SITE_TAGS.filter((t) => site.dismissed.includes(t.value)).map((t) => (
+              <button
+                key={`dismissed-${t.value}`}
+                type="button"
+                disabled={save.isPending}
+                aria-label={`Remove ${t.dismissedLabel} from ${site.domain}`}
+                title="Overrides lists"
+                onClick={() =>
+                  save.mutate({
+                    domain: site.domain,
+                    tags: site.tags,
+                    dismissed: site.dismissed.filter((tag) => tag !== t.value),
+                  })
+                }
+                className="min-h-9 rounded-lg border border-dashed border-line px-2 text-sm text-muted hover:bg-hover disabled:opacity-50 pointer-coarse:min-h-11"
+              >
+                {t.dismissedLabel} <span aria-hidden>×</span>
+              </button>
+            ))}
             <Select
               label={`Add tag to ${site.domain}`}
               value=""
               onChange={(tag) => {
                 if (tag && !save.isPending)
-                  save.mutate({ domain: site.domain, tags: toggleTag(site.tags, tag) });
+                  save.mutate({
+                    domain: site.domain,
+                    tags: toggleTag(site.tags, tag),
+                    dismissed: site.dismissed.filter((t) => t !== tag),
+                  });
               }}
               items={[
                 { value: "", label: "Add tag" },
@@ -173,5 +200,69 @@ export function SiteTagsSettings() {
         </p>
       )}
     </div>
+  );
+}
+
+const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+
+/** Bundled lists: other people's judgements, each off until switched on. */
+function TagLists() {
+  const query = useQuery(tagListsQuery);
+  const prefs = usePrefs();
+  const updatePrefs = useUpdatePrefs();
+  function setEnabled(id: string, on: boolean) {
+    const tagLists = prefs.tagLists.filter((l) => l !== id);
+    updatePrefs.mutate({ ...prefs, tagLists: on ? [...tagLists, id] : tagLists });
+  }
+  return (
+    <>
+      <h4 className="mt-5 text-sm font-medium text-fg">Lists</h4>
+      <p className="mt-1 text-sm leading-relaxed text-muted">
+        Lists are other people's judgements. They are off until you turn them on, and your own tags
+        always win. They are bundled with ze-search, so turning one on contacts no one.
+      </p>
+      {query.isPending && <p className="py-3 text-sm text-muted">Loading lists…</p>}
+      {query.isError && (
+        <p role="alert" className="py-3 text-sm text-danger">
+          Couldn't load lists.
+        </p>
+      )}
+      <div className="divide-y divide-line">
+        {query.data?.map((list) => (
+          <div key={list.id} className="flex items-start justify-between gap-4 py-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-fg">{list.name}</p>
+              <p className="mt-0.5 text-sm text-muted">{list.description}</p>
+              <p className="mt-1 text-xs text-muted">
+                {list.domains.toLocaleString()} sites · {list.licence} · updated{" "}
+                {DATE.format(new Date(list.generated))} ·{" "}
+                <a
+                  href={list.source}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline decoration-line-strong underline-offset-2 hover:text-fg"
+                >
+                  Source
+                </a>
+              </p>
+            </div>
+            <SwitchButton
+              checked={prefs.tagLists.includes(list.id)}
+              onChange={(on) => setEnabled(list.id, on)}
+              label={list.name}
+              className="mt-0.5"
+            />
+          </div>
+        ))}
+      </div>
+      <p role="status" className="text-sm text-muted">
+        {updatePrefs.isPending ? "Saving…" : updatePrefs.isSuccess ? "Saved" : ""}
+      </p>
+      {updatePrefs.isError && (
+        <p role="alert" className="py-2 text-sm text-danger">
+          Couldn't save lists.
+        </p>
+      )}
+    </>
   );
 }

@@ -74,3 +74,8 @@ vp run build    # types → web → bin/ze-search (frontend embedded)
 - [docs/DECISIONS.md](docs/DECISIONS.md): decision log
 
 Bang data: [Kagi bangs](https://github.com/kagisearch/bangs), MIT licensed (`internal/bangs/data/LICENSE.kagi-bangs`).
+
+Optional reputation lists (off by default):
+
+- Derived from [Wikipedia: Reliable sources/Perennial sources](https://en.wikipedia.org/wiki/Wikipedia:Reliable_sources/Perennial_sources) by Wikipedia contributors, CC BY-SA 4.0. The derived data file is under the same licence (`internal/reputation/data/LICENSE.wikipedia-rsp`).
+- Site list of [Bypass Paywalls Clean](https://gitflic.ru/project/magnolia1234/bypass-paywalls-chrome-clean) by magnolia1234, MIT licensed (`internal/reputation/data/LICENSE.bpc-paywalls`).

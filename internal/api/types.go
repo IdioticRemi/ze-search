@@ -83,6 +83,9 @@ type Result struct {
 
 	Rule DomainAction `json:"rule,omitempty"`
 	Tags []DomainTag  `json:"tags,omitempty"`
+	// ListTags are the entries of Tags that come from a bundled list rather
+	// than the owner, with the list and the domain it matched.
+	ListTags []ListTag `json:"listTags,omitempty"`
 	// OriginalIndex lets optimistic rule changes use the same page positions as the server.
 	OriginalIndex *int `json:"originalIndex,omitempty"`
 	// Image is set when Kind is "image".
@@ -171,6 +174,9 @@ type Prefs struct {
 	// CurrencyRates controls on-demand ECB downloads.
 	CurrencyRates bool                    `json:"currencyRates"`
 	TagEffects    map[DomainTag]TagEffect `json:"tagEffects"`
+	// TagLists are the ids of the bundled reputation lists the owner turned
+	// on. Every list is off by default.
+	TagLists []string `json:"tagLists"`
 }
 
 type DomainTag string
@@ -191,9 +197,33 @@ const (
 	TagEffectRaise TagEffect = "raise"
 )
 
+// DomainTags are the owner's tags for one domain. Dismissed tags suppress
+// the same tag from every bundled list for the domain and its subdomains.
 type DomainTags struct {
-	Domain string      `json:"domain"`
-	Tags   []DomainTag `json:"tags"`
+	Domain    string      `json:"domain"`
+	Tags      []DomainTag `json:"tags"`
+	Dismissed []DomainTag `json:"dismissed"`
+}
+
+// ListTag is a tag a bundled list gives to a result's site.
+type ListTag struct {
+	Tag DomainTag `json:"tag"`
+	// List is the id of the list, see TagList.
+	List string `json:"list"`
+	// Domain is the list entry that matched: the host or one of its parents.
+	Domain string `json:"domain"`
+}
+
+// TagList describes a bundled reputation list, returned by GET /api/tag-lists.
+type TagList struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Source      string      `json:"source"`
+	Licence     string      `json:"licence"`
+	Generated   string      `json:"generated"`
+	Domains     int         `json:"domains"`
+	Tags        []DomainTag `json:"tags"`
 }
 
 // Rates are the ECB euro foreign exchange reference rates.

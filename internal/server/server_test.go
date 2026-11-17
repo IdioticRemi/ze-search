@@ -64,6 +64,12 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 				Image: &api.ImageInfo{Thumbnail: "https://img.example.com/b.png", OriginalURL: "https://img.example.com/b.png"}},
 		}}, nil
 	}
+	if q.Text == "listed" {
+		// Both bundled lists tag nytimes.com.
+		return &provider.Response{Results: []api.Result{
+			{ID: "n", Kind: api.ResultKindWeb, Title: "N", URL: "https://www.nytimes.com/x", Host: "nytimes.com"},
+		}}, nil
+	}
 	return &provider.Response{
 		Results: []api.Result{
 			{ID: "1", Kind: api.ResultKindWeb, Title: "A", URL: "https://a.example.com/", Host: "a.example.com"},
@@ -302,6 +308,9 @@ func TestDomainTagsAndEffectsAPI(t *testing.T) {
 		{`{"domain":"example.com","tags":["unknown"]}`, 400},
 		{`{"domain":"example.com","tags":["trusted","unreliable"]}`, 400},
 		{`{"domain":"example.com","tags":["unreliable","trusted"]}`, 400},
+		{`{"domain":"d.example","tags":[],"dismissed":["paywall","paywall"]}`, 200},
+		{`{"domain":"example.com","tags":["paywall"],"dismissed":["paywall"]}`, 400},
+		{`{"domain":"example.com","tags":[],"dismissed":["unknown"]}`, 400},
 	} {
 		if w := do(h, "PUT", "/api/domain-tags", tt.body, sameOriginHdr); w.Code != tt.code {
 			t.Errorf("%s: %d %s", tt.body, w.Code, w.Body)
@@ -310,7 +319,7 @@ func TestDomainTagsAndEffectsAPI(t *testing.T) {
 	w := do(h, "GET", "/api/domain-tags", "", nil)
 	var tags []api.DomainTags
 	json.Unmarshal(w.Body.Bytes(), &tags)
-	if w.Code != 200 || len(tags) != 2 || tags[0].Domain != "a.example" || tags[1].Domain != "example.com" || len(tags[1].Tags) != 1 {
+	if w.Code != 200 || len(tags) != 3 || tags[0].Domain != "a.example" || tags[2].Domain != "example.com" || len(tags[2].Tags) != 1 || len(tags[1].Tags) != 0 || len(tags[1].Dismissed) != 1 {
 		t.Fatalf("tags=%+v code=%d", tags, w.Code)
 	}
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"example.com","tags":[]}`, sameOriginHdr); w.Code != 200 {
@@ -318,7 +327,7 @@ func TestDomainTagsAndEffectsAPI(t *testing.T) {
 	}
 	w = do(h, "GET", "/api/domain-tags", "", nil)
 	json.Unmarshal(w.Body.Bytes(), &tags)
-	if len(tags) != 1 {
+	if len(tags) != 2 {
 		t.Fatal(tags)
 	}
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"example.com","tags":["trusted"]}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
@@ -342,6 +351,74 @@ func TestDomainTagsAndEffectsAPI(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestReputationLists(t *testing.T) {
+	h, fp, _ := newTestServer(t)
+	w := do(h, "GET", "/api/tag-lists", "", nil)
+	var lists []api.TagList
+	json.Unmarshal(w.Body.Bytes(), &lists)
+	if w.Code != 200 || len(lists) != 2 || lists[0].ID != "wikipedia-rsp" || lists[1].ID != "bpc-paywalls" || lists[1].Domains < 100 || lists[0].Licence != "CC BY-SA 4.0" {
+		t.Fatalf("lists=%+v", lists)
+	}
+	for _, tt := range []struct {
+		body string
+		code int
+	}{
+		{`{"language":"auto","tagLists":["nope"]}`, 400},
+		{`{"language":"auto","tagLists":"bpc-paywalls"}`, 400},
+	} {
+		if w := do(h, "PUT", "/api/prefs", tt.body, sameOriginHdr); w.Code != tt.code {
+			t.Errorf("%s: %d", tt.body, w.Code)
+		}
+	}
+	search := func() api.Result {
+		t.Helper()
+		var got api.SearchResponse
+		json.Unmarshal(do(h, "GET", "/api/search?q=listed", "", nil).Body.Bytes(), &got)
+		if len(got.Results) != 1 {
+			t.Fatalf("response=%+v", got)
+		}
+		return got.Results[0]
+	}
+	for _, tt := range []struct {
+		name   string
+		prefs  string
+		tags   string
+		want   string
+		listed int
+	}{
+		{"off by default", "", "", "", 0},
+		{"both lists", `["bpc-paywalls","wikipedia-rsp","bpc-paywalls"]`, "", "paywall,trusted", 2},
+		{"dismissed", "", `{"domain":"nytimes.com","tags":[],"dismissed":["paywall"]}`, "trusted", 1},
+		{"owner tag", "", `{"domain":"nytimes.com","tags":["paywall"],"dismissed":[]}`, "paywall,trusted", 1},
+		{"turned off", `[]`, `{"domain":"nytimes.com","tags":[],"dismissed":[]}`, "", 0},
+	} {
+		if tt.prefs != "" {
+			w := do(h, "PUT", "/api/prefs", `{"language":"auto","tagLists":`+tt.prefs+`}`, sameOriginHdr)
+			var p api.Prefs
+			json.Unmarshal(w.Body.Bytes(), &p)
+			if w.Code != 200 || len(p.TagLists) > 2 {
+				t.Fatalf("%s: prefs %d %+v", tt.name, w.Code, p)
+			}
+		}
+		if tt.tags != "" {
+			if w := do(h, "PUT", "/api/domain-tags", tt.tags, sameOriginHdr); w.Code != 200 {
+				t.Fatalf("%s: %s", tt.name, w.Body)
+			}
+		}
+		r := search()
+		var got []string
+		for _, tag := range r.Tags {
+			got = append(got, string(tag))
+		}
+		if strings.Join(got, ",") != tt.want || len(r.ListTags) != tt.listed {
+			t.Errorf("%s: tags=%v listed=%+v", tt.name, r.Tags, r.ListTags)
+		}
+	}
+	if fp.calls != 1 {
+		t.Fatalf("lists changed the cached search: %d calls", fp.calls)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,6 +21,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/reputation"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
@@ -144,6 +146,7 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 		Rules:      rules,
 		Tags:       tags,
 		TagEffects: prefs.TagEffects,
+		Lists:      enabledLists(prefs.TagLists),
 		HomeArea:   prefs.HomeArea,
 		NearMe:     near,
 	})
@@ -380,6 +383,17 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			p.TagEffects[tag] = effect
 		}
 	}
+	lists := []string{}
+	for _, id := range p.TagLists {
+		if reputation.Get(id) == nil {
+			writeError(w, http.StatusBadRequest, "invalid_prefs", "unknown reputation list")
+			return
+		}
+		if !slices.Contains(lists, id) {
+			lists = append(lists, id)
+		}
+	}
+	p.TagLists = lists
 	if p.HomeArea != nil {
 		h := p.HomeArea
 		h.Label = strings.TrimSpace(h.Label)

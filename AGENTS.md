@@ -59,6 +59,7 @@ Windows note: in Git Bash, Go and `vp` may not be on `PATH`. Prefix commands wit
 | Fast loops | `go test ./internal/<pkg>/` · `vp run check:web` |
 | Production binary | `vp run build` → `bin/ze-search` (UI embedded) |
 | Refresh embedded bangs | `go run ./tools/bangs-update` |
+| Refresh embedded reputation lists | `go run ./tools/reputation-update` |
 
 `vp run check` passing locally should mean CI passes. CI additionally runs
 `go test -race` and a Docker build and smoke test.

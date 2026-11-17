@@ -234,3 +234,29 @@ Photon's city matches lack structured country codes, so the picker keeps the
 final country label from a descriptive title as an exact-name fallback; it
 never guesses an ISO code or performs another lookup. Unknown countries stay
 visible. The home lookup runs only on Find, with manual retries.
+
+## 2026-11-17: Bundled reputation lists: Wikipedia RSP and Bypass Paywalls Clean
+
+Chosen by the owner after the research on #18. Both are embedded, regenerated
+by hand with `tools/reputation-update`, never fetched at runtime and off by
+default.
+
+- **Wikipedia perennial sources** (CC BY-SA 4.0). Only *deprecated* or
+  *blacklisted* becomes Unreliable, and *generally reliable* becomes Trusted.
+  *Generally unreliable* is left untagged on purpose: it means "don't cite on
+  Wikipedia" and covers YouTube, Reddit, IMDb and Wikipedia itself, which a
+  "hide unreliable" effect would otherwise hide. *No consensus*, path-scoped
+  entries (`dw.com/en`) and domains whose rows disagree (Fox News, The
+  Guardian) are dropped. The derived file is CC BY-SA, separate from our code.
+- **Bypass Paywalls Clean** `sites.js` (MIT) as Paywall. It lists sites the
+  extension supports, so it includes registration walls and drops sites whose
+  bypass broke. It is parsed with regexes, never executed. The upstream has
+  moved host twice after DMCA takedowns; the tool fails loudly if it moves or
+  its licence changes.
+- **Not bundled:** domain-quality ratings (Lin et al.), the Lasser list, Iffy,
+  MBFC and NewsGuard, for missing or proprietary licences. Cookie wall stays
+  owner-only: no maintained list has a usable licence.
+
+The owner always wins: their tags are kept, an opposite owner tag suppresses
+a list's tag, and a dismissal (a `dismissed` row in `domain_tags`)
+suppresses the tag from every list for the domain and its subdomains.

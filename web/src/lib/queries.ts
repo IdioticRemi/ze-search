@@ -18,6 +18,7 @@ export const DEFAULT_PREFS: Prefs = {
   suggestions: true,
   aiOnQuestion: true,
   tagEffects: DEFAULT_TAG_EFFECTS,
+  tagLists: [],
   currencyRates: true,
   placesInWeb: true,
 };

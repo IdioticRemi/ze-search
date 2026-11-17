@@ -83,6 +83,9 @@ vi.mock("../lib/api", async (importOriginal) => {
       Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
     ),
     listDomainTags: vi.fn(() => Promise.resolve([])),
+    listTagLists: vi.fn(() =>
+      Promise.resolve([{ id: "bpc-paywalls", name: "Bypass Paywalls Clean" }]),
+    ),
     putDomainTags: vi.fn(),
     listDomainRules: vi.fn(() => Promise.resolve([])),
     createDomainRule: vi.fn(),
@@ -869,7 +872,7 @@ test.each(["paywall", "consent-wall", "unreliable", "trusted"])(
       (e) => e.textContent === labels[tag as keyof typeof labels],
     )!;
     await act(async () => checkbox.click());
-    expect(putDomainTags).toHaveBeenCalledWith({ domain: "site5.com", tags: [tag] });
+    expect(putDomainTags).toHaveBeenCalledWith({ domain: "site5.com", tags: [tag], dismissed: [] });
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     expect(checkbox.getAttribute("aria-checked")).toBe("true");
     const result = [...container.querySelectorAll("[data-result]")].find((r) =>
@@ -893,7 +896,11 @@ test.each(["paywall", "consent-wall", "unreliable", "trusted"])(
         .find((b) => b.textContent === "Undo")!
         .click(),
     );
-    expect(putDomainTags).toHaveBeenLastCalledWith({ domain: "site5.com", tags: [] });
+    expect(putDomainTags).toHaveBeenLastCalledWith({
+      domain: "site5.com",
+      tags: [],
+      dismissed: [],
+    });
     expect(qc.getQueryData(["domain-tags"])).toEqual([]);
   },
 );
@@ -917,7 +924,7 @@ test("tag hide keeps the menu open, counts removals and can be toggled back", as
 });
 test("contradictory tags clear each other and failed tag saves roll back", async () => {
   ruleResults();
-  qc.setQueryData(["domain-tags"], [{ domain: "site5.com", tags: ["unreliable"] }]);
+  qc.setQueryData(["domain-tags"], [{ domain: "site5.com", tags: ["unreliable"], dismissed: [] }]);
   let reject!: (reason: Error) => void;
   vi.mocked(putDomainTags).mockImplementation(
     () =>
@@ -932,10 +939,64 @@ test("contradictory tags clear each other and failed tag saves roll back", async
       .find((e) => e.textContent === "Trusted")!
       .click(),
   );
-  expect(qc.getQueryData(["domain-tags"])).toEqual([{ domain: "site5.com", tags: ["trusted"] }]);
+  expect(qc.getQueryData(["domain-tags"])).toEqual([
+    { domain: "site5.com", tags: ["trusted"], dismissed: [] },
+  ]);
   await act(async () => reject(new Error("offline")));
-  expect(qc.getQueryData(["domain-tags"])).toEqual([{ domain: "site5.com", tags: ["unreliable"] }]);
+  expect(qc.getQueryData(["domain-tags"])).toEqual([
+    { domain: "site5.com", tags: ["unreliable"], dismissed: [] },
+  ]);
   expect(container.textContent).toContain("Couldn't save tags for site5.com");
+});
+test("a list tag shows its list, and unchecking it dismisses where the list matched", async () => {
+  ruleResults();
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    tagEffects: { ...DEFAULT_PREFS.tagEffects, paywall: "lower" },
+  });
+  const key = searchQuery(mocks.params).queryKey;
+  const page = qc.getQueryData<SearchResponse>(key)!;
+  qc.setQueryData(key, {
+    ...page,
+    results: [
+      ...page.results.slice(0, 5),
+      ...page.results.slice(6),
+      {
+        ...page.results[5],
+        host: "news.site5.com",
+        tags: ["paywall"],
+        listTags: [{ tag: "paywall", list: "bpc-paywalls", domain: "site5.com" }],
+      },
+    ],
+  });
+  vi.mocked(putDomainTags).mockImplementation(async (tags) => tags);
+  await render();
+  await openSiteMenu(6);
+  const checkbox = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((e) =>
+      e.textContent?.startsWith("Paywall"),
+    )!;
+  expect(checkbox().getAttribute("aria-checked")).toBe("true");
+  expect(checkbox().textContent).toContain("Bypass Paywalls Clean");
+  await act(async () => checkbox().click());
+  expect(putDomainTags).toHaveBeenCalledWith({
+    domain: "site5.com",
+    tags: [],
+    dismissed: ["paywall"],
+  });
+  expect(checkbox().getAttribute("aria-checked")).toBe("false");
+  expect(container.textContent).toContain("Dismissed Paywall for site5.com");
+  // No longer lowered: back at its provider position.
+  expect([...container.querySelectorAll("[data-result-link]")][5].textContent).toBe("Result 5");
+  await act(async () =>
+    checkbox().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  await act(async () =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Undo")!
+      .click(),
+  );
+  expect(putDomainTags).toHaveBeenLastCalledWith({ domain: "site5.com", tags: [], dismissed: [] });
 });
 test.each([
   [undefined, false],
