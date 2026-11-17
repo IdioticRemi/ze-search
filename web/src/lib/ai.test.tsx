@@ -119,14 +119,16 @@ type Call = {
 };
 let calls: Call[];
 let thread: ReturnType<typeof useAIFollowUps>;
-function ThreadHarness({ remount }: { remount?: number }) {
-  const first = useAIAnswer({ q: "A question?", time: "week" }, true, "test", "ev").state;
-  const t = useAIFollowUps({ q: "A question?", time: "week" }, "test", "ev", first);
+let firstAnswer: ReturnType<typeof useAIAnswer>;
+function ThreadHarness({ ready = true }: { ready?: boolean }) {
+  const a = useAIAnswer({ q: "A question?", time: "week" }, ready, "test", "ev");
+  const t = useAIFollowUps({ q: "A question?", time: "week" }, "test", "ev", a.state);
   useEffect(() => {
-    state = first;
+    state = a.state;
+    firstAnswer = a;
     thread = t;
   });
-  return <span data-remount={remount} />;
+  return null;
 }
 function stubFetch() {
   calls = [];
@@ -149,11 +151,11 @@ function stubFetch() {
     }),
   );
 }
-async function renderThread(key = "a") {
+async function renderThread(key = "a", ready = true) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={qc}>
-        <ThreadHarness key={key} />
+        <ThreadHarness key={key} ready={ready} />
       </QueryClientProvider>,
     ),
   );
@@ -332,4 +334,23 @@ test("an open thread survives cache garbage collection; an orphaned one never co
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("after a successful Retry, a search refresh replays the answer and keeps its thread", async () => {
+  stubFetch();
+  await renderThread();
+  await act(async () => {
+    Stream.instances.at(-1)!.send("error", { code: "ai_busy", message: "Busy." });
+  });
+  expect(state.status).toBe("error");
+  await act(async () => firstAnswer.retry());
+  await finish();
+  await act(async () => thread.ask("first?"));
+  await answerFollowUp(calls[0], "One");
+  const streams = Stream.instances.length;
+  await renderThread("a", false);
+  await renderThread("a", true);
+  expect(Stream.instances).toHaveLength(streams);
+  expect(state.status).toBe("done");
+  expect(thread.turns.map((t) => t.text)).toEqual(["One"]);
 });

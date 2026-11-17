@@ -71,7 +71,9 @@ export function useAIAnswer(
 
   useEffect(() => {
     if (!enabled || evidence === undefined) return;
-    const cached = attempt === 0 ? qc.getQueryData<AnswerState>(cacheKey) : undefined;
+    // Retry removes the cached answer itself, so `attempt` only has to
+    // re-run this effect: later re-runs (a search refresh) still replay.
+    const cached = qc.getQueryData<AnswerState>(cacheKey);
     if (cached) {
       setState(cached);
       return;
