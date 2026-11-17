@@ -515,3 +515,30 @@ test.each(["reading", "streaming"] as const)(
     expect(state).toEqual({ status: "done", meta: snippet, text: "Snippet answer" });
   },
 );
+
+test("after a Retry, a refresh keeps a finished deeper answer and its read marks", async () => {
+  await renderDeep();
+  await act(async () => {
+    Stream.instances.at(-1)!.send("error", { code: "ai_busy", message: "Busy." });
+  });
+  await act(async () => answer.retry());
+  await act(async () => {
+    const s = Stream.instances.at(-1)!;
+    s.send("meta", snippet);
+    s.send("delta", { text: "Snippet answer" });
+    s.send("done", {});
+  });
+  await act(async () => answer.deepen());
+  await act(async () => {
+    const deep = Stream.instances.at(-1)!;
+    deep.send("meta", snippet);
+    deep.send("status", { read: [1] });
+    deep.send("delta", { text: "Deep answer" });
+    deep.send("done", {});
+  });
+  const streams = Stream.instances.length;
+  await renderDeep("a", false);
+  await renderDeep("a", true);
+  expect(Stream.instances).toHaveLength(streams);
+  expect(state).toMatchObject({ status: "done", text: "Deep answer", read: [1] });
+});
