@@ -19,6 +19,7 @@ export const DEFAULT_PREFS: Prefs = {
   aiOnQuestion: true,
   tagEffects: DEFAULT_TAG_EFFECTS,
   currencyRates: true,
+  placesInWeb: true,
 };
 
 export const searchQuery = (p: SearchParams) =>

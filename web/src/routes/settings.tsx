@@ -1,4 +1,5 @@
 import { isAndroid, useMapsTarget, setMapsTarget } from "../lib/device";
+import { HomeAreaSetting } from "../components/home-area";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { VERTICALS } from "../lib/verticals";
 import { useHiddenTabs, setTabHidden } from "../lib/device";
@@ -374,6 +375,12 @@ function SearchSection() {
         onChange={(v) => update({ favicons: v })}
       />
       <Switch
+        label="Show places for local searches"
+        description="Searches that look local (a shop type and a town, an address, “near me”) are also sent to OpenStreetMap services through your SearXNG."
+        checked={prefs.placesInWeb}
+        onChange={(v) => update({ placesInWeb: v })}
+      />
+      <Switch
         label="Search suggestions"
         description="Unfinished queries are sent to your SearXNG autocomplete backend while you type."
         checked={prefs.suggestions}
@@ -384,6 +391,11 @@ function SearchSection() {
         description="Your server downloads the European Central Bank's daily reference rates when you convert a currency. No search terms or amounts are sent."
         checked={prefs.currencyRates}
         onChange={(v) => update({ currencyRates: v })}
+      />
+      <HomeAreaSetting
+        home={prefs.homeArea}
+        save={(homeArea) => update({ homeArea })}
+        saving={mutation.isPending}
       />
     </Section>
   );

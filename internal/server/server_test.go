@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,14 +33,29 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
-type fakeProvider struct{ calls int }
+type fakeProvider struct {
+	calls int
+	maps  bool
+	last  provider.Query
+}
 
 func (f *fakeProvider) Verticals() []provider.Vertical {
+	if f.maps {
+		return []provider.Vertical{provider.VerticalWeb, provider.VerticalMaps}
+	}
 	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages}
 }
 
 func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Response, error) {
 	f.calls++
+	f.last = q
+	if q.Vertical == provider.VerticalMaps {
+		return &provider.Response{Results: []api.Result{
+			{ID: "far", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 0, Lon: 0}},
+			{ID: "second", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 51.1, Lon: 3.72}},
+			{ID: "first", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 51.05, Lon: 3.72}},
+		}}, nil
+	}
 	if q.Vertical == provider.VerticalImages {
 		return &provider.Response{Results: []api.Result{
 			{ID: "i1", Kind: api.ResultKindImage, Title: "Cat", URL: "https://a.example.com/cats", Host: "a.example.com",
@@ -380,6 +396,106 @@ func TestImageSearchIsProxied(t *testing.T) {
 	}
 }
 
+func TestHomeAreaSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name, q, vertical string
+		home              bool
+		upstream          string
+		count             int
+		hint              string
+	}{
+		{"rewrite", "pharmacy near me", "maps", true, "pharmacy in Ghent", 2, ""},
+		{"missing", "pharmacy near me", "maps", false, "", 0, "home_area_required"},
+		{"phrase alone", "near me", "maps", true, "", 0, ""},
+		{"web unchanged", "pharmacy near me", "web", true, "pharmacy near me", 2, ""},
+		{"explicit place", "pharmacy near me in antwerp", "maps", true, "pharmacy near me in antwerp", 3, ""},
+		{"no home explicit place", "pharmacy near me in antwerp", "maps", false, "pharmacy near me in antwerp", 3, ""},
+		{"ordinary maps", "pharmacy antwerp", "maps", true, "pharmacy antwerp", 3, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, fp, st := newTestServer(t)
+			fp.maps = true
+			prefs := store.DefaultPrefs()
+			if tc.home {
+				prefs.HomeArea = &api.HomeArea{Label: "Ghent", Lat: 51.05, Lon: 3.72}
+			}
+			if err := st.SetPrefs(context.Background(), store.OwnerID, prefs); err != nil {
+				t.Fatal(err)
+			}
+			w := do(h, "GET", "/api/search?"+url.Values{"q": {tc.q}, "type": {tc.vertical}}.Encode(), "", nil)
+			var resp api.SearchResponse
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if resp.Query != tc.q || resp.Hint != tc.hint || len(resp.Results) != tc.count {
+				t.Fatalf("response=%+v", resp)
+			}
+			if tc.upstream == "" {
+				if fp.calls != 0 {
+					t.Fatal("unexpected upstream lookup")
+				}
+			} else if fp.calls != 1 || fp.last.Text != tc.upstream {
+				t.Fatalf("calls=%d upstream=%q", fp.calls, fp.last.Text)
+			}
+			if tc.name == "rewrite" && (resp.Results[0].ID != "first" || resp.Results[0].Place.DistanceM == nil) {
+				t.Fatal("nearby order/distance missing")
+			}
+			if tc.name == "ordinary maps" && resp.Results[0].ID != "far" {
+				t.Fatal("ordinary maps reordered")
+			}
+			if strings.Contains(fp.last.Text, "51.05") || strings.Contains(fp.last.Text, "3.72") {
+				t.Fatal("coordinates escaped upstream")
+			}
+		})
+	}
+}
+
+func TestHomeAreaPrefsValidation(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	for _, tc := range []struct {
+		name, home string
+		valid      bool
+	}{
+		{"clear", "null", true},
+		{"trim", `{"label":" Ghent ","lat":51,"lon":3,"countryCode":"BE"}`, true},
+		{"limits", `{"label":"東京","lat":-90,"lon":180}`, true},
+		{"empty", `{"label":"  ","lat":0,"lon":0}`, false},
+		{"long", `{"label":"` + strings.Repeat("é", 81) + `","lat":0,"lon":0}`, false},
+		{"80 runes", `{"label":"` + strings.Repeat("é", 80) + `","lat":0,"lon":0}`, true},
+		{"control", `{"label":"Gh\nent","lat":0,"lon":0}`, false},
+		{"latitude", `{"label":"Ghent","lat":90.1,"lon":0}`, false},
+		{"longitude", `{"label":"Ghent","lat":0,"lon":-180.1}`, false},
+		{"country", `{"label":"Ghent","lat":0,"lon":0,"countryCode":"Belgium"}`, false},
+		{"invalid UTF-8", `{"label":"` + string([]byte{0xff}) + `","lat":0,"lon":0}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto","homeArea":`+tc.home+`}`, map[string]string{"Sec-Fetch-Site": "same-origin"})
+			if tc.valid {
+				if w.Code != 200 {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				get := do(h, "GET", "/api/prefs", "", nil)
+				if get.Body.String() != w.Body.String() {
+					t.Fatal("home area did not round trip")
+				}
+				if tc.name == "trim" && !strings.Contains(w.Body.String(), `"label":"Ghent"`) {
+					t.Fatal("label untrimmed")
+				}
+			} else if w.Code != 400 || !strings.Contains(w.Body.String(), `"code":"invalid_prefs"`) {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+		})
+	}
+	if validHomeArea(api.HomeArea{Label: string([]byte{0xff}), Lat: 0, Lon: 0}) {
+		t.Fatal("invalid UTF-8 accepted")
+	}
+	for _, h := range []api.HomeArea{{Label: "Ghent", Lat: math.NaN()}, {Label: "Ghent", Lon: math.Inf(1)}} {
+		if validHomeArea(h) {
+			t.Fatal("non-finite coordinate accepted")
+		}
+	}
+}
+
 func TestCrossSiteMutationRejected(t *testing.T) {
 	h, _, _ := newTestServer(t)
 	w := do(h, "PUT", "/api/prefs", `{"safeSearch":2,"language":"en","openInNewTab":true,"favicons":true,"suggestions":true}`,
@@ -391,6 +507,21 @@ func TestCrossSiteMutationRejected(t *testing.T) {
 		map[string]string{"Sec-Fetch-Site": "same-origin"})
 	if w.Code != 200 {
 		t.Fatalf("same-origin PUT: %d %s", w.Code, w.Body)
+	}
+	for _, enabled := range []bool{true, false} {
+		prefs := store.DefaultPrefs()
+		prefs.PlacesInWeb = enabled
+		body, _ := json.Marshal(prefs)
+		w = do(h, "PUT", "/api/prefs", string(body), map[string]string{"Sec-Fetch-Site": "same-origin"})
+		if w.Code != 200 {
+			t.Fatalf("save preference: %d %s", w.Code, w.Body)
+		}
+		w = do(h, "GET", "/api/prefs", "", nil)
+		var got api.Prefs
+		json.Unmarshal(w.Body.Bytes(), &got)
+		if got.PlacesInWeb != enabled {
+			t.Fatalf("places preference did not round-trip: %+v", got)
+		}
 	}
 }
 

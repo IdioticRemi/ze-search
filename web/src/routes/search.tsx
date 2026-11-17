@@ -1,4 +1,8 @@
-import { PlaceItem, PlacesEmpty } from "../components/places";
+import { PlacesCard } from "../components/places-card";
+import { useWebPlaces } from "../lib/web-places";
+import { localIntent } from "../lib/places";
+import { verticalsQuery } from "../lib/available-verticals";
+import { HomeAreaHint, PlaceItem, PlacesEmpty } from "../components/places";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { useHiddenTabs } from "../lib/device";
 import { VERTICALS } from "../lib/verticals";
@@ -71,6 +75,7 @@ export function SearchPage() {
   const images = type === "images";
   const maps = type === "maps";
   const available = useAvailableVerticals();
+  const availability = useQuery(verticalsQuery);
   const hidden = useHiddenTabs();
   const vertical = VERTICALS.find((v) => v.id === (type ?? "web"))!;
   const aiConfigQ = useQuery(aiConfigQuery);
@@ -134,6 +139,23 @@ export function SearchPage() {
   const currencyOn = prefsQ.data?.currencyRates;
   const currency = currencyOn === false ? null : (local?.currency ?? null);
   const ratesQ = useQuery({ ...ratesQuery, enabled: !!currency && currencyOn === true });
+  const isLocal = !images && !maps && !page && !showAI && params.ai !== "1" && localIntent(q);
+  const lookup = isLocal && prefsQ.data?.placesInWeb === true && available.includes("maps");
+  const reservePlaces =
+    isLocal &&
+    prefsQ.data?.placesInWeb !== false &&
+    (available.includes("maps") || !availability.isFetched);
+  const webPlaces = useWebPlaces(q, lookup, reservePlaces, hasData && aiDecided);
+  const placeCard = (
+    <PlacesCard
+      key={q}
+      q={q}
+      places={webPlaces.places}
+      pending={webPlaces.pending}
+      hint={webPlaces.hint}
+      newTab={prefs.openInNewTab}
+    />
+  );
 
   useEffect(() => {
     document.title = q ? `${q} – ze-search` : "ze-search";
@@ -267,6 +289,8 @@ export function SearchPage() {
                 />
               )}
 
+              {webPlaces.visible && <div className="mb-6 xl:hidden">{placeCard}</div>}
+
               {infobox && aiDecided && (
                 <div className="mb-6 xl:hidden">
                   <InfoboxCard
@@ -350,7 +374,11 @@ export function SearchPage() {
                           .
                         </p>
                       ) : maps ? (
-                        <PlacesEmpty q={q} />
+                        data.hint === "home_area_required" ? (
+                          <HomeAreaHint />
+                        ) : (
+                          <PlacesEmpty q={q} />
+                        )
                       ) : (
                         <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
                       )
@@ -402,10 +430,11 @@ export function SearchPage() {
             </>
           )}
         </div>
-        {infobox && !images && (
+        {(infobox || webPlaces.visible) && !images && !maps && (
           <aside className="hidden w-80 shrink-0 pt-14 xl:block">
-            <div className="sticky top-24">
-              <InfoboxCard box={infobox} newTab={prefs.openInNewTab} />
+            <div className="sticky top-24 space-y-6">
+              {webPlaces.visible && placeCard}
+              {infobox && <InfoboxCard box={infobox} newTab={prefs.openInNewTab} />}
             </div>
           </aside>
         )}

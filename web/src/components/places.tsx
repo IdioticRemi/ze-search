@@ -1,4 +1,5 @@
 import { categoryLabel, mapLinks } from "../lib/map-links";
+import { formatDistance } from "../lib/distance";
 import { Menu } from "@base-ui/react/menu";
 import { Link } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
@@ -132,7 +133,11 @@ export function PlaceItem({
         </a>
       </h2>
       <p className="truncate text-[0.8125rem] leading-[1.125rem] text-muted">
-        {[categoryLabel(place.category), place.address === result.title ? "" : place.address]
+        {[
+          categoryLabel(place.category),
+          formatDistance(place.distanceM),
+          place.address === result.title ? "" : place.address,
+        ]
           .filter(Boolean)
           .join(" · ")}
       </p>
@@ -154,5 +159,17 @@ export function PlacesEmpty({ q }: { q: string }) {
         .
       </p>
     </div>
+  );
+}
+
+export function HomeAreaHint() {
+  return (
+    <p className="py-4 text-sm text-muted">
+      Set a{" "}
+      <Link to="/settings" hash="search" className="text-link hover:underline">
+        home area
+      </Link>{" "}
+      to use “near me”.
+    </p>
   );
 }

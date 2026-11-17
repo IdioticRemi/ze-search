@@ -37,6 +37,11 @@ export interface PlaceInfo {
   openingHours?: string;
   phone?: string;
   website?: string;
+  distanceM?: number /* int */;
+  countryCode?: string;
+  country?: string;
+  locality?: string;
+  isAddress?: boolean;
 }
 /**
  * ImageInfo is the payload of an image result. Result.URL, Host and Title
@@ -146,6 +151,7 @@ export interface SearchResponse {
   next?: string;
   prev?: string;
   tookMs: number /* int64 */;
+  hint?: string;
 }
 /**
  * ErrorResponse is the body of every non-2xx JSON response.
@@ -175,6 +181,8 @@ export interface Prefs {
    * (Kagi-style). Off means AI only runs on demand.
    */
   aiOnQuestion: boolean;
+  placesInWeb: boolean;
+  homeArea?: HomeArea;
   /**
    * CurrencyRates controls on-demand ECB downloads.
    */
@@ -211,6 +219,17 @@ export interface Rates {
    * Rates maps ISO 4217 codes to units per euro.
    */
   rates: { [key: string]: number /* float64 */};
+}
+/**
+ * HomeArea is the owner's reference place for near-me searches and distances.
+ * Coordinates stay on the server and in the browser.
+ */
+export interface HomeArea {
+  label: string;
+  lat: number /* float64 */;
+  lon: number /* float64 */;
+  countryCode?: string;
+  country?: string;
 }
 export type DomainAction = string;
 export const DomainActionBlock: DomainAction = "block";
