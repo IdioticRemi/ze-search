@@ -16,7 +16,7 @@ func TestEmbeddedLists(t *testing.T) {
 	}
 	for _, l := range lists {
 		m := l.Meta
-		if m.Source == "" || m.Licence == "" || len(m.Generated) != len("2006-01-02") || m.Domains < 100 || len(m.Tags) == 0 {
+		if m.Source == "" || m.ShortName == "" || m.Licence == "" || len(m.Generated) != len("2006-01-02") || m.Domains < 100 || len(m.Tags) == 0 {
 			t.Errorf("%s: incomplete metadata %+v", m.ID, m)
 		}
 		b, err := dataFS.ReadFile("data/" + m.ID + ".json")

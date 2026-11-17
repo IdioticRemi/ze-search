@@ -43,13 +43,13 @@ func (l *List) Tag(domain string) (api.DomainTag, bool) {
 
 // Catalogue fixes the order, ids and copy shown in settings. The data file
 // for each id is data/<id>.json.
-var catalogue = []struct{ id, name, description string }{
+var catalogue = []struct{ id, name, shortName, description string }{
 	{
-		"wikipedia-rsp", "Wikipedia perennial sources",
+		"wikipedia-rsp", "Wikipedia perennial sources", "Wikipedia",
 		"Wikipedia editors' consensus on citing a source. Deprecated sources are tagged Unreliable and generally reliable ones Trusted; the rest are left alone.",
 	},
 	{
-		"bpc-paywalls", "Bypass Paywalls Clean",
+		"bpc-paywalls", "Bypass Paywalls Clean", "Bypass Paywalls",
 		"Sites a paywall-bypass browser extension supports. It includes registration walls and misses some hard paywalls.",
 	},
 }
@@ -77,7 +77,7 @@ var load = sync.OnceValues(func() ([]*List, error) {
 		}
 		out = append(out, &List{
 			Meta: api.TagList{
-				ID: c.id, Name: c.name, Description: c.description,
+				ID: c.id, Name: c.name, ShortName: c.shortName, Description: c.description,
 				Source: f.Source, Licence: f.Licence, Generated: f.Generated,
 				Domains: len(f.Domains), Tags: tags,
 			},

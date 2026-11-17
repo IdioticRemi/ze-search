@@ -216,8 +216,10 @@ type ListTag struct {
 
 // TagList describes a bundled reputation list, returned by GET /api/tag-lists.
 type TagList struct {
-	ID          string      `json:"id"`
-	Name        string      `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// ShortName fits beside a tag in the site menu.
+	ShortName   string      `json:"shortName"`
 	Description string      `json:"description"`
 	Source      string      `json:"source"`
 	Licence     string      `json:"licence"`

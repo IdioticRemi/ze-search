@@ -84,7 +84,9 @@ vi.mock("../lib/api", async (importOriginal) => {
     ),
     listDomainTags: vi.fn(() => Promise.resolve([])),
     listTagLists: vi.fn(() =>
-      Promise.resolve([{ id: "bpc-paywalls", name: "Bypass Paywalls Clean" }]),
+      Promise.resolve([
+        { id: "bpc-paywalls", name: "Bypass Paywalls Clean", shortName: "Bypass Paywalls" },
+      ]),
     ),
     putDomainTags: vi.fn(),
     listDomainRules: vi.fn(() => Promise.resolve([])),
@@ -977,7 +979,7 @@ test("a list tag shows its list, and unchecking it dismisses where the list matc
       e.textContent?.startsWith("Paywall"),
     )!;
   expect(checkbox().getAttribute("aria-checked")).toBe("true");
-  expect(checkbox().textContent).toContain("Bypass Paywalls Clean");
+  expect(checkbox().textContent).toContain("Bypass Paywalls");
   await act(async () => checkbox().click());
   expect(putDomainTags).toHaveBeenCalledWith({
     domain: "site5.com",

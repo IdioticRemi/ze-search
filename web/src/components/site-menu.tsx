@@ -174,7 +174,7 @@ export function SiteMenuProvider({
                           const listed = own
                             ? undefined
                             : resultTags(result, sites).listTags.find((t) => t.tag === tag.value);
-                          const listName = lists.find((l) => l.id === listed?.list)?.name;
+                          const listName = lists.find((l) => l.id === listed?.list)?.shortName;
                           return (
                             <Menu.CheckboxItem
                               key={tag.value}

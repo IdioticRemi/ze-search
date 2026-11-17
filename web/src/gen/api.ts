@@ -238,6 +238,10 @@ export interface ListTag {
 export interface TagList {
   id: string;
   name: string;
+  /**
+   * ShortName fits beside a tag in the site menu.
+   */
+  shortName: string;
   description: string;
   source: string;
   licence: string;

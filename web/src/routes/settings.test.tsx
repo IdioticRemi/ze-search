@@ -31,6 +31,7 @@ vi.mock("../lib/api", async (importOriginal) => ({
       {
         id: "wikipedia-rsp",
         name: "Wikipedia perennial sources",
+        shortName: "Wikipedia",
         description: "Wikipedia editors' consensus.",
         source: "https://en.wikipedia.org/wiki/WP:RSP",
         licence: "CC BY-SA 4.0",
