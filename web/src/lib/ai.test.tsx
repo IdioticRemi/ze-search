@@ -542,3 +542,14 @@ test("after a Retry, a refresh keeps a finished deeper answer and its read marks
   expect(Stream.instances).toHaveLength(streams);
   expect(state).toMatchObject({ status: "done", text: "Deep answer", read: [1] });
 });
+
+test("Stop before a pending Go deeper starts keeps the snippet answer", async () => {
+  await snippetAnswer();
+  await renderDeep("a", false); // results refreshing: the deep request waits
+  await act(async () => answer.deepen());
+  await act(async () => answer.stop());
+  expect(state).toEqual({ status: "done", meta: snippet, text: "Snippet answer" });
+  await renderDeep("a", true);
+  expect(Stream.instances).toHaveLength(1);
+  expect(state).toEqual({ status: "done", meta: snippet, text: "Snippet answer" });
+});

@@ -839,7 +839,16 @@ func TestAIAnswerSSE(t *testing.T) {
 		t.Fatalf("deep with the setting off: %d %s", w.Code, w.Body)
 	}
 	aiCfg(true)
-	w = do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", nil)
+	lastLLM.Store("")
+	for _, site := range []string{"cross-site", "same-site"} {
+		if w := do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", map[string]string{"Sec-Fetch-Site": site}); w.Code != http.StatusForbidden {
+			t.Errorf("%s deep request: %d", site, w.Code)
+		}
+	}
+	if lastLLM.Load() != "" {
+		t.Error("a refused deep request must not reach the model")
+	}
+	w = do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", map[string]string{"Sec-Fetch-Site": "same-origin"})
 	out := w.Body.String()
 	order := []string{"event: meta", `event: status` + "\n" + `data: {"reading":1}`, `event: status` + "\n" + `data: {"read":[1]}`, "event: delta", "event: done"}
 	last := -1

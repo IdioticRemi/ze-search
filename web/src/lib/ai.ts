@@ -200,7 +200,9 @@ export function useAIAnswer(
       sourceRef.current = null;
       // Stopping Go deeper, at any point, goes back to the snippet answer
       // rather than leaving a partial deeper one.
-      const from = deepActive.current;
+      // Pressed while the request hadn't started yet (results refreshing):
+      // the pending press holds the snippet answer.
+      const from = deepActive.current ?? deepFrom.current;
       deepActive.current = null;
       deepFrom.current = null;
       setState((s) =>

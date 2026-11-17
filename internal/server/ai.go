@@ -87,6 +87,17 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deep := r.URL.Query().Get("deep") == "1"
+	// GETs skip the sameOrigin check, but deep=1 makes the server contact
+	// result sites: like /img, refuse cross-site requests (another site
+	// navigating here) before any outbound work.
+	if deep {
+		switch r.Header.Get("Sec-Fetch-Site") {
+		case "", "same-origin", "none":
+		default:
+			writeError(w, http.StatusForbidden, "cross_origin", "cross-origin request rejected")
+			return
+		}
+	}
 	if deep && !s.ai.ReadPages() {
 		writeError(w, http.StatusConflict, "pages_disabled", "reading pages is not enabled")
 		return
