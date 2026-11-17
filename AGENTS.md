@@ -49,17 +49,17 @@ don't add abstraction for providers that don't exist yet.
 Windows note: in Git Bash, Go and `vp` may not be on `PATH`. Prefix commands with
 `export PATH="$LOCALAPPDATA/vite-plus/bin:/c/Program Files/Go/bin:$PATH"`.
 
-| Task                                            | Command                                                                                         |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Install JS deps (also installs the git hook)    | `vp install`                                                                                    |
-| Run the API on :8080                            | `ZE_AUTH=none ZE_SEARXNG_URL=https://search.exor.be ZE_DATA_DIR=$(mktemp -d) vp run dev:server` |
-| Run the UI with HMR on :5173 (proxies to :8080) | `vp run dev:web`                                                                                |
-| Regenerate TS types from `internal/api`         | `vp run gen`                                                                                    |
-| **Before you finish**                           | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck        |
-| Fast loops                                      | `go test ./internal/<pkg>/` · `vp run check:web`                                                |
-| Production binary                               | `vp run build` → `bin/ze-search` (UI embedded)                                                  |
-| Refresh embedded bangs                          | `go run ./tools/bangs-update`                                                                   |
-| Refresh embedded reputation lists               | `go run ./tools/reputation-update`                                                              |
+| Task | Command |
+|------|---------|
+| Install JS deps (also installs the git hook) | `vp install` |
+| Run the API on :8080 | `ZE_AUTH=none ZE_SEARXNG_URL=https://search.exor.be ZE_DATA_DIR=$(mktemp -d) vp run dev:server` |
+| Run the UI with HMR on :5173 (proxies to :8080) | `vp run dev:web` |
+| Regenerate TS types from `internal/api` | `vp run gen` |
+| **Before you finish** | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck |
+| Fast loops | `go test ./internal/<pkg>/` · `vp run check:web` |
+| Production binary | `vp run build` → `bin/ze-search` (UI embedded) |
+| Refresh embedded bangs | `go run ./tools/bangs-update` |
+| Refresh embedded reputation lists | `go run ./tools/reputation-update` |
 
 `vp run check` passing locally should mean CI passes. CI additionally runs
 `go test -race` and a Docker build and smoke test.
@@ -131,7 +131,7 @@ missing everywhere else.
   router (plain `?q=` params), device prefs in `lib/device.ts`. Only
   `lib/api.ts` calls `fetch`. Tailwind with tokens from `index.css`; no new
   colours outside the tokens.
-- Comments explain constraints and _why_, not what the code says.
+- Comments explain constraints and *why*, not what the code says.
 - UI copy is short and plain, and says where data goes when it leaves the
   server.
 

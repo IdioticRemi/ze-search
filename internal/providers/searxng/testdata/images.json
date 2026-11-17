@@ -10,7 +10,9 @@
       "thumbnail_src": "https://ts3.explicit.bing.net/th?id=OIP.Vb2eVaHxgzs33jl0mHXUiwHaE5&pid=15.1",
       "resolution": "4535×3004",
       "img_format": "JPG",
-      "engines": ["bing images"],
+      "engines": [
+        "bing images"
+      ],
       "template": "images.html"
     },
     {
@@ -21,7 +23,9 @@
       "thumbnail_src": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a7/Ailurus_fulgens_%28Panda_roux%29_-_128.jpg/330px-Ailurus_fulgens_%28Panda_roux%29_-_128.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
       "resolution": "2464 x 1643",
       "img_format": "image/jpeg",
-      "engines": ["wikicommons.images"],
+      "engines": [
+        "wikicommons.images"
+      ],
       "template": "images.html"
     },
     {
@@ -32,7 +36,9 @@
       "thumbnail_src": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcStLndfFDVJ6ynyp1PPcqWYrPDG3eQ9t0Mb1YynVku6A8dlHibZ4nvzwWo&s",
       "resolution": "800x800",
       "img_format": "png",
-      "engines": ["google cse images"],
+      "engines": [
+        "google cse images"
+      ],
       "template": "images.html"
     },
     {
@@ -43,7 +49,9 @@
       "thumbnail_src": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRXV32v1fBh6qC4ak7xz5eh3tRrRZYKuBj8-xezRo3o16VZZI46Tsi7ULE&s",
       "resolution": "660x598",
       "img_format": "jpeg",
-      "engines": ["google cse images"],
+      "engines": [
+        "google cse images"
+      ],
       "template": "images.html"
     },
     {
@@ -54,26 +62,39 @@
       "thumbnail_src": "",
       "resolution": "",
       "img_format": "png",
-      "engines": ["bing images"]
+      "engines": [
+        "bing images"
+      ]
     },
     {
       "url": "https://example.org/gallery",
       "title": "No usable image",
       "img_src": "http://cdn.example.org/b.png",
       "thumbnail_src": "data:image/png;base64,AAAA",
-      "engines": ["bing images"]
+      "engines": [
+        "bing images"
+      ]
     },
     {
       "url": "javascript:alert(1)",
       "title": "Unsafe page",
       "img_src": "https://cdn.example.org/c.png",
       "thumbnail_src": "https://cdn.example.org/c-thumb.png",
-      "engines": ["bing images"]
+      "engines": [
+        "bing images"
+      ]
     }
   ],
   "answers": [],
   "corrections": [],
   "infoboxes": [],
-  "suggestions": ["red panda facts"],
-  "unresponsive_engines": [["brave.images", "unexpected crash"]]
+  "suggestions": [
+    "red panda facts"
+  ],
+  "unresponsive_engines": [
+    [
+      "brave.images",
+      "unexpected crash"
+    ]
+  ]
 }

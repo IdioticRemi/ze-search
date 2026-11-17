@@ -16,14 +16,14 @@
     "check:gen": "go run ./tools/gen-check",
     "check": "vp run check:gen && vp run check:go && vp run check:web"
   },
-  "devDependencies": {
-    "vite-plus": "catalog:"
-  },
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
       "version": "12.18.0",
       "onFail": "download"
     }
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
   }
 }

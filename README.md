@@ -23,15 +23,20 @@ ZE_PUBLIC_URL=http://localhost:8080 \
 ./bin/ze-search
 ```
 
-| Variable             | Default                 | Meaning                                                                                           |
-| -------------------- | ----------------------- | ------------------------------------------------------------------------------------------------- |
-| `ZE_AUTH`            | _(required)_            | `none` (trusted network such as Tailscale). `password` and `proxy` are planned.                   |
-| `ZE_PUBLIC_URL`      | `http://localhost:8080` | External URL, used in the OpenSearch description.                                                 |
-| `ZE_LISTEN`          | `:8080`                 | Listen address.                                                                                   |
-| `ZE_DATA_DIR`        | `./data`                | SQLite database location. Back up `ze-search.db`.                                                 |
-| `ZE_SEARXNG_URL`     |                         | Seeds the first SearXNG provider on an empty database.                                            |
+| Variable             | Default                 | Meaning                                                                          |
+| -------------------- | ----------------------- | -------------------------------------------------------------------------------- |
+| `ZE_AUTH`            | _(required)_            | `none` (trusted network such as Tailscale). `password` and `proxy` are planned.  |
+| `ZE_PUBLIC_URL`      | `http://localhost:8080` | External URL, used in the OpenSearch description.                                |
+| `ZE_LISTEN`          | `:8080`                 | Listen address.                                                                  |
+| `ZE_DATA_DIR`        | `./data`                | SQLite database location. Back up `ze-search.db`.                                |
+| `ZE_SEARXNG_URL`     |                         | Seeds the first SearXNG provider on an empty database.                           |
 | `ZE_SECRET_KEY`      |                         | Encrypts stored API keys (AI). Use `openssl rand -base64 32`; changing it means re-entering keys. |
-| `ZE_TRUSTED_PROXIES` |                         | CIDRs allowed to set identity headers (for the future `proxy` auth mode).                         |
+| `ZE_TRUSTED_PROXIES` |                         | CIDRs allowed to set identity headers (for the future `proxy` auth mode).        |
+
+Optional reputation lists (off by default):
+
+- Derived from [Wikipedia: Reliable sources/Perennial sources](https://en.wikipedia.org/wiki/Wikipedia:Reliable_sources/Perennial_sources) by Wikipedia contributors, CC BY-SA 4.0. The derived data file is under the same licence (`internal/reputation/data/LICENSE.wikipedia-rsp`).
+- Site list of [Bypass Paywalls Clean](https://gitflic.ru/project/magnolia1234/bypass-paywalls-chrome-clean) by magnolia1234, MIT licensed (`internal/reputation/data/LICENSE.bpc-paywalls`).
 
 SearXNG must have the `json` format enabled (`search.formats` in `settings.yml`).
 ze-search caches results for 10 minutes, deduplicates identical in-flight
@@ -74,8 +79,3 @@ vp run build    # types → web → bin/ze-search (frontend embedded)
 - [docs/DECISIONS.md](docs/DECISIONS.md): decision log
 
 Bang data: [Kagi bangs](https://github.com/kagisearch/bangs), MIT licensed (`internal/bangs/data/LICENSE.kagi-bangs`).
-
-Optional reputation lists (off by default):
-
-- Derived from [Wikipedia: Reliable sources/Perennial sources](https://en.wikipedia.org/wiki/Wikipedia:Reliable_sources/Perennial_sources) by Wikipedia contributors, CC BY-SA 4.0. The derived data file is under the same licence (`internal/reputation/data/LICENSE.wikipedia-rsp`).
-- Site list of [Bypass Paywalls Clean](https://gitflic.ru/project/magnolia1234/bypass-paywalls-chrome-clean) by magnolia1234, MIT licensed (`internal/reputation/data/LICENSE.bpc-paywalls`).

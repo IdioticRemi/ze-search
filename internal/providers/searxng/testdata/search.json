@@ -1,32 +1,13 @@
 {
   "query": "rust axum",
   "results": [
-    {
-      "url": "https://docs.rs/axum/latest/axum/",
-      "title": "axum - Rust - Docs.rs",
-      "content": "axum is a web framework",
-      "engines": ["google cse", "duckduckgo"],
-      "publishedDate": null
-    },
-    {
-      "url": "https://github.com/tokio-rs/axum",
-      "title": "tokio-rs/axum",
-      "content": "HTTP routing",
-      "engines": ["duckduckgo"],
-      "publishedDate": "2024-09-18T00:00:00"
-    },
-    { "url": "javascript:alert(1)", "title": "evil", "content": "", "engines": ["x"] },
-    { "url": "https://no-title.example/", "title": "", "content": "dropped", "engines": ["x"] }
+    {"url": "https://docs.rs/axum/latest/axum/", "title": "axum - Rust - Docs.rs", "content": "axum is a web framework", "engines": ["google cse", "duckduckgo"], "publishedDate": null},
+    {"url": "https://github.com/tokio-rs/axum", "title": "tokio-rs/axum", "content": "HTTP routing", "engines": ["duckduckgo"], "publishedDate": "2024-09-18T00:00:00"},
+    {"url": "javascript:alert(1)", "title": "evil", "content": "", "engines": ["x"]},
+    {"url": "https://no-title.example/", "title": "", "content": "dropped", "engines": ["x"]}
   ],
-  "answers": ["42", { "answer": "1 EUR = 1.08 USD", "url": "https://example.org/fx" }],
-  "infoboxes": [
-    {
-      "infobox": "Axum",
-      "content": "Web framework",
-      "id": "https://en.wikipedia.org/wiki/Axum",
-      "urls": [{ "title": "Repo", "url": "https://github.com/tokio-rs/axum" }]
-    }
-  ],
+  "answers": ["42", {"answer": "1 EUR = 1.08 USD", "url": "https://example.org/fx"}],
+  "infoboxes": [{"infobox": "Axum", "content": "Web framework", "id": "https://en.wikipedia.org/wiki/Axum", "urls": [{"title": "Repo", "url": "https://github.com/tokio-rs/axum"}]}],
   "suggestions": ["axum tutorial"],
   "corrections": [],
   "unresponsive_engines": [["brave", "Suspended: too many requests"]]

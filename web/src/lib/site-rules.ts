@@ -228,35 +228,49 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
     sites,
     pending: mutation.isPending || !rulesQuery.data || !tagsQuery.data,
     toggleTag: (result: Result, tag: DomainTag) => {
-      // Unchecking a list's tag dismisses it where the list matched, so it
-      // stays off for that domain and its subdomains; checking it again
-      // removes that dismissal. Otherwise the owner's own tag on this host
-      // is toggled.
-      const own = sites.find((s) => s.domain === result.host)?.tags ?? [];
-      const applied = own.includes(tag) ? undefined : resultTags(result, sites);
-      const listed = applied?.listTags.find((t) => t.tag === tag);
-      const restored = applied?.dismissed.some((t) => t.tag === tag)
-        ? dismissalDomain(result.host, tag, sites)
-        : undefined;
-      const domain = listed?.domain ?? restored ?? result.host;
-      const site = sites.find((s) => s.domain === domain);
-      const previousTags = site?.tags ?? [];
-      const previousDismissed = site?.dismissed ?? [];
-      const tags = listed || restored ? previousTags : toggleTag(previousTags, tag);
-      const dismissed = listed
-        ? [...previousDismissed, tag]
-        : previousDismissed.filter((t) => t !== tag);
-      // A dismissal on another parent, or a list behind the owner's own tag,
-      // can keep the box as it was: say so instead of claiming a change.
-      const nextSites = [...sites.filter((s) => s.domain !== domain), { domain, tags, dismissed }];
-      const wasOn = own.includes(tag) || !!listed;
-      const isOn = resultTags(result, nextSites).tags.includes(tag);
+      // The box shows the owner's tag on this host or a list's tag that
+      // applies. Unchecking a list's tag dismisses it where the list matched,
+      // so it stays off for that domain and its subdomains. Checking a
+      // dismissed one removes the dismissal when that is enough to bring it
+      // back; otherwise (another dismissal, or the owner's opposite tag) the
+      // owner's own tag on this host is set, which beats both.
+      const at = (domain: string, from = sites) =>
+        from.find((s) => s.domain === domain) ?? { domain, tags: [], dismissed: [] };
+      const shown = (from: DomainTags[]) =>
+        at(result.host, from).tags.includes(tag) ||
+        resultTags(result, from).listTags.some((t) => t.tag === tag);
+      const own = at(result.host).tags.includes(tag);
+      const listed = own
+        ? undefined
+        : resultTags(result, sites).listTags.find((t) => t.tag === tag);
+      const restored = dismissalDomain(result.host, tag, sites);
+      let next: DomainTags;
+      if (listed) {
+        const site = at(listed.domain);
+        next = { ...site, dismissed: [...site.dismissed, tag] };
+      } else {
+        const site = restored && !own ? at(restored) : undefined;
+        const restore = site && { ...site, dismissed: site.dismissed.filter((t) => t !== tag) };
+        if (restore && shown([...sites.filter((s) => s.domain !== restore.domain), restore])) {
+          next = restore;
+        } else {
+          const host = at(result.host);
+          next = {
+            domain: result.host,
+            tags: toggleTag(host.tags, tag),
+            dismissed: host.dismissed.filter((t) => t !== tag),
+          };
+        }
+      }
+      const { domain, tags, dismissed } = next;
+      const previous = at(domain);
+      const previousTags = previous.tags;
+      const previousDismissed = previous.dismissed;
+      // Removing the owner's tag can leave a list's tag showing.
       const label = SITE_TAGS.find((t) => t.value === tag)?.label;
       const outcome =
-        wasOn === isOn
-          ? isOn
-            ? `Removed your ${label} tag, but a list still tags ${result.host}`
-            : `${label} is still dismissed on ${dismissalDomain(result.host, tag, nextSites)}`
+        own && shown([...sites.filter((s) => s.domain !== domain), next])
+          ? `Removed your ${label} tag, but a list still tags ${result.host}`
           : undefined;
       if (rulesQuery.data && tagsQuery.data)
         mutation.mutate({

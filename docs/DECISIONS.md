@@ -93,7 +93,6 @@ This reverses the earlier decision against a `?` trigger, at the owner's
 request.
 
 **How answers are triggered:**
-
 - A query ending in `?` gets an AI answer automatically, as on Kagi. The
   `aiOnQuestion` pref (on by default) turns this off.
 - Other queries can use **Ask AI** on the results page, or the `!ai` bang,
@@ -101,7 +100,6 @@ request.
 - There is still no automatic AI for ordinary queries.
 
 **How answers are built:**
-
 - They are grounded only on the top 8 results of the same cached search the
   page shows, so asking AI costs no extra upstream search.
 - They stream over SSE (`GET /api/ai/answer`).
@@ -143,6 +141,7 @@ Plan debated with GPT-6.1 Sol before implementation.
 - **Viewer is a modal driven by the URL** (`img`, `ip`), so Back closes it on
   Android and deep links work; only the open image's original is fetched.
 - **AVIF isn't proxied yet**: it can't be validated as cheaply as the others.
+
 
 ## 2026-11-16: Instant answers are computed in the browser
 
@@ -263,11 +262,11 @@ Chosen by the owner after the research on #18. Both are embedded, regenerated
 by hand with `tools/reputation-update`, never fetched at runtime and off by
 default.
 
-- **Wikipedia perennial sources** (CC BY-SA 4.0). Only _deprecated_ or
-  _blacklisted_ becomes Unreliable, and _generally reliable_ becomes Trusted.
-  _Generally unreliable_ is left untagged on purpose: it means "don't cite on
+- **Wikipedia perennial sources** (CC BY-SA 4.0). Only *deprecated* or
+  *blacklisted* becomes Unreliable, and *generally reliable* becomes Trusted.
+  *Generally unreliable* is left untagged on purpose: it means "don't cite on
   Wikipedia" and covers YouTube, Reddit, IMDb and Wikipedia itself, which a
-  "hide unreliable" effect would otherwise hide. _No consensus_, path-scoped
+  "hide unreliable" effect would otherwise hide. *No consensus*, path-scoped
   entries (`dw.com/en`) and domains whose rows disagree (Fox News, The
   Guardian) are dropped. The derived file is CC BY-SA, separate from our code.
 - **Bypass Paywalls Clean** `sites.js` (MIT) as Paywall. It lists sites the

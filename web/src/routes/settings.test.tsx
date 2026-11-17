@@ -562,6 +562,7 @@ test("failed tag saves preserve the existing site notes", async () => {
 });
 test("a dismissal can be added for a site that lists tag", async () => {
   qc.setQueryData(["domain-tags"], []);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, tagLists: ["wikipedia-rsp"] });
   vi.mocked(putDomainTags).mockImplementation(async (input) => ({ ...input, domain: "rt.com" }));
   await render();
   const input = container.querySelector<HTMLInputElement>("#tag-domain")!;
