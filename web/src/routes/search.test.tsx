@@ -217,6 +217,42 @@ test("news puts publisher and age above titles and keeps pagination", async () =
   expect(container.textContent).not.toContain("Hidden infobox");
 });
 
+test.each(["empty", "degraded"])(
+  "news %s preserves filter links or offers retry",
+  async (state) => {
+    mocks.params = { q: "space", type: "news", time: "week" };
+    qc.setQueryData(searchQuery(mocks.params).queryKey, {
+      query: "space",
+      results: [],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      hidden: 0,
+      tookMs: 0,
+      degraded:
+        state === "degraded"
+          ? [{ provider: "searxng", engine: "bing news", reason: "timeout" }]
+          : [],
+    });
+    await render();
+    if (state === "empty") {
+      const link = (label: string) =>
+        [...container.querySelectorAll("a")].find((a) => a.textContent === label)!;
+      expect(link("Search any time").getAttribute("href")).toBe("/search?q=space&type=news");
+      expect(link("Search Web").getAttribute("href")).toBe("/search?q=space&time=week");
+    } else {
+      expect(container.textContent).toContain("Sources didn't respond");
+      expect(container.textContent).not.toContain("No results for");
+      const retry = [...container.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Try again"),
+      )!;
+      await act(async () => retry.click());
+      expect(fetchSearch).toHaveBeenCalledOnce();
+      expect(fetchSearch).toHaveBeenCalledWith(mocks.params, expect.anything());
+    }
+  },
+);
+
 test("disabled config releases results while preferences are pending", async () => {
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
   await render();

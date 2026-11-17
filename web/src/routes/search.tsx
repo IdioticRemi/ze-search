@@ -5,7 +5,7 @@ import { verticalsQuery } from "../lib/available-verticals";
 import { HomeAreaHint, PlaceItem, PlacesEmpty } from "../components/places";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { useHiddenTabs } from "../lib/device";
-import { VERTICALS } from "../lib/verticals";
+import { VERTICALS, type VerticalId } from "../lib/verticals";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -381,7 +381,7 @@ export function SearchPage() {
                           <PlacesEmpty q={q} />
                         )
                       ) : (
-                        <EmptyState type={type} q={q} hasTime={!!time} hasPage={!!page} />
+                        <EmptyState type={type} q={q} time={time} hasPage={!!page} />
                       )
                     ) : (
                       data.results.map((r) =>
@@ -449,14 +449,14 @@ export function SearchPage() {
 
 function EmptyState({
   q,
-  hasTime,
+  time,
   hasPage,
   type,
 }: {
   q: string;
-  hasTime: boolean;
+  time?: string;
   hasPage: boolean;
-  type?: import("../lib/verticals").VerticalId;
+  type?: VerticalId;
 }) {
   return (
     <div className="py-6">
@@ -465,7 +465,7 @@ function EmptyState({
         <span className="font-semibold">“{q}”</span>
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
-        {hasTime && (
+        {time && (
           <li>
             <Link to="/search" search={{ q, type }} className="text-link hover:underline">
               Search any time
@@ -477,7 +477,7 @@ function EmptyState({
         <li>Check the spelling.</li>
         {type === "news" && (
           <li>
-            <Link to="/search" search={{ q }} className="text-link hover:underline">
+            <Link to="/search" search={{ q, time }} className="text-link hover:underline">
               Search Web
             </Link>
           </li>

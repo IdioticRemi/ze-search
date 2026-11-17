@@ -32,9 +32,11 @@ func TestNewsMetadata(t *testing.T) {
 	for _, tc := range []struct{ input, date, publisher string }{
 		{"18/04/2024 | Yahoo Finance", "2024-04-18", "Yahoo Finance"},
 		{"03/04/2024 | Outlet", "2024-04-03", "Outlet"},
-		{"1 hour ago | Space.com", "", ""},
-		{"2024-04-18 | Outlet", "", ""},
-		{"31/02/2024 | Outlet", "", ""},
+		{"1 hour ago | Space.com", "", "Space.com"},
+		{"2024-04-18 | Outlet", "", "Outlet"},
+		{"31/02/2024 | Outlet", "", "Outlet"},
+		{" | Outlet", "", ""},
+		{"1 hour ago | ", "", ""},
 		{"01/01/1994 | Outlet", "", "Outlet"},
 		{"01/01/2099 | Outlet", "", "Outlet"},
 		{"", "", ""},
@@ -71,6 +73,9 @@ func TestNewsFixture(t *testing.T) {
 	resp, err := c.Search(context.Background(), provider.Query{Text: "space", Vertical: provider.VerticalNews, TimeRange: api.TimeRangeWeek})
 	if err != nil || len(resp.Results) != 6 || len(resp.Degraded) != 1 || resp.Next != "2" {
 		t.Fatalf("response=%+v err=%v", resp, err)
+	}
+	if resp.Results[0].Publisher != "Space.com" || resp.Results[0].Published != nil {
+		t.Fatalf("relative metadata must retain publisher without guessing age: %+v", resp.Results[0])
 	}
 	// Absolute metadata and missing dates aren't present in this live sample.
 	// Exercise them separately without inventing upstream fixture data.

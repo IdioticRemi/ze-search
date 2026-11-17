@@ -19,6 +19,7 @@ import type { InstantAnswer, InstantContext } from "../lib/instant";
 import { convert, describeQuery, type CurrencyQuery } from "../lib/instant/currency";
 import { linkProps } from "../lib/links";
 import { Favicon } from "./favicon";
+import type { VerticalId } from "../lib/verticals";
 
 /** Upstream engines that returned this result, across all providers. */
 function engines(r: Result): string[] {
@@ -446,7 +447,7 @@ export function Pager({
 }: {
   q: string;
   time?: string;
-  type?: import("../lib/verticals").VerticalId;
+  type?: VerticalId;
   prev?: string;
   next?: string;
 }) {
