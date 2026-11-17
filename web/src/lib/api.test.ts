@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { aiAnswerURL, fetchSearch } from "./api";
+import { aiAnswerURL, fetchSearch, sseParser, type SSEEvent } from "./api";
 
 afterEach(() => {
   delete window.__zeBoot;
@@ -24,4 +24,44 @@ test("AI requests include the lens", () => {
   expect(
     new URL(aiAnswerURL({ q: "cats", lens: "3" }), "http://localhost").searchParams.get("lens"),
   ).toBe("3");
+});
+
+const bytes = (s: string) => new TextEncoder().encode(s);
+
+function parse(chunks: Uint8Array[]): SSEEvent[] {
+  const events: SSEEvent[] = [];
+  const p = sseParser((e) => events.push(e));
+  for (const c of chunks) p.push(c);
+  p.end();
+  return events;
+}
+
+test.each([
+  ["whole", (b: Uint8Array) => [b]],
+  ["one byte at a time", (b: Uint8Array) => [...b].map((x) => Uint8Array.of(x))],
+  ["split inside a line", (b: Uint8Array) => [b.slice(0, 9), b.slice(9, 30), b.slice(30)]],
+])("parses events split across chunks (%s)", (_, split) => {
+  const stream = bytes(
+    ': keep-alive\n\nevent: meta\ndata: {"n":1}\n\nevent: delta\ndata: {"text":"Ça va ✓"}\n\nevent: done\ndata: {}\n\n',
+  );
+  expect(parse(split(stream))).toEqual([
+    { event: "meta", data: '{"n":1}' },
+    { event: "delta", data: '{"text":"Ça va ✓"}' },
+    { event: "done", data: "{}" },
+  ]);
+});
+
+test("a multi-byte character split between chunks is decoded once", () => {
+  const b = bytes("event: delta\ndata: é✓\n\n");
+  const cut = b.indexOf(0xe2) + 1; // inside the three bytes of ✓
+  expect(parse([b.slice(0, cut), b.slice(cut)])).toEqual([{ event: "delta", data: "é✓" }]);
+});
+
+test("the last event is delivered without a trailing blank line, with CRLF and multi-line data", () => {
+  expect(parse([bytes("event: delta\r\ndata: a\r\ndata: b\r\n\r\nevent: done\ndata: {}")])).toEqual(
+    [
+      { event: "delta", data: "a\nb" },
+      { event: "done", data: "{}" },
+    ],
+  );
 });

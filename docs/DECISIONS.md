@@ -256,6 +256,46 @@ after another lens is created. Plain INTEGER PRIMARY KEY can reuse deleted IDs
 and silently change that URL's scope. Engine corrections and related searches
 have the injected site suffix removed on copies; ambiguous site syntax is omitted.
 
+## 2026-11-17: AI follow-up conversations live in browser memory only
+
+A follow-up thread is history, and the vision says no history unless the
+owner opts in. So the server keeps no session, table or cache for it: the
+browser sends the whole thread with each question (`POST /api/ai/followup`,
+a POST because a conversation does not belong in a URL, and so it passes the
+same-origin check). The thread sits in the in-memory query cache next to the
+first answer, so Back restores it and a reload or new search drops it.
+
+The browser never sends sources. The server rebuilds them from the same cached
+search, so citation numbers match the first answer and a request cannot inject
+evidence. Earlier answers are text the browser sends back; with one owner on a
+private network that is acceptable, and the server still validates and clips
+them. At most five follow-ups, sharing the AI concurrency cap; follow-up answers
+are not cached, because the key would be the whole thread.
+
+The field's row is reserved from the first render, like the panel body, so it
+appearing when the answer finishes does not move the results.
+
+## 2026-11-17: "Go deeper" reads pages only when asked; no robots.txt; simple extraction
+
+Reading result pages is slower and makes the server contact result sites, so
+it is opt-in in Settings (off by default) and, even when on, runs only when
+the owner presses **Go deeper** on a finished answer. Automatic answers stay
+snippet-based and fast.
+
+- **Fetching:** only through `internal/fetch` (https, public addresses, size,
+  time and redirect caps), at most the top 3 https sources, one GET each,
+  never retried. A failed page is skipped and its snippet still used; failures
+  are remembered for 10 minutes. The user agent is the server's usual honest one.
+- **No robots.txt:** this is one user-initiated fetch of a page the owner is
+  about to open, not a crawl, so we don't consult robots.txt.
+- **Extraction is deliberately simple:** `golang.org/x/net/html` tokeniser, no
+  readability library and no JavaScript. Drop non-content and hidden elements,
+  prefer the largest `article`/`main`, collect block-level passages, and pick
+  passages by question-term overlap (no embeddings), at most 1,500 characters
+  per page and 4,500 in total. Client-rendered pages yield little and are
+  reported as unread.
+- If no page can be read, the snippet answer stays, with a line that says so.
+
 ## 2026-11-17: Bundled reputation lists: Wikipedia RSP and Bypass Paywalls Clean
 
 Chosen by the owner after the research on #18. Both are embedded, regenerated

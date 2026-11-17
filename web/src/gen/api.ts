@@ -429,6 +429,11 @@ export interface AIConfig {
    * can't be stored (keyless endpoints such as a local Ollama still work).
    */
   encryptionAvailable: boolean;
+  /**
+   * ReadPages adds "Go deeper": the server downloads the top result pages
+   * (through internal/fetch) when the owner asks. Off by default.
+   */
+  readPages: boolean;
 }
 /**
  * AIConfigInput updates the AI configuration. APIKey: omit to keep the stored
@@ -440,6 +445,7 @@ export interface AIConfigInput {
   model: string;
   maxTokens: number /* int */;
   apiKey?: string;
+  readPages: boolean;
 }
 /**
  * AIModelsRequest discovers models for a (possibly unsaved) endpoint. Omit
@@ -464,11 +470,21 @@ export interface AISource {
 /**
  * Server-sent events of GET /api/ai/answer, in order:
  * "meta" (AIAnswerMeta) → "delta"* (AIAnswerDelta) → "done" | "error" (AIAnswerError).
+ * With deep=1, two "status" events (AIAnswerStatus) come before the first
+ * delta; if no page could be read, "done" follows them without any delta.
  */
 export interface AIAnswerMeta {
   model: string;
   sources: AISource[];
   cached: boolean;
+}
+/**
+ * AIAnswerStatus reports page reading for deep=1: first {"reading": n},
+ * then {"read": [source numbers]} once reading has ended.
+ */
+export interface AIAnswerStatus {
+  reading?: number /* int */;
+  read?: number /* int */[];
 }
 export interface AIAnswerDelta {
   text: string;
@@ -476,4 +492,27 @@ export interface AIAnswerDelta {
 export interface AIAnswerError {
   message: string;
   code: string;
+}
+/**
+ * AIFollowUpRequest is the body of POST /api/ai/followup, which streams the
+ * same events as GET /api/ai/answer. The thread lives only in the browser,
+ * which sends it whole each time; the server rebuilds the sources from the
+ * (cached) search for q and time.
+ */
+export interface AIFollowUpRequest {
+  q: string;
+  time: TimeRange;
+  /**
+   * Lens is the original search's lens id, if any, so the sources match.
+   */
+  lens?: string;
+  /**
+   * Messages alternate, start with the first assistant answer and end
+   * with the new user question.
+   */
+  messages: AITurn[];
+}
+export interface AITurn {
+  role: string; // "assistant" or "user"
+  content: string;
 }
