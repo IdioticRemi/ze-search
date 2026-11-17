@@ -36,7 +36,7 @@ Android; any mainstream browser should work).
 | ✅ Site rules | Pin, raise, lower or block sites; owner reputation tags with configurable effects; page-local ranking with Undo. |
 | ✅ Maps | Text places, common opening hours and hand-off to a maps app; no drawn map or geolocation. |
 | ✅ News | SearXNG news vertical with publisher, age and time filters. |
-| ? Videos | SearXNG video rows, proxied thumbnails, explicit batches; no embeds. |
+| ✅ Videos | SearXNG video rows, proxied thumbnails, explicit batches; no embeds. |
 | Later | Lenses. |
 | Later | Rich provider integrations with their own result kinds and renderers: YouTube (video), Spotify (track/album, OAuth per user), Crunchyroll (series). |
 | Later | Auth modes `password` and `proxy` for exposure beyond a private tailnet; multi-user profiles; opt-in local history; declarative YAML provider config. |
