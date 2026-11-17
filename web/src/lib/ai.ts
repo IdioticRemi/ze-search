@@ -1,7 +1,20 @@
-import { queryOptions, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  skipToken,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import type { AIAnswerDelta, AIAnswerError, AIAnswerMeta, Result } from "../gen/api";
-import { aiAnswerURL, getAIConfig, type SearchParams } from "./api";
+import type {
+  AIAnswerDelta,
+  AIAnswerError,
+  AIAnswerMeta,
+  AIAnswerStatus,
+  AITurn,
+  Result,
+} from "../gen/api";
+import { aiAnswerURL, ApiError, getAIConfig, streamAIFollowUp, type SearchParams } from "./api";
 
 export const aiConfigQuery = queryOptions({
   queryKey: ["ai", "config"],
@@ -12,11 +25,26 @@ export const aiConfigQuery = queryOptions({
 /** Kagi-style trigger: a query ending in "?" is a question for the AI. */
 export const isQuestion = (q: string) => q.trim().endsWith("?");
 
+/**
+ * "Go deeper" progress: reading is set while pages are read (0 until the
+ * server says how many), read lists the source numbers that were read, and
+ * unreadable marks a snippet answer whose pages couldn't be read, and
+ * deepError a snippet answer kept after Go deeper failed.
+ */
+export type PagesState = {
+  reading?: number;
+  read?: number[];
+  unreadable?: boolean;
+  deepError?: string;
+};
+
 export type AnswerState =
   | { status: "waiting" }
-  | { status: "streaming"; meta: AIAnswerMeta; text: string }
-  | { status: "done"; meta: AIAnswerMeta; text: string }
+  | ({ status: "streaming"; meta: AIAnswerMeta; text: string } & PagesState)
+  | ({ status: "done"; meta: AIAnswerMeta; text: string } & PagesState)
   | { status: "error"; meta?: AIAnswerMeta; text: string; message: string };
+
+type DoneState = Extract<AnswerState, { status: "done" }>;
 
 // Match the server's first eight sources, including evidence that can change
 // without changing the result URLs. This stays only in the in-memory cache.
@@ -62,33 +90,67 @@ export function useAIAnswer(
   );
   const [attempt, setAttempt] = useState(0);
   const sourceRef = useRef<EventSource | null>(null);
+  // "Go deeper" re-asks with deep=1; the snippet answer is kept to fall back to.
+  const [deepRun, setDeepRun] = useState(0);
+  const deepFrom = useRef<DoneState | null>(null);
+  // The snippet answer while a deep request is in flight, for Stop.
+  const deepActive = useRef<DoneState | null>(null);
 
   useEffect(() => {
     if (!enabled || evidence === undefined) return;
-    const cached = attempt === 0 ? qc.getQueryData<AnswerState>(cacheKey) : undefined;
+    // A press of Go deeper is consumed as soon as its request starts: any
+    // re-run (a background search refresh toggling `enabled`) replays the
+    // cache instead of reading the pages again.
+    const from = deepFrom.current;
+    deepFrom.current = null;
+    // Retry removes the cached answer itself, so `attempt` only has to
+    // re-run this effect: later re-runs still replay.
+    const cached = !from ? qc.getQueryData<AnswerState>(cacheKey) : undefined;
     if (cached) {
       setState(cached);
       return;
     }
-    const es = new EventSource(url);
+    const es = new EventSource(from ? `${url}&deep=1` : url);
     sourceRef.current = es;
-    let meta: AIAnswerMeta | undefined;
+    deepActive.current = from;
+    let meta: AIAnswerMeta | undefined = from?.meta;
     let text = "";
+    let pages: PagesState = from ? { reading: 0 } : {};
     let settled = false;
+    const show = () => {
+      if (meta) setState({ status: "streaming", meta, text, ...pages });
+    };
 
     es.addEventListener("meta", (e) => {
       meta = JSON.parse((e as MessageEvent<string>).data) as AIAnswerMeta;
-      setState({ status: "streaming", meta, text });
+      show();
+    });
+    es.addEventListener("status", (e) => {
+      const st = JSON.parse((e as MessageEvent<string>).data) as AIAnswerStatus;
+      pages = st.read
+        ? st.read.length
+          ? { read: st.read }
+          : { unreadable: true }
+        : { reading: st.reading ?? 0 };
+      show();
     });
     es.addEventListener("delta", (e) => {
       text += (JSON.parse((e as MessageEvent<string>).data) as AIAnswerDelta).text;
-      if (meta) setState({ status: "streaming", meta, text });
+      show();
     });
     es.addEventListener("done", () => {
       settled = true;
+      deepActive.current = null;
+      deepFrom.current = null;
       es.close();
       if (!meta) return;
-      const done: AnswerState = { status: "done", meta, text };
+      // No page could be read: keep the snippet answer, and say so. Either
+      // way the result replaces the snippet answer in the cache, so Back
+      // shows it.
+      const done: AnswerState =
+        from && pages.unreadable
+          ? { ...from, unreadable: true }
+          : { status: "done", meta, text, ...pages };
       qc.setQueryData(cacheKey, done);
       setState(done);
     });
@@ -97,6 +159,8 @@ export function useAIAnswer(
     es.addEventListener("error", (e) => {
       if (settled) return;
       settled = true;
+      deepActive.current = null;
+      deepFrom.current = null;
       es.close();
       let message = "The AI answer couldn't be loaded.";
       const data = (e as MessageEvent<string>).data;
@@ -107,19 +171,26 @@ export function useAIAnswer(
           // keep the generic message
         }
       }
-      setState({ status: "error", meta, text, message });
+      // A failed Go deeper keeps the snippet answer; pressing it again retries.
+      setState(from ? { ...from, deepError: message } : { status: "error", meta, text, message });
     });
     return () => {
       es.close();
       sourceRef.current = null;
+      // Interrupted mid-way (not by Stop): go back to the snippet answer.
+      if (from && !settled && deepActive.current === from) {
+        deepActive.current = null;
+        setState(from);
+      }
     };
     // cacheKey is derived entirely from url, model and evidence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, model, evidence, enabled, attempt, qc]);
+  }, [url, model, evidence, enabled, attempt, deepRun, qc]);
 
   return {
     state,
     retry: () => {
+      deepFrom.current = null; // only the first answer fails into an error state
       qc.removeQueries({ queryKey: cacheKey, exact: true });
       setState({ status: "waiting" });
       setAttempt((a) => a + 1);
@@ -127,11 +198,214 @@ export function useAIAnswer(
     stop: () => {
       sourceRef.current?.close();
       sourceRef.current = null;
+      // Stopping Go deeper, at any point, goes back to the snippet answer
+      // rather than leaving a partial deeper one.
+      // Pressed while the request hadn't started yet (results refreshing):
+      // the pending press holds the snippet answer.
+      const from = deepActive.current ?? deepFrom.current;
+      deepActive.current = null;
+      deepFrom.current = null;
       setState((s) =>
-        s.status === "streaming"
-          ? { status: "error", meta: s.meta, text: s.text, message: "Stopped." }
-          : s,
+        s.status !== "streaming"
+          ? s
+          : from
+            ? from
+            : { status: "error", meta: s.meta, text: s.text, message: "Stopped." },
       );
+    },
+    /** "Go deeper": re-answer from the top pages' text. Ignored unless a snippet answer is done. */
+    deepen: () => {
+      if (state.status !== "done" || state.read || state.unreadable) return;
+      const { deepError: _, ...snippet } = state;
+      deepFrom.current = snippet;
+      setState({ status: "streaming", meta: state.meta, text: "", reading: 0 });
+      setDeepRun((n) => n + 1);
+    },
+  };
+}
+
+// ---- follow-ups ----
+
+export const MAX_FOLLOWUPS = 5;
+export const MAX_QUESTION_CHARS = 500;
+/** The server rejects longer assistant turns; earlier answers are clipped to fit. */
+const MAX_ASSISTANT_CHARS = 8000;
+
+export type FollowUpTurn = {
+  question: string;
+  status: "streaming" | "done" | "error";
+  text: string;
+  /** Sources the server rebuilt for this turn; they differ from the first answer's after a cache expiry. */
+  meta?: AIAnswerMeta;
+  message?: string;
+};
+
+const clipChars = (s: string, n: number) => {
+  const chars = Array.from(s); // code points, as the server counts them
+  return chars.length > n ? chars.slice(0, n).join("") : s;
+};
+
+/** True when a turn's sources no longer match the first answer's numbering. */
+export const sourcesChanged = (a: AIAnswerMeta | undefined, b: AIAnswerMeta | undefined) =>
+  !!a &&
+  !!b &&
+  JSON.stringify(a.sources.map((s) => [s.url, s.title])) !==
+    JSON.stringify(b.sources.map((s) => [s.url, s.title]));
+
+/**
+ * A follow-up thread on top of a finished first answer. The thread exists
+ * only in browser memory: the TanStack Query cache next to the first answer
+ * (so Back/Forward restore it, and invalidateResults drops it) and nowhere
+ * else. Each question POSTs the whole thread; the server keeps nothing.
+ * Like the first answer, a failed or stopped turn is never retried on its own.
+ */
+export function useAIFollowUps(
+  params: SearchParams,
+  model: string,
+  evidence: string | undefined,
+  first: AnswerState,
+) {
+  const qc = useQueryClient();
+  // Callers key the component by query, model and evidence, so this is stable.
+  const firstKey = answerKey(aiAnswerURL(params), model, evidence);
+  const key = [...firstKey, "thread"] as const;
+  // A thread only belongs under the answer it followed: if that answer
+  // expired from the cache, it will stream again and may differ.
+  const [turns, setTurns] = useState<FollowUpTurn[]>(() =>
+    qc.getQueryData(firstKey) ? (qc.getQueryData<FollowUpTurn[]>(key) ?? []) : [],
+  );
+  // Observe both entries while the panel is open: unobserved entries are
+  // garbage-collected (30 minutes after they were created), which would
+  // look like an invalidation and wipe a thread still on screen. Once the
+  // panel closes, both get the same fresh lifetime.
+  useQuery({ queryKey: firstKey, queryFn: skipToken });
+  useQuery({ queryKey: key, queryFn: skipToken });
+  const save = (all: FollowUpTurn[]) => qc.setQueryData(key, all);
+  // The request in flight, set synchronously so two sends in one render
+  // can't both start (React state would only catch the second after a commit).
+  const flight = useRef<{ ctrl: AbortController; base: FollowUpTurn[]; turn: FollowUpTurn } | null>(
+    null,
+  );
+  // Bumped when the cache drops this answer (settings changed, results
+  // invalidated): late callbacks of an older thread must not write it back.
+  const generation = useRef(0);
+  const keyHash = JSON.stringify(key);
+  const firstHash = JSON.stringify(firstKey);
+  useEffect(() => {
+    // A thread whose answer expired is an orphan: that answer will stream
+    // again and may differ, so the old thread must never come back.
+    if (!qc.getQueryData(firstKey)) qc.removeQueries({ queryKey: key, exact: true });
+    const reset = () => {
+      generation.current++;
+      flight.current?.ctrl.abort();
+      flight.current = null;
+      setTurns([]);
+    };
+    const unsubscribe = qc.getQueryCache().subscribe((e) => {
+      if (e.type !== "removed") return;
+      const h = JSON.stringify(e.query.queryKey);
+      if (h === firstHash) qc.removeQueries({ queryKey: key, exact: true });
+      if (h === keyHash || h === firstHash) reset();
+    });
+    return () => {
+      unsubscribe();
+      // Leaving mid-answer (a result clicked, Back): keep the question,
+      // marked as stopped, so Back shows where the thread ended.
+      const f = flight.current;
+      flight.current = null;
+      if (!f) return;
+      f.ctrl.abort();
+      qc.setQueryData(key, [...f.base, { ...f.turn, status: "error", message: "Stopped." }]);
+    };
+    // key and firstKey are derived from keyHash and firstHash.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qc, keyHash, firstHash]);
+
+  const streaming = turns.at(-1)?.status === "streaming";
+
+  const run = (base: FollowUpTurn[], question: string) => {
+    if (first.status !== "done" || flight.current) return;
+    const messages: AITurn[] = [
+      { role: "assistant", content: clipChars(first.text, MAX_ASSISTANT_CHARS) },
+    ];
+    for (const t of base) {
+      messages.push(
+        { role: "user", content: t.question },
+        { role: "assistant", content: clipChars(t.text, MAX_ASSISTANT_CHARS) },
+      );
+    }
+    messages.push({ role: "user", content: question });
+
+    const ctrl = new AbortController();
+    const gen = generation.current;
+    const f = { ctrl, base, turn: { question, status: "streaming", text: "" } as FollowUpTurn };
+    flight.current = f;
+    const live = () => !ctrl.signal.aborted && gen === generation.current;
+    const update = (next: FollowUpTurn) => {
+      f.turn = next;
+      const all = [...base, next];
+      if (next.status !== "streaming") {
+        if (flight.current === f) flight.current = null;
+        save(all);
+      }
+      setTurns(all);
+    };
+    const fail = (message: string) => update({ ...f.turn, status: "error", message });
+    update(f.turn);
+    streamAIFollowUp(
+      { q: params.q, time: params.time ?? "", lens: params.lens, messages },
+      ctrl.signal,
+      (e) => {
+        // After Stop or a reset, this turn is settled and a newer one may be running.
+        if (!live() || f.turn.status !== "streaming") return;
+        try {
+          if (e.event === "meta") update({ ...f.turn, meta: JSON.parse(e.data) as AIAnswerMeta });
+          else if (e.event === "delta")
+            update({ ...f.turn, text: f.turn.text + (JSON.parse(e.data) as AIAnswerDelta).text });
+          else if (e.event === "done") update({ ...f.turn, status: "done" });
+          else if (e.event === "error") fail((JSON.parse(e.data) as AIAnswerError).message);
+        } catch {
+          fail("The AI answer couldn't be read.");
+        }
+      },
+    ).then(
+      () => {
+        if (live() && f.turn.status === "streaming") fail("The AI answer couldn't be loaded.");
+      },
+      (err: unknown) => {
+        if (!live() || f.turn.status !== "streaming") return;
+        fail(err instanceof ApiError ? err.message : "The AI answer couldn't be loaded.");
+      },
+    );
+  };
+
+  const last = turns.at(-1);
+  // A failed last turn is replaced by the next question, so the thread
+  // the server sees always alternates.
+  const settled = last?.status === "error" ? turns.slice(0, -1) : turns;
+  return {
+    turns,
+    streaming,
+    limitReached: settled.length >= MAX_FOLLOWUPS,
+    ask: (question: string) => {
+      const q = question.trim();
+      if (!q || streaming || first.status !== "done" || settled.length >= MAX_FOLLOWUPS) return;
+      run(settled, clipChars(q, MAX_QUESTION_CHARS));
+    },
+    retry: () => {
+      if (last?.status === "error") run(settled, last.question);
+    },
+    stop: () => {
+      const f = flight.current;
+      if (!f) return;
+      flight.current = null;
+      f.ctrl.abort();
+      const stopped: FollowUpTurn[] = [
+        ...f.base,
+        { ...f.turn, status: "error", message: "Stopped." },
+      ];
+      save(stopped);
+      setTurns(stopped);
     },
   };
 }

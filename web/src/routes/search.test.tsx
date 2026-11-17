@@ -114,6 +114,7 @@ const config = {
   maxTokens: 0,
   hasApiKey: false,
   encryptionAvailable: false,
+  readPages: false,
 };
 
 beforeEach(() => {

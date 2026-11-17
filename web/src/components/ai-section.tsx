@@ -66,6 +66,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
   const [model, setModel] = useState(cfg.model);
   const [maxTokens, setMaxTokens] = useState(cfg.maxTokens ? String(cfg.maxTokens) : "");
   const [enabled, setEnabled] = useState(cfg.enabled);
+  const [readPages, setReadPages] = useState(cfg.readPages);
   // undefined = keep stored key; "" = remove; anything else = replace.
   const [apiKey, setApiKey] = useState<string | undefined>(undefined);
 
@@ -89,6 +90,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
       baseUrl,
       model,
       maxTokens: maxTokens ? Number(maxTokens) : 0,
+      readPages,
       ...(apiKey !== undefined ? { apiKey } : {}),
     });
   }
@@ -98,6 +100,7 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
     baseUrl !== cfg.baseUrl ||
     model !== cfg.model ||
     enabled !== cfg.enabled ||
+    readPages !== cfg.readPages ||
     (maxTokens ? Number(maxTokens) : 0) !== cfg.maxTokens ||
     apiKey !== undefined;
 
@@ -227,6 +230,12 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
           description={!model || !baseUrl ? "Set an endpoint and a model first." : undefined}
           checked={enabled}
           onChange={(v) => setEnabled(v)}
+        />
+        <Switch
+          label="Read pages for deeper answers"
+          description="Adds a “Go deeper” button to AI answers. When you press it, your server downloads the top 3 result pages and sends relevant passages to your AI endpoint. Those sites see your server's address, not your browser's."
+          checked={readPages}
+          onChange={(v) => setReadPages(v)}
         />
       </div>
 

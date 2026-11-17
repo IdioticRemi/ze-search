@@ -71,26 +71,36 @@ type searchInput struct {
 	lens     *api.Lens
 }
 
+// loadLens resolves a lens id from a query or an AI follow-up body; on
+// failure it writes the error and returns false.
+func (s *Server) loadLens(w http.ResponseWriter, r *http.Request, raw string) (*api.Lens, bool) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
+		return nil, false
+	}
+	lens, err := s.store.Lens(r.Context(), s.userID(r), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
+		return nil, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not load lens")
+		return nil, false
+	}
+	return &lens, true
+}
+
 // parseSearchInput validates q, page, time, type and lens before either endpoint runs.
 func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
 	qs := r.URL.Query()
 	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time")), vertical: provider.VerticalWeb}
 	if qs.Has("lens") {
-		id, err := strconv.ParseInt(qs.Get("lens"), 10, 64)
-		if err != nil || id <= 0 {
-			writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
+		lens, ok := s.loadLens(w, r, qs.Get("lens"))
+		if !ok {
 			return in, false
 		}
-		lens, err := s.store.Lens(r.Context(), s.userID(r), id)
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
-			return in, false
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "could not load lens")
-			return in, false
-		}
-		in.lens = &lens
+		in.lens = lens
 	}
 	if t := qs.Get("type"); t != "" {
 		known := make([]string, 0)
@@ -107,21 +117,28 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 			return in, false
 		}
 	}
-	if in.text == "" {
-		writeError(w, http.StatusBadRequest, "missing_query", "q is required")
+	if code, msg := checkSearchText(in); code != "" {
+		writeError(w, http.StatusBadRequest, code, msg)
 		return in, false
 	}
+	return in, true
+}
+
+// checkSearchText validates q and time; it returns an error code and message,
+// or "" when valid. Shared with the AI follow-up body.
+func checkSearchText(in searchInput) (code, msg string) {
+	if in.text == "" {
+		return "missing_query", "q is required"
+	}
 	if len(in.text) > maxQueryLen || !utf8.ValidString(in.text) {
-		writeError(w, http.StatusBadRequest, "invalid_query", "query too long or not valid UTF-8")
-		return in, false
+		return "invalid_query", "query too long or not valid UTF-8"
 	}
 	switch in.time {
 	case api.TimeRangeAny, api.TimeRangeDay, api.TimeRangeWeek, api.TimeRangeMonth, api.TimeRangeYear:
 	default:
-		writeError(w, http.StatusBadRequest, "invalid_time", "time must be day, week, month or year")
-		return in, false
+		return "invalid_time", "time must be day, week, month or year"
 	}
-	return in, true
+	return "", ""
 }
 
 // runSearch applies the user's prefs and domain rules. Responses are cached

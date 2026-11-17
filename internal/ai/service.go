@@ -40,6 +40,7 @@ type settings struct {
 	Model        string `json:"model"`
 	MaxTokens    int    `json:"maxTokens,omitempty"`
 	APIKeySealed string `json:"apiKeySealed,omitempty"`
+	ReadPages    bool   `json:"readPages,omitempty"`
 }
 
 // Service owns AI configuration, the encrypted API key, a small answer
@@ -72,6 +73,7 @@ func (s *Service) Config() api.AIConfig {
 		Enabled: cfg.Enabled, BaseURL: cfg.BaseURL, Model: cfg.Model, MaxTokens: cfg.MaxTokens,
 		HasAPIKey:           cfg.APIKeySealed != "",
 		EncryptionAvailable: s.box != nil,
+		ReadPages:           cfg.ReadPages,
 	}
 	if cfg.APIKeySealed != "" {
 		if _, err := s.box.Open(apiKeyPurpose, cfg.APIKeySealed); err != nil {
@@ -106,6 +108,7 @@ func (s *Service) Update(ctx context.Context, in api.AIConfigInput) (api.AIConfi
 		return api.AIConfig{}, errors.New("max tokens must be between 0 and 32000")
 	}
 	next.MaxTokens = in.MaxTokens
+	next.ReadPages = in.ReadPages
 	if next.BaseURL != "" {
 		if _, err := NewClient(next.BaseURL, "", 0); err != nil {
 			return api.AIConfig{}, err
@@ -179,6 +182,13 @@ func (s *Service) Models(ctx context.Context, req *api.AIModelsRequest) ([]strin
 	return c.Models(ctx)
 }
 
+// ReadPages reports whether "Go deeper" (reading result pages) is on.
+func (s *Service) ReadPages() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.ReadPages
+}
+
 // Model returns the configured model name.
 func (s *Service) Model() string {
 	s.mu.RLock()
@@ -198,6 +208,20 @@ func (s *Service) Cached(question string, sources []Source) (string, bool) {
 // Answer streams a grounded answer to emit. Complete answers are cached
 // (see Cached); partial or failed answers never are.
 func (s *Service) Answer(ctx context.Context, question string, sources []Source, emit func(string) error) error {
+	return s.stream(ctx, func(now time.Time) []Message { return BuildMessages(question, sources, now) },
+		func(cfg settings) string { return cacheKey(cfg, question, sources) }, emit)
+}
+
+// FollowUp streams the answer to the last user turn of a follow-up thread
+// (see BuildConversation). It shares the concurrency cap with Answer but is
+// never cached: the key would be the whole thread and would almost never hit.
+func (s *Service) FollowUp(ctx context.Context, question string, sources []Source, turns []Message, emit func(string) error) error {
+	return s.stream(ctx, func(now time.Time) []Message { return BuildConversation(question, sources, turns, now) }, nil, emit)
+}
+
+// stream runs one chat completion under the concurrency cap. A non-nil key
+// caches the complete answer under that key.
+func (s *Service) stream(ctx context.Context, build func(time.Time) []Message, key func(settings) string, emit func(string) error) error {
 	s.mu.RLock()
 	cfg := s.cfg
 	s.mu.RUnlock()
@@ -207,7 +231,6 @@ func (s *Service) Answer(ctx context.Context, question string, sources []Source,
 	if cfg.BaseURL == "" || cfg.Model == "" {
 		return ErrNotConfigured
 	}
-	key := cacheKey(cfg, question, sources)
 
 	select {
 	case s.sem <- struct{}{}:
@@ -228,13 +251,13 @@ func (s *Service) Answer(ctx context.Context, question string, sources []Source,
 	}
 	var full strings.Builder
 	err = c.Stream(ctx, ChatOptions{Model: cfg.Model, MaxTokens: cfg.MaxTokens, Temperature: 0.2},
-		BuildMessages(question, sources, time.Now()),
+		build(time.Now()),
 		func(delta string) error {
 			full.WriteString(delta)
 			return emit(delta)
 		})
-	if err == nil && full.Len() > 0 {
-		s.answers.Set(key, full.String(), answerTTL)
+	if err == nil && full.Len() > 0 && key != nil {
+		s.answers.Set(key(cfg), full.String(), answerTTL)
 	}
 	return err
 }
@@ -247,6 +270,11 @@ func cacheKey(cfg settings, question string, sources []Source) string {
 	for i, src := range sources {
 		if i >= MaxSources {
 			break
+		}
+		// A deeper answer is keyed on the page text it was given, so it never
+		// replays as (or in place of) the snippet answer.
+		for _, p := range src.Passages {
+			fmt.Fprintf(h, "%c%s", 2, p)
 		}
 		fmt.Fprintf(h, "\x00%s\x01%s\x01%s", src.URL, src.Title, src.Snippet)
 	}

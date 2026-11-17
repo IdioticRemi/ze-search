@@ -371,6 +371,9 @@ type AIConfig struct {
 	// EncryptionAvailable is false when ZE_SECRET_KEY is unset: API keys
 	// can't be stored (keyless endpoints such as a local Ollama still work).
 	EncryptionAvailable bool `json:"encryptionAvailable"`
+	// ReadPages adds "Go deeper": the server downloads the top result pages
+	// (through internal/fetch) when the owner asks. Off by default.
+	ReadPages bool `json:"readPages"`
 }
 
 // AIConfigInput updates the AI configuration. APIKey: omit to keep the stored
@@ -381,6 +384,7 @@ type AIConfigInput struct {
 	Model     string  `json:"model"`
 	MaxTokens int     `json:"maxTokens"`
 	APIKey    *string `json:"apiKey,omitempty"`
+	ReadPages bool    `json:"readPages"`
 }
 
 // AIModelsRequest discovers models for a (possibly unsaved) endpoint. Omit
@@ -404,10 +408,19 @@ type AISource struct {
 
 // Server-sent events of GET /api/ai/answer, in order:
 // "meta" (AIAnswerMeta) → "delta"* (AIAnswerDelta) → "done" | "error" (AIAnswerError).
+// With deep=1, two "status" events (AIAnswerStatus) come before the first
+// delta; if no page could be read, "done" follows them without any delta.
 type AIAnswerMeta struct {
 	Model   string     `json:"model"`
 	Sources []AISource `json:"sources"`
 	Cached  bool       `json:"cached"`
+}
+
+// AIAnswerStatus reports page reading for deep=1: first {"reading": n},
+// then {"read": [source numbers]} once reading has ended.
+type AIAnswerStatus struct {
+	Reading int   `json:"reading,omitempty"`
+	Read    []int `json:"read,omitzero" tstype:",optional"`
 }
 
 type AIAnswerDelta struct {
@@ -417,4 +430,23 @@ type AIAnswerDelta struct {
 type AIAnswerError struct {
 	Message string `json:"message"`
 	Code    string `json:"code"`
+}
+
+// AIFollowUpRequest is the body of POST /api/ai/followup, which streams the
+// same events as GET /api/ai/answer. The thread lives only in the browser,
+// which sends it whole each time; the server rebuilds the sources from the
+// (cached) search for q and time.
+type AIFollowUpRequest struct {
+	Q    string    `json:"q"`
+	Time TimeRange `json:"time"`
+	// Lens is the original search's lens id, if any, so the sources match.
+	Lens string `json:"lens,omitempty"`
+	// Messages alternate, start with the first assistant answer and end
+	// with the new user question.
+	Messages []AITurn `json:"messages"`
+}
+
+type AITurn struct {
+	Role    string `json:"role"` // "assistant" or "user"
+	Content string `json:"content"`
 }

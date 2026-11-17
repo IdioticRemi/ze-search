@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 )
@@ -65,8 +69,10 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.AIModelsResponse{Models: models})
 }
 
-// GET /api/ai/answer?q=&time=&page= — server-sent events (see api.AIAnswerMeta).
+// GET /api/ai/answer?q=&time=&page=&deep= — server-sent events (see api.AIAnswerMeta).
 // Grounded on the same (cached) results /api/search returned for the page.
+// deep=1 ("Go deeper") also reads the top result pages, when the owner has
+// turned that on.
 func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 	in, ok := s.parseSearchInput(w, r)
 	if !ok {
@@ -80,15 +86,153 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "ai_disabled", "AI answers are not enabled")
 		return
 	}
+	deep := r.URL.Query().Get("deep") == "1"
+	// GETs skip the sameOrigin check, but deep=1 makes the server contact
+	// result sites: like /img, refuse cross-site requests (another site
+	// navigating here) before any outbound work.
+	if deep {
+		switch r.Header.Get("Sec-Fetch-Site") {
+		case "", "same-origin", "none":
+		default:
+			writeError(w, http.StatusForbidden, "cross_origin", "cross-origin request rejected")
+			return
+		}
+	}
+	if deep && !s.ai.ReadPages() {
+		writeError(w, http.StatusConflict, "pages_disabled", "reading pages is not enabled")
+		return
+	}
 	ctx := r.Context()
-	resp, err := s.runSearch(ctx, r, in)
+	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
 		writeSearchError(w, err)
 		return
 	}
+	send := startEvents(w)
+	if len(sources) == 0 {
+		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
+		return
+	}
+	if deep {
+		if send("meta", meta) != nil || !s.readPages(ctx, send, in.text, sources) || ctx.Err() != nil {
+			// Nothing read: the browser keeps its snippet answer.
+			send("done", struct{}{})
+			return
+		}
+	}
+	if text, ok := s.ai.Cached(in.text, sources); ok {
+		// A deep answer already sent its meta before reading pages.
+		meta.Cached = !deep
+		if (deep || send("meta", meta) == nil) && send("delta", api.AIAnswerDelta{Text: text}) == nil {
+			send("done", struct{}{})
+		}
+		return
+	}
+	streamAnswer(ctx, send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
+		return s.ai.Answer(ctx, in.text, sources, emit)
+	})
+}
 
+// maxFollowUpBody fits the largest valid thread: five clipped answers and
+// five questions, even with every character escaped.
+const maxFollowUpBody = 512 << 10
+
+// POST /api/ai/followup — the same events as /api/ai/answer, answering the
+// last question of a thread the browser keeps in memory (api.AIFollowUpRequest).
+// The server stores nothing: it rebuilds the sources from the cached search,
+// so the browser can't supply evidence and citation numbers stay the same.
+func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
+	var body api.AIFollowUpRequest
+	if err := decodeJSONMax(r, &body, maxFollowUpBody); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", "invalid follow-up request")
+		return
+	}
+	in := searchInput{text: strings.TrimSpace(body.Q), time: body.Time, vertical: provider.VerticalWeb}
+	if _, msg := checkSearchText(in); msg != "" {
+		writeError(w, http.StatusBadRequest, "invalid_followup", msg)
+		return
+	}
+	turns, msg := followUpTurns(body.Messages)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, "invalid_followup", msg)
+		return
+	}
+	if body.Lens != "" {
+		lens, ok := s.loadLens(w, r, body.Lens)
+		if !ok {
+			return
+		}
+		in.lens = lens
+	}
+	if !s.ai.Ready() {
+		writeError(w, http.StatusConflict, "ai_disabled", "AI answers are not enabled")
+		return
+	}
+	ctx := r.Context()
+	sources, meta, err := s.aiSources(ctx, r, in)
+	if err != nil {
+		writeSearchError(w, err)
+		return
+	}
+	send := startEvents(w)
+	if len(sources) == 0 {
+		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
+		return
+	}
+	streamAnswer(ctx, send, meta, true, "ai follow-up failed", func(emit func(string) error) error {
+		return s.ai.FollowUp(ctx, in.text, sources, turns, emit)
+	})
+}
+
+// followUpTurns validates a thread: alternating turns that start with the
+// first answer and end with a new question, within the size limits. It
+// returns a message describing the first problem, or "".
+func followUpTurns(msgs []api.AITurn) ([]ai.Message, string) {
+	if len(msgs) == 0 {
+		return nil, "messages is required"
+	}
+	if msgs[len(msgs)-1].Role != "user" {
+		return nil, "the last message must be a question"
+	}
+	if len(msgs)/2 > ai.MaxFollowUps {
+		return nil, fmt.Sprintf("at most %d follow-up questions", ai.MaxFollowUps)
+	}
+	turns := make([]ai.Message, 0, len(msgs))
+	for i, m := range msgs {
+		want := "assistant"
+		if i%2 == 1 {
+			want = "user"
+		}
+		if m.Role != want {
+			return nil, "messages must alternate, starting with the answer"
+		}
+		if !utf8.ValidString(m.Content) {
+			return nil, "messages must be valid UTF-8"
+		}
+		n := utf8.RuneCountInString(m.Content)
+		switch {
+		case want == "user" && strings.TrimSpace(m.Content) == "":
+			return nil, "questions can't be empty"
+		case want == "user" && n > ai.MaxQuestionChars:
+			return nil, fmt.Sprintf("questions are limited to %d characters", ai.MaxQuestionChars)
+		case want == "assistant" && n > ai.MaxAssistantChars:
+			return nil, fmt.Sprintf("answers are limited to %d characters", ai.MaxAssistantChars)
+		}
+		turns = append(turns, ai.Message{Role: m.Role, Content: m.Content})
+	}
+	return turns, ""
+}
+
+// aiSources runs the cached search and picks the evidence for AI answers:
+// the first MaxSources results, skipping sites tagged Unreliable. First
+// answers and follow-ups share it so citation numbers can't drift apart.
+func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput) ([]ai.Source, api.AIAnswerMeta, error) {
+	meta := api.AIAnswerMeta{Model: s.ai.Model(), Sources: []api.AISource{}}
+	resp, err := s.runSearch(ctx, r, in)
+	if err != nil {
+		return nil, meta, err
+	}
 	var sources []ai.Source
-	meta := api.AIAnswerMeta{Sources: []api.AISource{}}
 	for _, res := range resp.Results {
 		if slices.Contains(res.Tags, api.DomainTagUnreliable) {
 			continue
@@ -99,40 +243,67 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		sources = append(sources, ai.Source{Title: res.Title, URL: res.URL, Snippet: res.Snippet})
 		meta.Sources = append(meta.Sources, api.AISource{N: len(sources), Title: res.Title, URL: res.URL, Host: res.Host})
 	}
+	return sources, meta, nil
+}
 
+// readPages reads the first pages.MaxPages https sources and attaches the
+// passages it found to them. It sends the two "status" events and reports
+// whether any page was read. Unread sources keep their snippets.
+func (s *Server) readPages(ctx context.Context, send sendEvent, question string, sources []ai.Source) bool {
+	var idx []int
+	var urls []string
+	for i, src := range sources {
+		if len(urls) == pages.MaxPages {
+			break
+		}
+		if u, err := url.Parse(src.URL); err == nil && u.Scheme == "https" {
+			idx = append(idx, i)
+			urls = append(urls, src.URL)
+		}
+	}
+	if send("status", api.AIAnswerStatus{Reading: len(urls)}) != nil {
+		return false
+	}
+	read := []int{}
+	if len(urls) > 0 {
+		for k, passages := range s.pages.Read(ctx, question, urls) {
+			if len(passages) > 0 {
+				sources[idx[k]].Passages = passages
+				read = append(read, idx[k]+1)
+			}
+		}
+	}
+	return send("status", api.AIAnswerStatus{Read: read}) == nil && len(read) > 0
+}
+
+type sendEvent func(event string, v any) error
+
+// startEvents commits a 200 text/event-stream response; errors after this
+// point travel as "error" events.
+func startEvents(w http.ResponseWriter) sendEvent {
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no") // disable buffering in nginx-style proxies
 	w.WriteHeader(http.StatusOK)
-
-	send := func(event string, v any) error {
+	return func(event string, v any) error {
 		b, _ := json.Marshal(v)
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b); err != nil {
 			return err
 		}
 		return rc.Flush()
 	}
+}
 
-	if len(sources) == 0 {
-		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
-		return
-	}
-
-	meta.Model = s.ai.Model()
-	if text, ok := s.ai.Cached(in.text, sources); ok {
-		meta.Cached = true
-		if send("meta", meta) == nil && send("delta", api.AIAnswerDelta{Text: text}) == nil {
-			send("done", struct{}{})
-		}
-		return
-	}
+// streamAnswer sends meta (unless already sent), then the model's deltas,
+// then done or error.
+func streamAnswer(ctx context.Context, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
 	// Sources go out before the first token so the UI can show them at once.
-	if err := send("meta", meta); err != nil {
+	if sendMeta && send("meta", meta) != nil {
 		return
 	}
-	err = s.ai.Answer(ctx, in.text, sources, func(delta string) error {
+	err := run(func(delta string) error {
 		return send("delta", api.AIAnswerDelta{Text: delta})
 	})
 	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -142,7 +313,7 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		code, msg := classifyAIError(err)
 		// Only the classification is logged: upstream text can echo the
 		// question, the answer or credentials.
-		slog.Warn("ai answer failed", "code", code, "status", aiStatus(err))
+		slog.Warn(logMsg, "code", code, "status", aiStatus(err))
 		send("error", api.AIAnswerError{Code: code, Message: msg})
 		return
 	}

@@ -18,6 +18,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
+	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"
@@ -101,6 +103,18 @@ func (fakeImages) Get(_ context.Context, u string) ([]byte, http.Header, error) 
 	return buf.Bytes(), nil, nil
 }
 
+// fakePages serves an article for a.example.com and the page text for a
+// private-looking page; anything else fails as internal/fetch would refuse it.
+type fakePages struct{}
+
+func (fakePages) Get(_ context.Context, u string) ([]byte, http.Header, error) {
+	if u != "https://a.example.com/" {
+		return nil, nil, errors.New("fetch: redirect to non-https " + u)
+	}
+	b, err := os.ReadFile("../pages/testdata/article.html")
+	return b, http.Header{"Content-Type": {"text/html"}}, err
+}
+
 const bootJS = `console.log("boot")`
 
 func newTestServer(t *testing.T) (http.Handler, *fakeProvider, *store.Store) {
@@ -145,7 +159,7 @@ func newTestServerWithRates(t *testing.T, rg rates.Getter) (http.Handler, *fakeP
 		t.Fatal(err)
 	}
 	images := imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{})
-	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), assets)
+	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), pages.New(fakePages{}), assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +708,10 @@ func TestAIAnswerSSE(t *testing.T) {
 		t.Fatalf("disabled: %d", w.Code)
 	}
 
+	var lastLLM atomic.Value // the last chat request body
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		lastLLM.Store(string(b))
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Answer [1]\"}}]}\n\ndata: [DONE]\n\n")
 	}))
@@ -735,6 +752,15 @@ func TestAIAnswerSSE(t *testing.T) {
 	if out := wLens.Body.String(); !strings.Contains(out, `"n":1,"title":"A"`) || strings.Contains(out, `"title":"B"`) || fp.last.Text != "hello? site:example.com" {
 		t.Fatalf("lens AI=%s provider=%+v", out, fp.last)
 	}
+	// Follow-ups under a lens rebuild the same lens-scoped sources.
+	lensID := strconv.FormatInt(lens.ID, 10)
+	wFollow := do(h, "POST", "/api/ai/followup", `{"q":"hello?","lens":"`+lensID+`","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"q"}]}`, sameOriginHdr)
+	if out := wFollow.Body.String(); !strings.Contains(out, `"n":1,"title":"A"`) || strings.Contains(out, `"title":"B"`) || fp.last.Text != "hello? site:example.com" {
+		t.Fatalf("lens follow-up=%s provider=%+v", out, fp.last)
+	}
+	if w := do(h, "POST", "/api/ai/followup", `{"q":"hello?","lens":"999999","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"q"}]}`, sameOriginHdr); w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_lens") {
+		t.Fatalf("unknown lens follow-up: %d %s", w.Code, w.Body)
+	}
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"blocked.org","tags":["unreliable"]}`, sameOriginHdr); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
@@ -745,6 +771,113 @@ func TestAIAnswerSSE(t *testing.T) {
 	w := do(h, "GET", "/api/ai/answer?q=hello%3F", "", nil)
 	if out := w.Body.String(); !strings.Contains(out, `"n":1,"title":"A"`) || strings.Contains(out, `"title":"B"`) {
 		t.Fatalf("unreliable evidence was used: %s", out)
+	}
+
+	// Follow-ups: the server rebuilds the same sources and sends the thread in order.
+	followUp := func(body string, hdr map[string]string) *httptest.ResponseRecorder {
+		if hdr == nil {
+			hdr = sameOriginHdr
+		}
+		return do(h, "POST", "/api/ai/followup", body, hdr)
+	}
+	w = followUp(`{"q":"hello?","time":"","messages":[{"role":"assistant","content":"Answer [1]"},{"role":"user","content":"why?"}]}`, nil)
+	if out := w.Body.String(); w.Code != 200 || !strings.Contains(out, `"n":1,"title":"A"`) || !strings.Contains(out, "event: done") || strings.Contains(out, `"cached":true`) {
+		t.Fatalf("follow-up: %d %s", w.Code, out)
+	}
+	var sent struct {
+		Messages []ai.Message `json:"messages"`
+	}
+	json.Unmarshal([]byte(lastLLM.Load().(string)), &sent)
+	if len(sent.Messages) != 4 || !strings.Contains(sent.Messages[1].Content, "[1] A") || strings.Contains(sent.Messages[1].Content, "[2]") ||
+		sent.Messages[2] != (ai.Message{Role: "assistant", Content: "Answer [1]"}) || sent.Messages[3] != (ai.Message{Role: "user", Content: "why?"}) {
+		t.Fatalf("upstream follow-up messages: %+v", sent.Messages)
+	}
+	turn := func(role, content string) string {
+		b, _ := json.Marshal(api.AITurn{Role: role, Content: content})
+		return string(b)
+	}
+	thread := func(turns ...string) string { return `{"q":"hello?","messages":[` + strings.Join(turns, ",") + `]}` }
+	var six []string
+	for range 6 {
+		six = append(six, turn("assistant", "a"), turn("user", "q"))
+	}
+	for _, tt := range []struct{ name, body string }{
+		{"empty", thread()},
+		{"starts with a question", thread(turn("user", "q"))},
+		{"ends with an answer", thread(turn("assistant", "a"), turn("user", "q"), turn("assistant", "a"))},
+		{"not alternating", thread(turn("assistant", "a"), turn("assistant", "a"), turn("user", "q"))},
+		{"unknown role", thread(turn("assistant", "a"), turn("system", "q"))},
+		{"six follow-ups", thread(six...)},
+		{"blank question", thread(turn("assistant", "a"), turn("user", "  \n "))},
+		{"long question", thread(turn("assistant", "a"), turn("user", strings.Repeat("é", 501)))},
+		{"long answer", thread(turn("assistant", strings.Repeat("a", 8001)), turn("user", "q"))},
+		{"missing q", `{"q":" ","messages":[` + turn("assistant", "a") + "," + turn("user", "q") + `]}`},
+		{"bad time", `{"q":"x","time":"decade","messages":[` + turn("assistant", "a") + "," + turn("user", "q") + `]}`},
+	} {
+		if w := followUp(tt.body, nil); w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_followup") {
+			t.Errorf("%s: %d %s", tt.name, w.Code, w.Body)
+		}
+	}
+	if w := followUp(thread(six[2:]...), nil); w.Code != 200 {
+		t.Errorf("five follow-ups must be allowed: %d %s", w.Code, w.Body)
+	}
+	if w := followUp(thread(turn("assistant", strings.Repeat("é", 8000)), turn("user", strings.Repeat("é", 500))), nil); w.Code != 200 {
+		t.Errorf("limits are inclusive: %d %s", w.Code, w.Body)
+	}
+	if w := followUp(thread(turn("assistant", "a"), turn("user", "q")), map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
+		t.Errorf("cross-site follow-up: %d", w.Code)
+	}
+	// Go deeper: refused while the setting is off, then status events before the first token.
+	aiCfg := func(readPages bool) {
+		b := `{"enabled":true,"baseUrl":"` + llm.URL + `/v1","model":"m","maxTokens":0,"readPages":` + strconv.FormatBool(readPages) + `}`
+		if w := do(h, "PUT", "/api/ai/config", b, sameOriginHdr); w.Code != 200 {
+			t.Fatal(w.Body)
+		}
+	}
+	aiCfg(false)
+	if w := do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "pages_disabled") {
+		t.Fatalf("deep with the setting off: %d %s", w.Code, w.Body)
+	}
+	aiCfg(true)
+	lastLLM.Store("")
+	for _, site := range []string{"cross-site", "same-site"} {
+		if w := do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", map[string]string{"Sec-Fetch-Site": site}); w.Code != http.StatusForbidden {
+			t.Errorf("%s deep request: %d", site, w.Code)
+		}
+	}
+	if lastLLM.Load() != "" {
+		t.Error("a refused deep request must not reach the model")
+	}
+	w = do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", map[string]string{"Sec-Fetch-Site": "same-origin"})
+	out := w.Body.String()
+	order := []string{"event: meta", `event: status` + "\n" + `data: {"reading":1}`, `event: status` + "\n" + `data: {"read":[1]}`, "event: delta", "event: done"}
+	last := -1
+	for _, ev := range order {
+		i := strings.Index(out, ev)
+		if i <= last {
+			t.Fatalf("deep events out of order at %q:\n%s", ev, out)
+		}
+		last = i
+	}
+	if sent := lastLLM.Load().(string); !strings.Contains(sent, "begin page text [1]") || !strings.Contains(sent, "obtains TLS certificates") {
+		t.Errorf("page text not sent to the model: %.300s", sent)
+	}
+	// When no page can be read, the browser keeps its snippet answer: no model call.
+	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"a.example.com","tags":["unreliable"]}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"blocked.org","tags":[]}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	lastLLM.Store("")
+	out = do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", nil).Body.String()
+	if !strings.Contains(out, `data: {"read":[]}`) || !strings.Contains(out, "event: done") || strings.Contains(out, "event: delta") || lastLLM.Load() != "" {
+		t.Fatalf("unreadable pages must end without an answer:\n%s", out)
+	}
+
+	do(h, "PUT", "/api/ai/config", `{"enabled":false,"baseUrl":"`+llm.URL+`/v1","model":"m","maxTokens":0}`, sameOriginHdr)
+	if w := followUp(thread(turn("assistant", "a"), turn("user", "q")), nil); w.Code != http.StatusConflict {
+		t.Errorf("disabled follow-up: %d", w.Code)
 	}
 }
 
@@ -785,6 +918,57 @@ func TestAIFailuresNeverLogPrivateData(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "code=ai_status") {
 		t.Errorf("failure should still be logged by classification:\n%s", logs.String())
+	}
+
+	w = do(h, "POST", "/api/ai/followup", `{"q":"my very private question?","messages":[{"role":"assistant","content":"a very private answer"},{"role":"user","content":"a private follow-up"}]}`, sameOriginHdr)
+	if !strings.Contains(w.Body.String(), "event: error") {
+		t.Fatalf("expected a follow-up error event:\n%s", w.Body)
+	}
+	if out := logs.String(); strings.Contains(out, "private") || !strings.Contains(out, "ai follow-up failed") {
+		t.Errorf("follow-up logs must hold the classification only:\n%s", out)
+	}
+
+	// Go deeper: fetch errors embed page URLs; neither they nor page text may be logged.
+	do(h, "PUT", "/api/ai/config", `{"enabled":true,"baseUrl":"`+llm.URL+`/v1","model":"m","maxTokens":0,"readPages":true}`, sameOriginHdr)
+	do(h, "GET", "/api/ai/answer?q=my+very+private+question%3F&deep=1", "", nil)
+	if out := logs.String(); strings.Contains(out, "example.com") || strings.Contains(out, "blocked.org") || strings.Contains(out, "Caddy") || !strings.Contains(out, "pages read") {
+		t.Errorf("page URLs or text leaked into logs:\n%s", out)
+	}
+}
+
+// Stopping a follow-up in the browser aborts the fetch; the upstream model
+// call must be cancelled with it.
+func TestAIFollowUpDisconnectCancelsUpstream(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Partial\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	defer llm.Close()
+	do(h, "PUT", "/api/ai/config", `{"enabled":true,"baseUrl":"`+llm.URL+`/v1","model":"m","maxTokens":0}`, sameOriginHdr)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "POST", srv.URL+"/api/ai/followup",
+		strings.NewReader(`{"q":"hello?","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"q"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	<-started
+	cancel()
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream request still running after the client went away")
 	}
 }
 
