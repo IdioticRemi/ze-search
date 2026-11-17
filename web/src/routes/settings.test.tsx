@@ -624,6 +624,8 @@ test("list switches wait for the saved prefs instead of saving defaults", async 
     container.querySelector('[role="switch"][aria-label="Wikipedia perennial sources"]'),
   ).toBeNull();
   expect(container.textContent).toContain("Couldn't load lists.");
+  expect(container.querySelector('[aria-label="Paywall effect"]')).toBeNull();
+  expect(container.textContent).toContain("Couldn't load tag effects.");
   expect(putPrefs).not.toHaveBeenCalled();
 });
 

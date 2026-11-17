@@ -24,7 +24,7 @@ export function SiteTagsSettings() {
   const prefs = prefsResult.data;
   const updatePrefs = useUpdatePrefs();
   const [domain, setDomain] = useState("");
-  const [note, setNote] = useState<Note>("paywall");
+  const [picked, setNote] = useState<Note>("paywall");
   // Dismissals only make sense for tags an enabled list can give.
   const listed = new Set(
     useQuery(tagListsQuery)
@@ -40,6 +40,8 @@ export function SiteTagsSettings() {
       (t) => ({ value: `not:${t.value}` as Note, label: t.dismissedLabel }),
     ),
   ];
+  // A dismissal option disappears when its list is switched off.
+  const note = noteItems().some((i) => i.value === picked) ? picked : "paywall";
   const save = useMutation({
     mutationFn: putDomainTags,
     onSuccess: (saved) => {
@@ -81,37 +83,38 @@ export function SiteTagsSettings() {
         Tags are your own notes about a site. They show on results, and each tag can also move or
         hide those sites.
       </p>
-      {!prefs && (
-        <p className={`py-3 text-sm ${prefsResult.isError ? "text-danger" : "text-muted"}`}>
-          {prefsResult.isError ? "Couldn't load tag effects." : "Loading…"}
-        </p>
-      )}
-      <div className="divide-y divide-line">
-        {SITE_TAGS.map(
-          (t) =>
-            prefs && (
-              <div key={t.value} className="flex items-center justify-between gap-3 py-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-fg">{t.label}</p>
-                  <p className="mt-0.5 text-sm text-muted">{t.meaning}</p>
-                </div>
-                <Select
-                  label={`${t.label} effect`}
-                  value={prefs.tagEffects[t.value] ?? t.defaultEffect}
-                  items={t.effects.map((value) => ({ value, label: EFFECT_LABELS[value] }))}
-                  onChange={(value) =>
-                    prefs &&
-                    updatePrefs.mutate({
-                      ...prefs,
-                      tagEffects: { ...prefs.tagEffects, [t.value]: value },
-                    })
-                  }
-                  triggerClassName="shrink-0"
-                />
+      {!prefs &&
+        (prefsResult.isError ? (
+          <p role="alert" className="py-3 text-sm text-danger">
+            Couldn't load tag effects.
+          </p>
+        ) : (
+          <p className="py-3 text-sm text-muted">Loading…</p>
+        ))}
+      {prefs && (
+        <div className="divide-y divide-line">
+          {SITE_TAGS.map((t) => (
+            <div key={t.value} className="flex items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-fg">{t.label}</p>
+                <p className="mt-0.5 text-sm text-muted">{t.meaning}</p>
               </div>
-            ),
-        )}
-      </div>
+              <Select
+                label={`${t.label} effect`}
+                value={prefs.tagEffects[t.value] ?? t.defaultEffect}
+                items={t.effects.map((value) => ({ value, label: EFFECT_LABELS[value] }))}
+                onChange={(value) =>
+                  updatePrefs.mutate({
+                    ...prefs,
+                    tagEffects: { ...prefs.tagEffects, [t.value]: value },
+                  })
+                }
+                triggerClassName="shrink-0"
+              />
+            </div>
+          ))}
+        </div>
+      )}
       <p role="status" className="text-sm text-muted">
         {updatePrefs.isPending ? "Saving…" : updatePrefs.isSuccess ? "Saved" : ""}
       </p>
