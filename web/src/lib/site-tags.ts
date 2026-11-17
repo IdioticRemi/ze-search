@@ -97,21 +97,45 @@ export function tagAction(tags: DomainTag[], effects: Record<DomainTag, TagEffec
 }
 
 /**
- * The tags a result shows, mirroring the server: the owner's tags, plus list
- * tags that no owner tag, dismissal or opposite owner tag overrides.
+ * The tags a result shows, mirroring applyDomainRules on the server: the
+ * owner's tags, plus each list match that no owner tag, dismissal (on the
+ * host or a parent) or opposite tag overrides. `listTags` are the matches
+ * that apply; `dismissed` those suppressed by a dismissal.
  */
 export function resultTags(
   result: Pick<Result, "host" | "listTags">,
   sites: DomainTags[],
-): { tags: DomainTag[]; listTags: ListTag[] } {
+): { tags: DomainTag[]; listTags: ListTag[]; dismissed: ListTag[] } {
   const owner = matchingTags(result.host, new Map(sites.map((s) => [s.domain, s.tags])));
-  const dismissed = matchingTags(result.host, new Map(sites.map((s) => [s.domain, s.dismissed])));
-  const listTags = (result.listTags ?? []).filter(
-    (t) =>
-      !owner.includes(t.tag) &&
-      !dismissed.includes(t.tag) &&
-      !owner.includes(oppositeTag(t.tag) ?? t.tag),
+  const dismissedTags = matchingTags(
+    result.host,
+    new Map(sites.map((s) => [s.domain, s.dismissed])),
   );
-  const all = new Set([...owner, ...listTags.map((t) => t.tag)]);
-  return { tags: SITE_TAGS.map((t) => t.value).filter((t) => all.has(t)), listTags };
+  const all = new Set(owner);
+  const listTags: ListTag[] = [];
+  const dismissed: ListTag[] = [];
+  for (const t of result.listTags ?? []) {
+    if (all.has(t.tag)) continue;
+    if (dismissedTags.includes(t.tag)) dismissed.push(t);
+    else if (!all.has(oppositeTag(t.tag) ?? t.tag)) {
+      all.add(t.tag);
+      listTags.push(t);
+    }
+  }
+  return {
+    tags: SITE_TAGS.map((t) => t.value).filter((t) => all.has(t)),
+    listTags,
+    dismissed,
+  };
+}
+
+/** The domain (the host or a parent) whose dismissal suppresses this tag. */
+export function dismissalDomain(host: string, tag: DomainTag, sites: DomainTags[]) {
+  for (
+    let domain = host;
+    domain;
+    domain = domain.includes(".") ? domain.slice(domain.indexOf(".") + 1) : ""
+  ) {
+    if (sites.find((s) => s.domain === domain)?.dismissed.includes(tag)) return domain;
+  }
 }

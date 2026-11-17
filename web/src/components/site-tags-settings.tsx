@@ -10,7 +10,6 @@ import {
   oppositeTag,
   SITE_TAGS,
   tagListsQuery,
-  toggleTag,
 } from "../lib/site-tags";
 import { SwitchButton } from "./controls";
 import { Select } from "./select";
@@ -22,7 +21,18 @@ export function SiteTagsSettings() {
   const prefs = usePrefs();
   const updatePrefs = useUpdatePrefs();
   const [domain, setDomain] = useState("");
-  const [tag, setTag] = useState<DomainTag>("paywall");
+  const [note, setNote] = useState<Note>("paywall");
+  // Dismissals only make sense for tags a bundled list can give.
+  const listed = new Set(useQuery(tagListsQuery).data?.flatMap((l) => l.tags));
+  const noteItems = (site?: DomainTags) => [
+    ...SITE_TAGS.filter((t) => !site?.tags.includes(t.value)).map((t) => ({
+      value: t.value as Note,
+      label: t.label,
+    })),
+    ...SITE_TAGS.filter((t) => listed.has(t.value) && !site?.dismissed.includes(t.value)).map(
+      (t) => ({ value: `not:${t.value}` as Note, label: t.dismissedLabel }),
+    ),
+  ];
   const save = useMutation({
     mutationFn: putDomainTags,
     onSuccess: (saved) => {
@@ -48,11 +58,12 @@ export function SiteTagsSettings() {
       } catch {
         /* The server reports invalid domains. */
       }
-      const existing = sites.find((s) => s.domain === host);
       save.mutate({
+        ...applyNote(
+          sites.find((s) => s.domain === host),
+          note,
+        ),
         domain: domain.trim(),
-        tags: [...(existing?.tags ?? []).filter((t) => t !== tag && t !== oppositeTag(tag)), tag],
-        dismissed: (existing?.dismissed ?? []).filter((t) => t !== tag),
       });
     }
   }
@@ -113,7 +124,7 @@ export function SiteTagsSettings() {
           inputMode="url"
           className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 text-base text-fg placeholder:text-muted sm:text-sm pointer-coarse:min-h-11"
         />
-        <Select label="Tag for new site" value={tag} onChange={setTag} items={SITE_TAGS} />
+        <Select label="Tag for new site" value={note} onChange={setNote} items={noteItems()} />
         <button
           type="submit"
           disabled={!domain.trim() || save.isPending || !query.data}
@@ -175,18 +186,10 @@ export function SiteTagsSettings() {
             <Select
               label={`Add tag to ${site.domain}`}
               value=""
-              onChange={(tag) => {
-                if (tag && !save.isPending)
-                  save.mutate({
-                    domain: site.domain,
-                    tags: toggleTag(site.tags, tag),
-                    dismissed: site.dismissed.filter((t) => t !== tag),
-                  });
+              onChange={(value) => {
+                if (value && !save.isPending) save.mutate(applyNote(site, value));
               }}
-              items={[
-                { value: "", label: "Add tag" },
-                ...SITE_TAGS.filter((t) => !site.tags.includes(t.value)),
-              ]}
+              items={[{ value: "", label: "Add tag" }, ...noteItems(site)]}
             />
           </div>
         </div>
@@ -201,6 +204,29 @@ export function SiteTagsSettings() {
       )}
     </div>
   );
+}
+
+/** A tag id, or "not:<tag>" for a dismissal ("No paywall") that overrides lists. */
+type Note = string;
+
+function applyNote(site: DomainTags | undefined, note: Note): DomainTags {
+  const tags = site?.tags ?? [];
+  const dismissed = site?.dismissed ?? [];
+  const domain = site?.domain ?? "";
+  if (note.startsWith("not:")) {
+    const tag = note.slice(4) as DomainTag;
+    return {
+      domain,
+      tags: tags.filter((t) => t !== tag),
+      dismissed: [...dismissed.filter((t) => t !== tag), tag],
+    };
+  }
+  const tag = note as DomainTag;
+  return {
+    domain,
+    tags: [...tags.filter((t) => t !== tag && t !== oppositeTag(tag)), tag],
+    dismissed: dismissed.filter((t) => t !== tag),
+  };
 }
 
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
@@ -240,7 +266,7 @@ function TagLists() {
                   href={list.source}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="underline decoration-line-strong underline-offset-2 hover:text-fg"
+                  className="relative underline decoration-line-strong underline-offset-2 hover:text-fg pointer-coarse:before:absolute pointer-coarse:before:-inset-x-2 pointer-coarse:before:-inset-y-3"
                 >
                   Source
                 </a>

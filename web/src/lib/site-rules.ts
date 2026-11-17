@@ -11,7 +11,14 @@ import type {
 } from "../gen/api";
 import { createDomainRule, deleteDomainRule, listDomainRules, putDomainTags } from "./api";
 import { invalidateResults } from "./ai";
-import { domainTagsQuery, resultTags, SITE_TAGS, tagAction, toggleTag } from "./site-tags";
+import {
+  dismissalDomain,
+  domainTagsQuery,
+  resultTags,
+  SITE_TAGS,
+  tagAction,
+  toggleTag,
+} from "./site-tags";
 import { usePrefs } from "./queries";
 
 export const RULE_ACTIONS: { value: DomainAction; label: string }[] = [
@@ -48,10 +55,11 @@ function preview(
   return results
     .map((result, i) => {
       const rule = matchingRule(result.host, byDomain)?.action;
-      const { tags, listTags } = resultTags(result, sites);
+      // listTags stay as the server sent them: every list match.
+      const { tags } = resultTags(result, sites);
       const action = rule ?? tagAction(tags, effects);
       return {
-        result: { ...result, rule, tags, listTags },
+        result: { ...result, rule, tags },
         action,
         tier: action === "pin" ? 0 : action === "lower" ? 2 : 1,
         key: (result.originalIndex ?? i) - (action === "raise" ? 4.5 : 0),
@@ -78,6 +86,18 @@ type Change = {
   tag?: DomainTag;
   candidates?: Result[];
 };
+function tagNotice(change: Change) {
+  const tag = change.tag ?? "";
+  const label = SITE_TAGS.find((t) => t.value === tag)?.label;
+  const dismissedNow = change.dismissed?.includes(tag);
+  const dismissedBefore = change.previousDismissed?.includes(tag);
+  if (change.undo) return `Restored tags for ${change.domain}`;
+  if (dismissedNow && !dismissedBefore) return `Dismissed ${label} for ${change.domain}`;
+  if (change.tags?.includes(tag)) return `Tagged ${change.domain} as ${label}`;
+  if (dismissedBefore) return `Showing ${label} from lists again for ${change.domain}`;
+  return `Removed ${label} tag from ${change.domain}`;
+}
+
 export function useSiteRules(searchKey: readonly unknown[], searchIdentity: string) {
   const qc = useQueryClient();
   const rulesQuery = useQuery(domainRulesQuery);
@@ -163,14 +183,7 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           identity: change.identity,
           text:
             change.tags !== undefined
-              ? change.undo
-                ? `Restored tags for ${change.domain}`
-                : change.dismissed?.includes(change.tag ?? "") &&
-                    !change.previousDismissed?.includes(change.tag ?? "")
-                  ? `Dismissed ${SITE_TAGS.find((t) => t.value === change.tag)?.label} for ${change.domain}`
-                  : change.tags.includes(change.tag ?? "")
-                    ? `Tagged ${change.domain} as ${SITE_TAGS.find((t) => t.value === change.tag)?.label}`
-                    : `Removed ${SITE_TAGS.find((t) => t.value === change.tag)?.label} tag from ${change.domain}`
+              ? tagNotice(change)
               : change.undo
                 ? `Restored the rule for ${change.domain}`
                 : `${change.action ? verb[change.action] : "Removed rule for"} ${change.domain}`,
@@ -213,20 +226,23 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
     pending: mutation.isPending || !rulesQuery.data || !tagsQuery.data,
     toggleTag: (result: Result, tag: DomainTag) => {
       // Unchecking a list's tag dismisses it where the list matched, so it
-      // stays off for that domain and its subdomains. Otherwise the owner's
-      // own tag on this host is toggled, which also clears a dismissal.
+      // stays off for that domain and its subdomains; checking it again
+      // removes that dismissal. Otherwise the owner's own tag on this host
+      // is toggled.
       const own = sites.find((s) => s.domain === result.host)?.tags ?? [];
-      const listed = own.includes(tag)
-        ? undefined
-        : resultTags(result, sites).listTags.find((t) => t.tag === tag);
-      const domain = listed?.domain ?? result.host;
+      const applied = own.includes(tag) ? undefined : resultTags(result, sites);
+      const listed = applied?.listTags.find((t) => t.tag === tag);
+      const restored = applied?.dismissed.some((t) => t.tag === tag)
+        ? dismissalDomain(result.host, tag, sites)
+        : undefined;
+      const domain = listed?.domain ?? restored ?? result.host;
       const site = sites.find((s) => s.domain === domain);
       const previousTags = site?.tags ?? [];
       const previousDismissed = site?.dismissed ?? [];
       if (rulesQuery.data && tagsQuery.data)
         mutation.mutate({
           domain,
-          tags: listed ? previousTags : toggleTag(previousTags, tag),
+          tags: listed || restored ? previousTags : toggleTag(previousTags, tag),
           previousTags,
           dismissed: listed
             ? [...previousDismissed, tag]

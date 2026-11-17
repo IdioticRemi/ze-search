@@ -990,15 +990,41 @@ test("a list tag shows its list, and unchecking it dismisses where the list matc
   expect(container.textContent).toContain("Dismissed Paywall for site5.com");
   // No longer lowered: back at its provider position.
   expect([...container.querySelectorAll("[data-result-link]")][5].textContent).toBe("Result 5");
-  await act(async () =>
-    checkbox().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
-  );
-  await act(async () =>
-    [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find((b) => b.textContent === "Undo")!
-      .click(),
-  );
+  // Checking it again removes the dismissal rather than adding an own tag.
+  await act(async () => checkbox().click());
   expect(putDomainTags).toHaveBeenLastCalledWith({ domain: "site5.com", tags: [], dismissed: [] });
+  expect(checkbox().getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).toContain("Showing Paywall from lists again for site5.com");
+});
+test("removing an own tag that a list also gives keeps the list's tag in the preview", async () => {
+  ruleResults();
+  qc.setQueryData(["domain-tags"], [{ domain: "site5.com", tags: ["paywall"], dismissed: [] }]);
+  const key = searchQuery(mocks.params).queryKey;
+  const page = qc.getQueryData<SearchResponse>(key)!;
+  qc.setQueryData(key, {
+    ...page,
+    results: page.results.map((r) =>
+      r.host === "site5.com"
+        ? {
+            ...r,
+            tags: ["paywall"],
+            listTags: [{ tag: "paywall", list: "bpc-paywalls", domain: "site5.com" }],
+          }
+        : r,
+    ),
+  });
+  vi.mocked(putDomainTags).mockImplementation(async (tags) => tags);
+  await render();
+  await openSiteMenu();
+  const checkbox = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((e) =>
+      e.textContent?.startsWith("Paywall"),
+    )!;
+  expect(checkbox().textContent).toBe("Paywall");
+  await act(async () => checkbox().click());
+  expect(putDomainTags).toHaveBeenCalledWith({ domain: "site5.com", tags: [], dismissed: [] });
+  expect(checkbox().getAttribute("aria-checked")).toBe("true");
+  expect(checkbox().textContent).toContain("Bypass Paywalls");
 });
 test.each([
   [undefined, false],

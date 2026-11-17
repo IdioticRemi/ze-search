@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -21,7 +20,6 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/provider"
-	"github.com/IdioticRemi/ze-search/internal/reputation"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
@@ -344,6 +342,7 @@ func (s *Server) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not load preferences")
 		return
 	}
+	p.TagLists = knownLists(p.TagLists)
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -383,17 +382,19 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			p.TagEffects[tag] = effect
 		}
 	}
-	lists := []string{}
-	for _, id := range p.TagLists {
-		if reputation.Get(id) == nil {
-			writeError(w, http.StatusBadRequest, "invalid_prefs", "unknown reputation list")
+	// A tab opened before lists existed sends no tagLists: keep the current
+	// choice rather than switching every list off.
+	var fields map[string]json.RawMessage
+	json.Unmarshal(raw, &fields)
+	if _, ok := fields["tagLists"]; !ok {
+		current, err := s.store.Prefs(r.Context(), s.userID(r))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "could not load preferences")
 			return
 		}
-		if !slices.Contains(lists, id) {
-			lists = append(lists, id)
-		}
+		p.TagLists = current.TagLists
 	}
-	p.TagLists = lists
+	p.TagLists = knownLists(p.TagLists)
 	if p.HomeArea != nil {
 		h := p.HomeArea
 		h.Label = strings.TrimSpace(h.Label)

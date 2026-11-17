@@ -298,6 +298,7 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 		collected := map[api.DomainTag]bool{}
 		dismissed := map[api.DomainTag]bool{}
 		var listed []api.ListTag
+		matched := map[string]bool{} // per list: the longest match wins
 		// Walk from the host towards its parents: the longest match wins.
 		for host := r.Host; host != ""; {
 			if a, ok := rules[host]; ok && action == "" {
@@ -310,7 +311,12 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 				dismissed[tag] = true
 			}
 			for _, l := range req.Lists {
-				if tag, ok := l.Tag(host); ok && !slices.ContainsFunc(listed, func(t api.ListTag) bool { return t.Tag == tag }) {
+				tag, ok := l.Tag(host)
+				if !ok || matched[l.Meta.ID] {
+					continue
+				}
+				matched[l.Meta.ID] = true
+				if !slices.ContainsFunc(listed, func(t api.ListTag) bool { return t.Tag == tag }) {
 					listed = append(listed, api.ListTag{Tag: tag, List: l.Meta.ID, Domain: host})
 				}
 			}
@@ -322,14 +328,15 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 		}
 		r.Rule = action
 		r.Tags = nil
-		r.ListTags = nil
+		// Every match is sent so the UI can re-apply the owner's rules when
+		// they change; web/src/lib/site-tags.ts resultTags mirrors this.
+		r.ListTags = listed
 		// The owner wins: their own tag, a dismissal on this domain or a
 		// parent, or the opposite tag (trusted vs unreliable) all drop a
 		// list's tag.
 		for _, t := range listed {
 			if !collected[t.Tag] && !dismissed[t.Tag] && !collected[oppositeTag[t.Tag]] {
 				collected[t.Tag] = true
-				r.ListTags = append(r.ListTags, t)
 			}
 		}
 		strongest := 0

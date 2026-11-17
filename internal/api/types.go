@@ -83,8 +83,9 @@ type Result struct {
 
 	Rule DomainAction `json:"rule,omitempty"`
 	Tags []DomainTag  `json:"tags,omitempty"`
-	// ListTags are the entries of Tags that come from a bundled list rather
-	// than the owner, with the list and the domain it matched.
+	// ListTags are the enabled bundled lists' matches for this site (each
+	// list's longest match, one per tag), before the owner's tags and
+	// dismissals are applied. Tags holds the outcome.
 	ListTags []ListTag `json:"listTags,omitempty"`
 	// OriginalIndex lets optimistic rule changes use the same page positions as the server.
 	OriginalIndex *int `json:"originalIndex,omitempty"`

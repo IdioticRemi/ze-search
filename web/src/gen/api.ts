@@ -87,8 +87,9 @@ export interface Result {
   rule?: DomainAction;
   tags?: DomainTag[];
   /**
-   * ListTags are the entries of Tags that come from a bundled list rather
-   * than the owner, with the list and the domain it matched.
+   * ListTags are the enabled bundled lists' matches for this site (each
+   * list's longest match, one per tag), before the owner's tags and
+   * dismissals are applied. Tags holds the outcome.
    */
   listTags?: ListTag[];
   /**

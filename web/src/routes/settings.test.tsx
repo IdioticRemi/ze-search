@@ -419,6 +419,36 @@ test("failed tag saves preserve the existing site notes", async () => {
     { domain: "example.com", tags: ["trusted"], dismissed: [] },
   ]);
 });
+test("a dismissal can be added for a site that lists tag", async () => {
+  qc.setQueryData(["domain-tags"], []);
+  vi.mocked(putDomainTags).mockImplementation(async (input) => ({ ...input, domain: "rt.com" }));
+  await render();
+  const input = container.querySelector<HTMLInputElement>("#tag-domain")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "rt.com",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Tag for new site"]')!.click(),
+  );
+  const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+  // Only tags a bundled list gives can be dismissed.
+  expect(options.map((o) => o.textContent)).not.toContain("No paywall");
+  await act(async () => options.find((e) => e.textContent === "Not unreliable")!.click());
+  await act(async () =>
+    input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+  expect(putDomainTags).toHaveBeenCalledWith(
+    { domain: "rt.com", tags: [], dismissed: ["unreliable"] },
+    expect.anything(),
+  );
+  expect(
+    container.querySelector('[aria-label="Remove Not unreliable from rt.com"]'),
+  ).not.toBeNull();
+});
 test("reputation lists are off by default and switch individually", async () => {
   await render();
   const toggle = () =>

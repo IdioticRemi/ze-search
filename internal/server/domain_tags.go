@@ -79,6 +79,18 @@ func (s *Server) handleListTagLists(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// knownLists drops duplicates and ids this build doesn't bundle (a list
+// removed in a later version), so saving prefs never fails because of them.
+func knownLists(ids []string) []string {
+	out := []string{}
+	for _, id := range ids {
+		if reputation.Get(id) != nil && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // enabledLists resolves the owner's list ids, skipping lists that a newer
 // build no longer bundles.
 func enabledLists(ids []string) []*reputation.List {

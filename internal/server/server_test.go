@@ -363,14 +363,22 @@ func TestReputationLists(t *testing.T) {
 		t.Fatalf("lists=%+v", lists)
 	}
 	for _, tt := range []struct {
-		body string
-		code int
+		body  string
+		code  int
+		lists string
 	}{
-		{`{"language":"auto","tagLists":["nope"]}`, 400},
-		{`{"language":"auto","tagLists":"bpc-paywalls"}`, 400},
+		{`{"language":"auto","tagLists":"bpc-paywalls"}`, 400, ""},
+		// Ids a later build no longer bundles are dropped, not an error.
+		{`{"language":"auto","tagLists":["nope","bpc-paywalls","bpc-paywalls"]}`, 200, "bpc-paywalls"},
+		// A tab from before lists existed keeps the current choice.
+		{`{"language":"auto"}`, 200, "bpc-paywalls"},
+		{`{"language":"auto","tagLists":[]}`, 200, ""},
 	} {
-		if w := do(h, "PUT", "/api/prefs", tt.body, sameOriginHdr); w.Code != tt.code {
-			t.Errorf("%s: %d", tt.body, w.Code)
+		w := do(h, "PUT", "/api/prefs", tt.body, sameOriginHdr)
+		var p api.Prefs
+		json.Unmarshal(w.Body.Bytes(), &p)
+		if w.Code != tt.code || (tt.code == 200 && strings.Join(p.TagLists, ",") != tt.lists) {
+			t.Errorf("%s: %d %v", tt.body, w.Code, p.TagLists)
 		}
 	}
 	search := func() api.Result {
@@ -391,8 +399,8 @@ func TestReputationLists(t *testing.T) {
 	}{
 		{"off by default", "", "", "", 0},
 		{"both lists", `["bpc-paywalls","wikipedia-rsp","bpc-paywalls"]`, "", "paywall,trusted", 2},
-		{"dismissed", "", `{"domain":"nytimes.com","tags":[],"dismissed":["paywall"]}`, "trusted", 1},
-		{"owner tag", "", `{"domain":"nytimes.com","tags":["paywall"],"dismissed":[]}`, "paywall,trusted", 1},
+		{"dismissed", "", `{"domain":"nytimes.com","tags":[],"dismissed":["paywall"]}`, "trusted", 2},
+		{"owner tag", "", `{"domain":"nytimes.com","tags":["paywall"],"dismissed":[]}`, "paywall,trusted", 2},
 		{"turned off", `[]`, `{"domain":"nytimes.com","tags":[],"dismissed":[]}`, "", 0},
 	} {
 		if tt.prefs != "" {
