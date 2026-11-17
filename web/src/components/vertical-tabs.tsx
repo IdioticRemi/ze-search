@@ -1,12 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
-import { VERTICALS } from "../lib/verticals";
+import { VERTICALS, supportsLens } from "../lib/verticals";
 
 type Tab = { id: string; label: string; time: boolean };
 
 export function VerticalTabs({
   q,
   time,
+  lens,
   active,
   available,
   hidden,
@@ -14,6 +15,7 @@ export function VerticalTabs({
 }: {
   q: string;
   time?: string;
+  lens?: string;
   active: string;
   available: readonly string[];
   hidden: readonly string[];
@@ -43,6 +45,7 @@ export function VerticalTabs({
           search={{
             q,
             time: v.time ? time : undefined,
+            lens: supportsLens(v.id) ? lens : undefined,
             type: v.id === "web" ? undefined : (v.id as (typeof VERTICALS)[number]["id"]),
           }}
           aria-current={v.id === active ? "page" : undefined}

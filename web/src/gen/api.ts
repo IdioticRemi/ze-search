@@ -16,6 +16,7 @@ export type ResultKind = string;
 export const ResultKindWeb: ResultKind = "web";
 export const ResultKindImage: ResultKind = "image";
 export const ResultKindPlace: ResultKind = "place";
+export const ResultKindVideo: ResultKind = "video";
 /**
  * Vertical is a kind of search. The empty value means web.
  */
@@ -23,6 +24,8 @@ export type Vertical = string;
 export const VerticalWeb: Vertical = "web";
 export const VerticalImages: Vertical = "images";
 export const VerticalMaps: Vertical = "maps";
+export const VerticalNews: Vertical = "news";
+export const VerticalVideos: Vertical = "videos";
 export interface VerticalsResponse {
   verticals: Vertical[];
 }
@@ -63,6 +66,16 @@ export interface ImageInfo {
   format?: string;
 }
 /**
+ * VideoInfo describes a video on Result.URL. Thumbnail is a signed same-origin
+ * proxy URL in API responses. Empty strings and zero numbers mean unknown.
+ */
+export interface VideoInfo {
+  thumbnail?: string;
+  durationSec?: number /* int */;
+  author?: string;
+  views?: number /* int64 */;
+}
+/**
  * Source records which provider (and, for meta-engines, which upstream
  * engines) produced a result. Duplicates merged across providers keep all
  * their sources.
@@ -83,6 +96,7 @@ export interface Result {
   displayUrl: string;
   snippet: string;
   published?: string /* RFC3339 */;
+  publisher?: string;
   sources: Source[];
   rule?: DomainAction;
   tags?: DomainTag[];
@@ -101,6 +115,7 @@ export interface Result {
    */
   image?: ImageInfo;
   place?: PlaceInfo;
+  video?: VideoInfo;
 }
 export interface Link {
   title: string;
@@ -210,6 +225,15 @@ export const TagEffectLabel: TagEffect = "label";
 export const TagEffectLower: TagEffect = "lower";
 export const TagEffectHide: TagEffect = "hide";
 export const TagEffectRaise: TagEffect = "raise";
+export interface Lens {
+  id: number /* int64 */;
+  name: string;
+  domains: string[];
+}
+export interface LensInput {
+  name: string;
+  domains: string[];
+}
 /**
  * DomainTags are the owner's tags for one domain. Dismissed tags suppress
  * the same tag from every bundled list for the domain and its subdomains.

@@ -19,6 +19,7 @@ import type { InstantAnswer, InstantContext } from "../lib/instant";
 import { convert, describeQuery, type CurrencyQuery } from "../lib/instant/currency";
 import { linkProps } from "../lib/links";
 import { Favicon } from "./favicon";
+import type { VerticalId } from "../lib/verticals";
 
 /** Upstream engines that returned this result, across all providers. */
 function engines(r: Result): string[] {
@@ -30,11 +31,13 @@ export function ResultItem({
   query,
   favicons,
   newTab,
+  news = false,
 }: {
   result: Result;
   query: string;
   favicons: boolean;
   newTab: boolean;
+  news?: boolean;
 }) {
   const [showSources, setShowSources] = useState(false);
   const sourcesId = useId();
@@ -59,7 +62,14 @@ export function ResultItem({
       <div className="relative">
         <div className="mb-1 flex min-w-0 items-center gap-2 text-[0.8125rem] leading-[1.125rem]">
           <Favicon host={result.host} enabled={favicons} size="sm" />
-          <span className="min-w-0 truncate font-medium text-fg-soft">{result.host}</span>
+          <span className="min-w-0 truncate font-medium text-fg-soft">
+            {news ? result.publisher || result.host : result.host}
+          </span>
+          {news && published && (
+            <span className="shrink-0 text-muted">
+              {"\u00b7"} {published}
+            </span>
+          )}
           <SiteTags tags={result.tags} />
           {result.rule &&
             result.rule !== "block" &&
@@ -76,7 +86,7 @@ export function ResultItem({
                 </span>
               );
             })()}
-          {path && <span className="min-w-0 flex-1 truncate text-muted">{path}</span>}
+          {!news && path && <span className="min-w-0 flex-1 truncate text-muted">{path}</span>}
           {src.length > 1 && (
             <button
               type="button"
@@ -106,9 +116,9 @@ export function ResultItem({
           via {src.join(" · ")}
         </p>
       )}
-      {(result.snippet || published) && (
+      {(result.snippet || (!news && published)) && (
         <p className="mt-1 line-clamp-3 text-base leading-[1.5625rem] text-fg-soft">
-          {published && <span className="text-muted">{published} — </span>}
+          {!news && published && <span className="text-muted">{published} — </span>}
           {highlight(result.snippet, query).map((s, i) =>
             s.hit ? (
               <b key={i} className="font-semibold text-mark">
@@ -431,11 +441,15 @@ export function SourcesFailure({
 export function Pager({
   q,
   time,
+  lens,
   prev,
   next,
+  type,
 }: {
   q: string;
   time?: string;
+  type?: VerticalId;
+  lens?: string;
   prev?: string;
   next?: string;
 }) {
@@ -445,14 +459,14 @@ export function Pager({
   return (
     <nav aria-label="Pagination" className="flex items-center justify-between gap-3">
       {prev ? (
-        <Link to="/search" search={{ q, time, page: prev }} className={cls} rel="prev">
+        <Link to="/search" search={{ q, time, type, lens, page: prev }} className={cls} rel="prev">
           <ArrowLeft aria-hidden className="size-4" /> Previous
         </Link>
       ) : (
         <span />
       )}
       {next && (
-        <Link to="/search" search={{ q, time, page: next }} className={cls} rel="next">
+        <Link to="/search" search={{ q, time, type, lens, page: next }} className={cls} rel="next">
           Next <ArrowRight aria-hidden className="size-4" />
         </Link>
       )}
@@ -464,25 +478,27 @@ export function ErrorState({
   title = "Search is unavailable right now",
   message,
   onRetry,
-  retrying,
+  retrying = false,
 }: {
   title?: string;
   message: string;
-  onRetry: () => void;
-  retrying: boolean;
+  onRetry?: () => void;
+  retrying?: boolean;
 }) {
   return (
     <div role="alert" className="rounded-xl border border-line bg-surface px-5 py-6">
       <p className="font-medium text-fg">{title}</p>
       <p className="mt-1 text-sm text-muted">{message}</p>
-      <button
-        type="button"
-        onClick={onRetry}
-        disabled={retrying}
-        className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60 pointer-coarse:min-h-11"
-      >
-        <RotateCw aria-hidden className={`size-4 ${retrying ? "animate-spin" : ""}`} /> Try again
-      </button>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={retrying}
+          className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60 pointer-coarse:min-h-11"
+        >
+          <RotateCw aria-hidden className={`size-4 ${retrying ? "animate-spin" : ""}`} /> Try again
+        </button>
+      )}
     </div>
   );
 }

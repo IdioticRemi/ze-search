@@ -28,15 +28,40 @@ func (s *Server) handleListDomainTags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutDomainTags(w http.ResponseWriter, r *http.Request) {
-	var in api.DomainTags
-	if err := decodeJSON(r, &in); err != nil {
+	var body struct {
+		api.DomainTags
+		// Absent from tabs opened before lists existed.
+		Dismissed *[]api.DomainTag `json:"dismissed"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
+	in := body.DomainTags
 	in.Domain = normalizeDomainInput(in.Domain)
 	if in.Domain == "" {
 		writeError(w, http.StatusBadRequest, "invalid_domain", "enter a domain like example.com")
 		return
+	}
+	if body.Dismissed != nil {
+		in.Dismissed = *body.Dismissed
+	} else {
+		// Keep the stored dismissals rather than silently clearing them,
+		// except for a tag the owner now sets.
+		sites, err := s.store.DomainTags(r.Context(), s.userID(r))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "could not load site tags")
+			return
+		}
+		for _, site := range sites {
+			if site.Domain == in.Domain {
+				for _, tag := range site.Dismissed {
+					if !slices.Contains(in.Tags, tag) {
+						in.Dismissed = append(in.Dismissed, tag)
+					}
+				}
+			}
+		}
 	}
 	for _, tag := range slices.Concat(in.Tags, in.Dismissed) {
 		if !validTagEffect(tag, api.TagEffectLabel) {

@@ -93,6 +93,7 @@ This reverses the earlier decision against a `?` trigger, at the owner's
 request.
 
 **How answers are triggered:**
+
 - A query ending in `?` gets an AI answer automatically, as on Kagi. The
   `aiOnQuestion` pref (on by default) turns this off.
 - Other queries can use **Ask AI** on the results page, or the `!ai` bang,
@@ -100,6 +101,7 @@ request.
 - There is still no automatic AI for ordinary queries.
 
 **How answers are built:**
+
 - They are grounded only on the top 8 results of the same cached search the
   page shows, so asking AI costs no extra upstream search.
 - They stream over SSE (`GET /api/ai/answer`).
@@ -141,7 +143,6 @@ Plan debated with GPT-6.1 Sol before implementation.
 - **Viewer is a modal driven by the URL** (`img`, `ip`), so Back closes it on
   Android and deep links work; only the open image's original is fetched.
 - **AVIF isn't proxied yet**: it can't be validated as cheaply as the others.
-
 
 ## 2026-11-16: Instant answers are computed in the browser
 
@@ -235,17 +236,38 @@ final country label from a descriptive title as an exact-name fallback; it
 never guesses an ISO code or performs another lookup. Unknown countries stay
 visible. The home lookup runs only on Find, with manual retries.
 
+## 2026-11-17: Lenses use rewrite plus post-filter
+
+A saved lens appends site operators so engines search the selected sites, then
+filters result hosts on copies after the shared cache so the scope is guaranteed.
+Site rules and tags still apply. Existing site operators skip the rewrite;
+unscoped answers, infoboxes and local cards are omitted during lens searches.
+The display query stays separate from provider text. Unknown lenses fail closed.
+
+The nine-request SearXNG experiment tied bare OR and pipe at 30 surviving
+results each, versus 27 with parentheses. Bare OR is the simpler tied winner.
+The other six requests returned zero while engines reported CAPTCHA/rate limits;
+these numbers do not establish a general engine-quality difference. No retries.
+Rewrites over 900 bytes fall back to post-filtering rather than truncating sites.
+Lenses stay in creation order; Maps drops the scope, and new searches from home
+start unscoped.
+
+Lens IDs use SQLite AUTOINCREMENT: a deleted lens URL must stay invalid, even
+after another lens is created. Plain INTEGER PRIMARY KEY can reuse deleted IDs
+and silently change that URL's scope. Engine corrections and related searches
+have the injected site suffix removed on copies; ambiguous site syntax is omitted.
+
 ## 2026-11-17: Bundled reputation lists: Wikipedia RSP and Bypass Paywalls Clean
 
 Chosen by the owner after the research on #18. Both are embedded, regenerated
 by hand with `tools/reputation-update`, never fetched at runtime and off by
 default.
 
-- **Wikipedia perennial sources** (CC BY-SA 4.0). Only *deprecated* or
-  *blacklisted* becomes Unreliable, and *generally reliable* becomes Trusted.
-  *Generally unreliable* is left untagged on purpose: it means "don't cite on
+- **Wikipedia perennial sources** (CC BY-SA 4.0). Only _deprecated_ or
+  _blacklisted_ becomes Unreliable, and _generally reliable_ becomes Trusted.
+  _Generally unreliable_ is left untagged on purpose: it means "don't cite on
   Wikipedia" and covers YouTube, Reddit, IMDb and Wikipedia itself, which a
-  "hide unreliable" effect would otherwise hide. *No consensus*, path-scoped
+  "hide unreliable" effect would otherwise hide. _No consensus_, path-scoped
   entries (`dw.com/en`) and domains whose rows disagree (Fox News, The
   Guardian) are dropped. The derived file is CC BY-SA, separate from our code.
 - **Bypass Paywalls Clean** `sites.js` (MIT) as Paywall. It lists sites the
@@ -258,5 +280,8 @@ default.
   owner-only: no maintained list has a usable licence.
 
 The owner always wins: their tags are kept, an opposite owner tag suppresses
-a list's tag, and a dismissal (a `dismissed` row in `domain_tags`)
-suppresses the tag from every list for the domain and its subdomains.
+a list's tag, and a dismissal suppresses the tag from every list for the
+domain and its subdomains. Dismissals live in their own table,
+`domain_tag_dismissals`: a binary from before lists reads every `domain_tags`
+row as an owner tag, so a rollback would otherwise turn "not trusted" into
+"trusted".

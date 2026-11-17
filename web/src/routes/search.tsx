@@ -5,13 +5,15 @@ import { verticalsQuery } from "../lib/available-verticals";
 import { HomeAreaHint, PlaceItem, PlacesEmpty } from "../components/places";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { useHiddenTabs } from "../lib/device";
-import { VERTICALS } from "../lib/verticals";
+import { VERTICALS, supportsLens, type VerticalId } from "../lib/verticals";
+import { LensEmpty, SearchAllSites } from "../components/lens-state";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Clock, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
+import { VideoResults } from "../components/videos";
 import { ImageResults } from "../components/images";
 import { aiConfigQuery, aiEvidence, isQuestion } from "../lib/ai";
 import { Select } from "../components/select";
@@ -33,7 +35,7 @@ import { SearchBox } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
-import { prefsQuery, ratesQuery, searchQuery, usePrefs } from "../lib/queries";
+import { lensesQuery, prefsQuery, ratesQuery, searchQuery, usePrefs } from "../lib/queries";
 import { searchRoute } from "../router";
 import { useSiteRules } from "../lib/site-rules";
 import { SiteMenuProvider } from "../components/site-menu";
@@ -72,8 +74,13 @@ export function SearchPage() {
   const navigate = useNavigate();
   const prefs = usePrefs();
   const { q, time, page, type } = params;
+  const lens = supportsLens(type ?? "web") ? params.lens : undefined;
+  const lenses = useQuery(lensesQuery);
+  const activeLens = lenses.data?.find((item) => String(item.id) === lens);
   const images = type === "images";
+  const videos = type === "videos";
   const maps = type === "maps";
+  const web = !type || type === "web";
   const available = useAvailableVerticals();
   const availability = useQuery(verticalsQuery);
   const hidden = useHiddenTabs();
@@ -85,7 +92,7 @@ export function SearchPage() {
   // null means a decision still needs data. Any definitive negative releases
   // results immediately; explicit requests don't depend on automatic prefs.
   const explicit = params.ai === "1";
-  const wantsAI = !images && !maps && !page && (explicit || isQuestion(q));
+  const wantsAI = web && !page && (explicit || isQuestion(q));
   const configKnown = aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
   const autoAllowed = prefsQ.data?.aiOnQuestion;
   const decision =
@@ -98,7 +105,7 @@ export function SearchPage() {
         : null;
   // Freeze the automatic reservation for this displayed search. Background
   // recovery must not insert a panel above results already on screen.
-  const decisionKey = JSON.stringify([q, time, page, params.ai, type]);
+  const decisionKey = JSON.stringify([q, time, page, params.ai, type, lens]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
     setPanel({ key: decisionKey, decision, asked: false });
@@ -106,15 +113,18 @@ export function SearchPage() {
     setPanel({ ...panel, decision });
   }
   const aiDecided = panel.decision !== null;
-  const showAI = aiReady && !images && !maps && !page && (panel.decision === true || panel.asked);
+  const showAI = aiReady && web && !page && (panel.decision === true || panel.asked);
 
   const query = useQuery({
-    ...searchQuery({ q, page: maps ? undefined : page, time: maps ? undefined : time, type }),
-    enabled: q.trim() !== "" && !images,
-    placeholderData: keepPreviousData,
+    ...searchQuery({ q, page: maps ? undefined : page, time: maps ? undefined : time, type, lens }),
+    enabled: q.trim() !== "" && !images && !videos,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey.at(-1) === (lens ?? "") ? keepPreviousData(previous) : undefined,
   });
-  const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
-  const siteRules = useSiteRules(searchQuery({ q, page, time }).queryKey, decisionKey);
+  const { data: cachedData, error, isPending, isFetching, isPlaceholderData, refetch } = query;
+  const invalidLens = error instanceof ApiError && error.code === "invalid_lens";
+  const data = invalidLens ? undefined : cachedData;
+  const siteRules = useSiteRules(searchQuery({ q, page, time, type, lens }).queryKey, decisionKey);
   // Keep the displayed infobox and its disclosure stable during background refreshes.
   const hasData = !!data && !isPlaceholderData;
   const [info, setInfo] = useState({
@@ -125,21 +135,21 @@ export function SearchPage() {
   if (info.key !== decisionKey || (!info.loaded && hasData)) {
     setInfo({ key: decisionKey, loaded: hasData, box: hasData ? data.infobox : undefined });
   }
-  const infobox = info.key === decisionKey ? info.box : undefined;
+  const infobox = web && info.key === decisionKey ? info.box : undefined;
   const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
   // Computed during render, so the card is in the first paint above the skeletons.
   const local = useMemo(() => {
-    if (images || maps || page || hasBang(q)) return null;
+    if (!web || page || lens || hasBang(q)) return null;
     const ctx = deviceContext();
     const answer = instantAnswer(q, ctx);
     return { ctx, answer, currency: answer ? null : currencyCandidate(q) };
-  }, [q, images, maps, page]);
+  }, [q, web, page, lens]);
   const instant = local?.answer ?? null;
   // Rates are only requested for a currency query, and never with the setting off.
   const currencyOn = prefsQ.data?.currencyRates;
   const currency = currencyOn === false ? null : (local?.currency ?? null);
   const ratesQ = useQuery({ ...ratesQuery, enabled: !!currency && currencyOn === true });
-  const isLocal = !images && !maps && !page && !showAI && params.ai !== "1" && localIntent(q);
+  const isLocal = !lens && web && !page && !showAI && params.ai !== "1" && localIntent(q);
   const lookup = isLocal && prefsQ.data?.placesInWeb === true && available.includes("maps");
   const reservePlaces =
     isLocal &&
@@ -192,7 +202,7 @@ export function SearchPage() {
             <Logo />
           </div>
           <div className="min-w-0 flex-1 md:max-w-[44rem]">
-            <SearchBox key={q} initial={q} type={type} />
+            <SearchBox key={q} initial={q} type={type} lens={lens} />
           </div>
           <div className="ml-auto">
             <SettingsLink />
@@ -207,6 +217,7 @@ export function SearchPage() {
             <VerticalTabs
               q={q}
               time={time}
+              lens={lens}
               active={type ?? "web"}
               available={available}
               hidden={hidden}
@@ -218,7 +229,7 @@ export function SearchPage() {
                 onChange={(v) =>
                   void navigate({
                     to: "/search",
-                    search: { q, time: v === "any" ? undefined : v, type },
+                    search: { q, time: v === "any" ? undefined : v, type, lens },
                   })
                 }
                 items={TIME_OPTIONS}
@@ -230,7 +241,29 @@ export function SearchPage() {
                 }
               />
             )}
-            {aiReady && !images && !maps && !showAI && !page && data && data.results.length > 0 && (
+            {supportsLens(type ?? "web") && !!lenses.data?.length && (
+              <Select
+                label="Lens"
+                value={lens ?? "all"}
+                onChange={(value) =>
+                  void navigate({
+                    to: "/search",
+                    search: { q, time, type, lens: value === "all" ? undefined : value },
+                  })
+                }
+                items={[
+                  { value: "all", label: "All sites" },
+                  ...lenses.data.map((item) => ({ value: String(item.id), label: item.name })),
+                ]}
+                triggerClassName={
+                  lens
+                    ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                    : "text-fg-soft"
+                }
+              />
+            )}
+            {lens && <SearchAllSites q={q} time={time} type={type} />}
+            {aiReady && web && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
                 onClick={() => setPanel((p) => ({ ...p, asked: true }))}
@@ -250,10 +283,20 @@ export function SearchPage() {
           {images ? (
             <ImageResults
               q={q}
+              lens={lens}
+              lensName={activeLens?.name}
               time={time}
               img={params.img}
               ip={params.ip}
               newTab={prefs.openInNewTab}
+            />
+          ) : videos ? (
+            <VideoResults
+              key={JSON.stringify([q, time])}
+              q={q}
+              time={time}
+              newTab={prefs.openInNewTab}
+              favicons={prefs.favicons}
             />
           ) : (
             <>
@@ -279,8 +322,8 @@ export function SearchPage() {
 
               {showAI && (
                 <AIAnswer
-                  key={JSON.stringify([q, time, aiConfig?.model, evidence])}
-                  params={{ q, time }}
+                  key={JSON.stringify([q, time, lens, aiConfig?.model, evidence])}
+                  params={{ q, time, lens }}
                   ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
                   evidence={evidence}
                   favicons={prefs.favicons}
@@ -331,8 +374,9 @@ export function SearchPage() {
 
                 {error && !data && aiDecided && (
                   <ErrorState
+                    title={invalidLens ? "This lens is unavailable" : undefined}
                     message={errMsg}
-                    onRetry={() => void refetch()}
+                    onRetry={invalidLens ? undefined : () => void refetch()}
                     retrying={isFetching}
                   />
                 )}
@@ -344,7 +388,7 @@ export function SearchPage() {
                         Did you mean{" "}
                         <Link
                           to="/search"
-                          search={{ q: data.corrections[0], time }}
+                          search={{ q: data.corrections[0], time, type, lens }}
                           className="font-medium text-link italic hover:underline"
                         >
                           {data.corrections[0]}
@@ -354,7 +398,7 @@ export function SearchPage() {
                     )}
 
                     {/* SearXNG's calculator, unit and currency plugins would repeat it. */}
-                    {!instant && !currency && data.answers.length > 0 && (
+                    {web && !instant && !currency && data.answers.length > 0 && (
                       <AnswerCard answers={data.answers} />
                     )}
 
@@ -373,6 +417,8 @@ export function SearchPage() {
                           </a>
                           .
                         </p>
+                      ) : lens ? (
+                        <LensEmpty q={q} time={time} name={activeLens?.name ?? "this lens"} />
                       ) : maps ? (
                         data.hint === "home_area_required" ? (
                           <HomeAreaHint />
@@ -380,7 +426,7 @@ export function SearchPage() {
                           <PlacesEmpty q={q} />
                         )
                       ) : (
-                        <EmptyState q={q} hasTime={!!time} hasPage={!!page} />
+                        <EmptyState type={type} q={q} time={time} hasPage={!!page} />
                       )
                     ) : (
                       data.results.map((r) =>
@@ -391,6 +437,7 @@ export function SearchPage() {
                             key={r.id}
                             result={r}
                             query={q}
+                            news={type === "news"}
                             favicons={prefs.favicons}
                             newTab={prefs.openInNewTab}
                           />
@@ -408,7 +455,7 @@ export function SearchPage() {
                             <li key={s}>
                               <Link
                                 to="/search"
-                                search={{ q: s, time }}
+                                search={{ q: s, time, type, lens }}
                                 className="inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
                               >
                                 {s}
@@ -419,7 +466,16 @@ export function SearchPage() {
                       </section>
                     )}
 
-                    {!maps && <Pager q={q} time={time} prev={data.prev} next={data.next} />}
+                    {!maps && (
+                      <Pager
+                        type={type}
+                        q={q}
+                        time={time}
+                        lens={lens}
+                        prev={data.prev}
+                        next={data.next}
+                      />
+                    )}
                     {(data.results.length > 0 || data.hidden > 0) && (
                       <DegradedNote items={data.degraded} />
                     )}
@@ -430,7 +486,7 @@ export function SearchPage() {
             </>
           )}
         </div>
-        {(infobox || webPlaces.visible) && !images && !maps && (
+        {(infobox || webPlaces.visible) && web && (
           <aside className="hidden w-80 shrink-0 pt-14 xl:block">
             <div className="sticky top-24 space-y-6">
               {webPlaces.visible && placeCard}
@@ -443,7 +499,17 @@ export function SearchPage() {
   );
 }
 
-function EmptyState({ q, hasTime, hasPage }: { q: string; hasTime: boolean; hasPage: boolean }) {
+function EmptyState({
+  q,
+  time,
+  hasPage,
+  type,
+}: {
+  q: string;
+  time?: string;
+  hasPage: boolean;
+  type?: VerticalId;
+}) {
   return (
     <div className="py-6">
       <p className="text-fg">
@@ -451,9 +517,9 @@ function EmptyState({ q, hasTime, hasPage }: { q: string; hasTime: boolean; hasP
         <span className="font-semibold">“{q}”</span>
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
-        {hasTime && (
+        {time && (
           <li>
-            <Link to="/search" search={{ q }} className="text-link hover:underline">
+            <Link to="/search" search={{ q, type }} className="text-link hover:underline">
               Search any time
             </Link>{" "}
             instead of the selected range.
@@ -461,6 +527,13 @@ function EmptyState({ q, hasTime, hasPage }: { q: string; hasTime: boolean; hasP
         )}
         <li>Try fewer or more general words.</li>
         <li>Check the spelling.</li>
+        {type === "news" && (
+          <li>
+            <Link to="/search" search={{ q, time }} className="text-link hover:underline">
+              Search Web
+            </Link>
+          </li>
+        )}
       </ul>
     </div>
   );

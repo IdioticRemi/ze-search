@@ -7,7 +7,11 @@ import (
 )
 
 func (s *Store) DomainTags(ctx context.Context, userID int64) ([]api.DomainTags, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT domain, tag, dismissed FROM domain_tags WHERE user_id = ? ORDER BY domain, tag`, userID)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT domain, tag, 0 FROM domain_tags WHERE user_id = ?
+		UNION ALL
+		SELECT domain, tag, 1 FROM domain_tag_dismissals WHERE user_id = ?
+		ORDER BY 1, 2`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -41,12 +45,12 @@ func (s *Store) SetDomainTags(ctx context.Context, userID int64, in api.DomainTa
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM domain_tags WHERE user_id = ? AND domain = ?`, userID, in.Domain); err != nil {
-		return err
-	}
-	for dismissed, tags := range [][]api.DomainTag{in.Tags, in.Dismissed} {
-		for _, tag := range tags {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO domain_tags (user_id, domain, tag, dismissed) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, domain, tag) DO NOTHING`, userID, in.Domain, tag, dismissed == 1); err != nil {
+	for i, table := range []string{"domain_tags", "domain_tag_dismissals"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id = ? AND domain = ?`, userID, in.Domain); err != nil {
+			return err
+		}
+		for _, tag := range [][]api.DomainTag{in.Tags, in.Dismissed}[i] {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (user_id, domain, tag) VALUES (?, ?, ?) ON CONFLICT (user_id, domain, tag) DO NOTHING`, userID, in.Domain, tag); err != nil {
 				return err
 			}
 		}

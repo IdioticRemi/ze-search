@@ -244,6 +244,7 @@ var (
 	bpcGroupRe   = regexp.MustCompile(`\bgroup:\s*\[([^\]]*)\]`)
 	bpcStringRe  = regexp.MustCompile(`"([^"]+)"`)
 	bpcExtraRe   = regexp.MustCompile(`(?s)\bdefaultSites\[[^\]]+\]\s*=\s*\{(.*?)\n  \};`)
+	bpcAssignRe  = regexp.MustCompile(`\bdefaultSites\[[^\]]+\]\s*=\s*\{`)
 	bpcVersionRe = regexp.MustCompile(`"version":\s*"([^"]+)"`)
 )
 
@@ -262,7 +263,12 @@ func parseBPC(js string) (map[string]api.DomainTag, error) {
 		return nil, errors.New("vendor section marker not found")
 	}
 	regions := []string{js[:end]}
-	for _, m := range bpcExtraRe.FindAllStringSubmatch(js[end:], -1) {
+	extra := bpcExtraRe.FindAllStringSubmatch(js[end:], -1)
+	// A reformatted block would slip past the regex and drop its sites.
+	if want := len(bpcAssignRe.FindAllStringIndex(js[end:], -1)); len(extra) != want {
+		return nil, fmt.Errorf("parsed %d of %d defaultSites[...] blocks; the layout changed", len(extra), want)
+	}
+	for _, m := range extra {
 		regions = append(regions, m[1])
 	}
 	out := map[string]api.DomainTag{}

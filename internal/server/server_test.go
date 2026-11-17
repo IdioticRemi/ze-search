@@ -34,16 +34,18 @@ import (
 )
 
 type fakeProvider struct {
-	calls int
-	maps  bool
-	last  provider.Query
+	calls       int
+	maps        bool
+	last        provider.Query
+	corrections []string
+	suggestions []string
 }
 
 func (f *fakeProvider) Verticals() []provider.Vertical {
 	if f.maps {
 		return []provider.Vertical{provider.VerticalWeb, provider.VerticalMaps}
 	}
-	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages}
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalNews, provider.VerticalVideos}
 }
 
 func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Response, error) {
@@ -54,6 +56,13 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 			{ID: "far", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 0, Lon: 0}},
 			{ID: "second", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 51.1, Lon: 3.72}},
 			{ID: "first", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 51.05, Lon: 3.72}},
+		}}, nil
+	}
+	if q.Vertical == provider.VerticalVideos {
+		return &provider.Response{Results: []api.Result{
+			{ID: "v1", Kind: api.ResultKindVideo, Title: "Video", URL: "https://a.example.com/watch?v=A", Host: "a.example.com", Video: &api.VideoInfo{Thumbnail: "https://img.example.com/t.png"}},
+			{ID: "v2", Kind: api.ResultKindVideo, Title: "Blocked", URL: "https://blocked.org/watch?v=B", Host: "blocked.org", Video: &api.VideoInfo{Thumbnail: "https://img.example.com/b.png"}},
+			{ID: "v3", Kind: api.ResultKindVideo, Title: "No thumbnail", URL: "https://a.example.com/watch?v=C", Host: "a.example.com", Video: &api.VideoInfo{}},
 		}}, nil
 	}
 	if q.Vertical == provider.VerticalImages {
@@ -71,6 +80,8 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 		}}, nil
 	}
 	return &provider.Response{
+		Corrections: f.corrections,
+		Suggestions: f.suggestions,
 		Results: []api.Result{
 			{ID: "1", Kind: api.ResultKindWeb, Title: "A", URL: "https://a.example.com/", Host: "a.example.com"},
 			{ID: "2", Kind: api.ResultKindWeb, Title: "B", URL: "https://blocked.org/x", Host: "blocked.org"},
@@ -309,6 +320,8 @@ func TestDomainTagsAndEffectsAPI(t *testing.T) {
 		{`{"domain":"example.com","tags":["trusted","unreliable"]}`, 400},
 		{`{"domain":"example.com","tags":["unreliable","trusted"]}`, 400},
 		{`{"domain":"d.example","tags":[],"dismissed":["paywall","paywall"]}`, 200},
+		// A tab from before lists sends no dismissed: the stored one stays.
+		{`{"domain":"d.example","tags":["trusted"]}`, 200},
 		{`{"domain":"example.com","tags":["paywall"],"dismissed":["paywall"]}`, 400},
 		{`{"domain":"example.com","tags":[],"dismissed":["unknown"]}`, 400},
 	} {
@@ -319,7 +332,7 @@ func TestDomainTagsAndEffectsAPI(t *testing.T) {
 	w := do(h, "GET", "/api/domain-tags", "", nil)
 	var tags []api.DomainTags
 	json.Unmarshal(w.Body.Bytes(), &tags)
-	if w.Code != 200 || len(tags) != 3 || tags[0].Domain != "a.example" || tags[2].Domain != "example.com" || len(tags[2].Tags) != 1 || len(tags[1].Tags) != 0 || len(tags[1].Dismissed) != 1 {
+	if w.Code != 200 || len(tags) != 3 || tags[0].Domain != "a.example" || tags[2].Domain != "example.com" || len(tags[2].Tags) != 1 || len(tags[1].Tags) != 1 || len(tags[1].Dismissed) != 1 {
 		t.Fatalf("tags=%+v code=%d", tags, w.Code)
 	}
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"example.com","tags":[]}`, sameOriginHdr); w.Code != 200 {
@@ -329,6 +342,10 @@ func TestDomainTagsAndEffectsAPI(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &tags)
 	if len(tags) != 2 {
 		t.Fatal(tags)
+	}
+	// Setting a dismissed tag without sending dismissed replaces the dismissal.
+	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"d.example","tags":["paywall"]}`, sameOriginHdr); w.Code != 200 || !strings.Contains(w.Body.String(), `"dismissed":[]`) {
+		t.Fatal(w.Code, w.Body)
 	}
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"example.com","tags":["trusted"]}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
 		t.Errorf("cross-site: %d", w.Code)
@@ -473,11 +490,49 @@ func TestImageSearchIsProxied(t *testing.T) {
 			t.Errorf("%s: %d, want %d", name, w.Code, c.code)
 		}
 	}
-	if w := do(h, "GET", "/api/search?q=cats&type=videos", "", nil); w.Code != 400 {
+	if w := do(h, "GET", "/api/search?q=cats&type=unknown", "", nil); w.Code != 400 {
 		t.Errorf("unknown type: %d", w.Code)
 	}
 	if w := do(h, "GET", "/api/ai/answer?q=cats&type=images", "", nil); w.Code != 400 {
 		t.Errorf("AI on images: %d", w.Code)
+	}
+}
+
+func TestNewsSearch(t *testing.T) {
+	h, fp, _ := newTestServer(t)
+	do(h, "POST", "/api/domain-rules", `{"domain":"blocked.org","action":"block"}`, sameOriginHdr)
+	w := do(h, "GET", "/api/search?q=space&type=news&time=week", "", nil)
+	var resp api.SearchResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.Results) != 1 || resp.Hidden != 1 || fp.last.Vertical != provider.VerticalNews || fp.last.TimeRange != api.TimeRangeWeek {
+		t.Fatalf("response=%s query=%+v", w.Body, fp.last)
+	}
+	if w := do(h, "GET", "/api/ai/answer?q=space&type=news", "", nil); w.Code != 400 {
+		t.Fatal("AI accepted news")
+	}
+}
+
+func TestVideoSearchIsProxied(t *testing.T) {
+	h, fp, _ := newTestServer(t)
+	do(h, "POST", "/api/domain-rules", `{"domain":"blocked.org","action":"block"}`, sameOriginHdr)
+	for range 2 {
+		w := do(h, "GET", "/api/search?q=space&type=videos&time=week", "", nil)
+		var resp api.SearchResponse
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.Results) != 2 || resp.Hidden != 1 {
+			t.Fatalf("response: %d %s", w.Code, w.Body)
+		}
+		u, _ := url.Parse(resp.Results[0].Video.Thumbnail)
+		if u.Path != imgproxy.Path || u.Query().Get("u") != "https://img.example.com/t.png" || u.Query().Get("s") == "" {
+			t.Fatal("thumbnail not signed exactly once")
+		}
+		if resp.Results[1].Video.Thumbnail != "" {
+			t.Fatal("missing thumbnail must remain empty")
+		}
+	}
+	if fp.calls != 1 || fp.last.Vertical != provider.VerticalVideos || fp.last.TimeRange != api.TimeRangeWeek {
+		t.Fatalf("calls=%d query=%+v", fp.calls, fp.last)
+	}
+	if w := do(h, "GET", "/api/ai/answer?q=space&type=videos", "", nil); w.Code != 400 {
+		t.Fatal("AI accepted videos")
 	}
 }
 
@@ -583,6 +638,15 @@ func TestHomeAreaPrefsValidation(t *testing.T) {
 
 func TestCrossSiteMutationRejected(t *testing.T) {
 	h, _, _ := newTestServer(t)
+	for _, method := range []string{"POST", "PUT", "DELETE"} {
+		path := "/api/lenses"
+		if method != "POST" {
+			path += "/1"
+		}
+		if w := do(h, method, path, `{"name":"Forums","domains":["example.com"]}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
+			t.Fatalf("cross-site lens %s: %d", method, w.Code)
+		}
+	}
 	w := do(h, "PUT", "/api/prefs", `{"safeSearch":2,"language":"en","openInNewTab":true,"favicons":true,"suggestions":true}`,
 		map[string]string{"Sec-Fetch-Site": "cross-site"})
 	if w.Code != 403 {
@@ -715,7 +779,7 @@ func TestBangLookup(t *testing.T) {
 }
 
 func TestAIAnswerSSE(t *testing.T) {
-	h, _, _ := newTestServer(t)
+	h, fp, st := newTestServer(t)
 	// Disabled AI is a plain JSON 409, not a stream.
 	if w := do(h, "GET", "/api/ai/answer?q=hello%3F", "", nil); w.Code != http.StatusConflict {
 		t.Fatalf("disabled: %d", w.Code)
@@ -754,6 +818,14 @@ func TestAIAnswerSSE(t *testing.T) {
 			t.Errorf("AI sources not reranked: %s", out)
 		}
 	}
+	lens, err := st.CreateLens(context.Background(), store.OwnerID, api.LensInput{Name: "Docs", Domains: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wLens := do(h, "GET", "/api/ai/answer?q=hello%3F&lens="+strconv.FormatInt(lens.ID, 10), "", nil)
+	if out := wLens.Body.String(); !strings.Contains(out, `"n":1,"title":"A"`) || strings.Contains(out, `"title":"B"`) || fp.last.Text != "hello? site:example.com" {
+		t.Fatalf("lens AI=%s provider=%+v", out, fp.last)
+	}
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"blocked.org","tags":["unreliable"]}`, sameOriginHdr); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
@@ -772,6 +844,10 @@ func TestAIBangRedirect(t *testing.T) {
 	w := do(h, "GET", "/search?q=%21ai+why+is+the+sky+blue", "", nil)
 	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&q=why+is+the+sky+blue" {
 		t.Fatalf("got %d %q", w.Code, w.Header().Get("Location"))
+	}
+	w = do(h, "GET", "/search?q=%21ai+keyboard&lens=3", "", nil)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&lens=3&q=keyboard" {
+		t.Fatalf("scoped AI redirect: %d %q", w.Code, w.Header().Get("Location"))
 	}
 }
 
@@ -806,7 +882,7 @@ func TestAIFailuresNeverLogPrivateData(t *testing.T) {
 func TestAvailableVerticals(t *testing.T) {
 	h, _, _ := newTestServer(t)
 	w := do(h, "GET", "/api/verticals", "", nil)
-	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"verticals":["web","images"]}` {
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"verticals":["web","images","news","videos"]}` {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	w = do(h, "GET", "/api/search?q=test&type=unknown", "", nil)
@@ -818,7 +894,7 @@ func TestAvailableVerticals(t *testing.T) {
 	for _, tc := range []struct {
 		enabled bool
 		want    string
-	}{{true, `{"verticals":["web","images"]}`}, {false, `{"verticals":[]}`}, {true, `{"verticals":["web","images"]}`}} {
+	}{{true, `{"verticals":["web","images","news","videos"]}`}, {false, `{"verticals":[]}`}, {true, `{"verticals":["web","images","news","videos"]}`}} {
 		if tc.enabled {
 			svc.SetInstances([]provider.Instance{{ID: 1, Provider: &fakeProvider{}}})
 		} else {
@@ -884,5 +960,90 @@ func TestRatesAPI(t *testing.T) {
 				t.Errorf("%d ECB requests, want %d", rg.calls, tc.fetches)
 			}
 		})
+	}
+}
+
+func TestLensesAPI(t *testing.T) {
+	h, fp, st := newTestServer(t)
+	for _, tt := range []struct{ body, code string }{
+		{`{"name":"","domains":["example.com"]}`, "invalid_name"},
+		{`{"name":"` + strings.Repeat("a", 31) + `","domains":["example.com"]}`, "invalid_name"},
+		{`{"name":"Forums","domains":[]}`, "invalid_domains"},
+		{`{"name":"Forums","domains":["not a domain"]}`, "invalid_domains"},
+		{`{"name":"Forums","domains":["a.com","b.com","c.com","d.com","e.com","f.com","g.com","h.com","i.com","j.com","k.com"]}`, "invalid_domains"},
+	} {
+		w := do(h, "POST", "/api/lenses", tt.body, sameOriginHdr)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), `"code":"`+tt.code+`"`) {
+			t.Fatalf("validation: %d %s", w.Code, w.Body)
+		}
+	}
+	w := do(h, "POST", "/api/lenses", `{"name":" Forums ","domains":["https://www.Example.com/path","example.com"]}`, sameOriginHdr)
+	if w.Code != 201 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	var lens api.Lens
+	json.Unmarshal(w.Body.Bytes(), &lens)
+	if lens.Name != "Forums" || len(lens.Domains) != 1 || lens.Domains[0] != "example.com" {
+		t.Fatal(lens)
+	}
+	path := "/api/lenses/" + strconv.FormatInt(lens.ID, 10)
+	suffix := "&lens=" + strconv.FormatInt(lens.ID, 10)
+	if w := do(h, "POST", "/api/lenses", `{"name":"Forums","domains":["a.com"]}`, sameOriginHdr); w.Code != 400 || !strings.Contains(w.Body.String(), "duplicate_name") {
+		t.Fatal(w.Body)
+	}
+	if w := do(h, "GET", "/api/lenses", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Forums") {
+		t.Fatal(w.Body)
+	}
+	for _, vertical := range []string{"", "&type=images"} {
+		w := do(h, "GET", "/api/search?q=hello"+suffix+vertical, "", nil)
+		var got api.SearchResponse
+		json.Unmarshal(w.Body.Bytes(), &got)
+		if w.Code != 200 || got.Query != "hello" || len(got.Results) != 1 || got.Results[0].Host != "a.example.com" || fp.last.Text != "hello site:example.com" {
+			t.Fatalf("search=%s query=%+v", w.Body, fp.last)
+		}
+	}
+	fp.corrections = []string{"hullo site:example.com", "hello site:example.com", "hey site:other.com", "hullo\t site:example.com"}
+	fp.suggestions = []string{"help site:example.com", "related", "hello", "hmm SITE:other.com"}
+	w = do(h, "GET", "/api/search?q=hello&time=week"+suffix, "", nil)
+	var suggested api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &suggested)
+	if strings.Join(suggested.Corrections, ",") != "hullo" || strings.Join(suggested.Suggestions, ",") != "help,related" {
+		t.Fatalf("injected operators leaked: %s", w.Body)
+	}
+	w = do(h, "GET", "/api/search?q="+url.QueryEscape("hello site:example.com")+"&time=week", "", nil)
+	var raw api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &raw)
+	if len(raw.Corrections) != 4 || raw.Corrections[0] != "hullo site:example.com" {
+		t.Fatalf("shared suggestions mutated: %s", w.Body)
+	}
+	if _, err := st.UpsertDomainRule(context.Background(), store.OwnerID, "example.com", api.DomainActionBlock); err != nil {
+		t.Fatal(err)
+	}
+	w = do(h, "GET", "/api/search?q=hello"+suffix, "", nil)
+	var blocked api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &blocked)
+	if len(blocked.Results) != 0 || blocked.Hidden != 1 {
+		t.Fatal(w.Body)
+	}
+	w = do(h, "GET", "/api/search?q="+url.QueryEscape("hello site:elsewhere.com")+suffix, "", nil)
+	if w.Code != 200 || fp.last.Text != "hello site:elsewhere.com" {
+		t.Fatal(w.Body)
+	}
+	if w := do(h, "PUT", path, `{"name":"Docs","domains":["blocked.org"]}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if w := do(h, "DELETE", path, "", sameOriginHdr); w.Code != 204 {
+		t.Fatal(w.Body)
+	}
+	for _, id := range []string{strconv.FormatInt(lens.ID, 10), "-1", "abc", "0", "999999", ""} {
+		for _, route := range []string{"/api/search", "/api/ai/answer"} {
+			w := do(h, "GET", route+"?q=hello&lens="+id, "", nil)
+			if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_lens") {
+				t.Fatalf("invalid: %d %s", w.Code, w.Body)
+			}
+		}
+	}
+	if w := do(h, "PUT", path, `{"name":"Gone","domains":["a.com"]}`, sameOriginHdr); w.Code != 404 {
+		t.Fatal(w.Body)
 	}
 }

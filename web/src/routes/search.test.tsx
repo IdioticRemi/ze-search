@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
 import {
+  ApiError,
   createDomainRule,
   deleteDomainRule,
   fetchSearch,
@@ -12,7 +13,14 @@ import {
   putDomainTags,
 } from "../lib/api";
 import type { SearchResponse } from "../gen/api";
-import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
+import {
+  imageSearchQuery,
+  videoSearchQuery,
+  lensesQuery,
+  prefsQuery,
+  searchQuery,
+  DEFAULT_PREFS,
+} from "../lib/queries";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { SearchPage } from "./search";
 import { setTabHidden } from "../lib/device";
@@ -25,14 +33,15 @@ const mocks = vi.hoisted(() => ({
   } as {
     q: string;
     ai?: "1";
-    type?: "images" | "maps";
+    type?: "images" | "maps" | "news" | "videos";
     img?: string;
     ip?: string;
     time?: string;
     page?: string;
+    lens?: string;
   },
   navigate: vi.fn(),
-  historyState: {} as { zeViewer?: boolean },
+  historyState: {} as { zeViewer?: boolean; zeVideoLimit?: { key: string; count: number } },
 }));
 vi.mock("../router", () => ({ searchRoute: { useSearch: () => mocks.params } }));
 vi.mock("../lib/instant", async (original) => ({
@@ -88,6 +97,7 @@ vi.mock("../lib/api", async (importOriginal) => {
         { id: "bpc-paywalls", name: "Bypass Paywalls Clean", shortName: "Bypass Paywalls" },
       ]),
     ),
+    listLenses: vi.fn(() => Promise.resolve([])),
     putDomainTags: vi.fn(),
     listDomainRules: vi.fn(() => Promise.resolve([])),
     createDomainRule: vi.fn(),
@@ -170,6 +180,281 @@ function expectNoPanel() {
   expect(container.querySelector('[aria-label="AI answer"]')).toBeNull();
 }
 
+test("news puts publisher and age above titles and keeps pagination", async () => {
+  mocks.params = { q: "space?", type: "news" };
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "space?",
+    results: [
+      {
+        id: "n1",
+        kind: "web",
+        title: "Dated story",
+        url: "https://example.com/story",
+        host: "example.com",
+        displayUrl: "example.com/story",
+        snippet: "",
+        publisher: "The Outlet",
+        published: new Date(Date.now() - 120000).toISOString(),
+        sources: [],
+      },
+      {
+        id: "n2",
+        kind: "web",
+        title: "Undated story",
+        url: "https://other.com/story",
+        host: "other.com",
+        displayUrl: "other.com/story",
+        snippet: "",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 0,
+    next: "next-page",
+    infobox: { title: "Hidden infobox", content: "Must not appear" },
+  });
+  await render();
+  const articles = container.querySelectorAll("article");
+  expect(articles[0].textContent).toContain("The Outlet");
+  expect(articles[0].textContent).toMatch(/2 min/);
+  expect(articles[0].textContent).not.toContain("/story");
+  expect(articles[1].textContent).toContain("other.com");
+  expect(articles[1].textContent).not.toContain("unknown");
+  expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain("type=news");
+  expectNoPanel();
+  expect(container.textContent).not.toContain("Ask AI");
+  expect(container.textContent).not.toContain("Hidden infobox");
+});
+
+test.each(["empty", "degraded"])(
+  "news %s preserves filter links or offers retry",
+  async (state) => {
+    mocks.params = { q: "space", type: "news", time: "week" };
+    qc.setQueryData(searchQuery(mocks.params).queryKey, {
+      query: "space",
+      results: [],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      hidden: 0,
+      tookMs: 0,
+      degraded:
+        state === "degraded"
+          ? [{ provider: "searxng", engine: "bing news", reason: "timeout" }]
+          : [],
+    });
+    await render();
+    if (state === "empty") {
+      const link = (label: string) =>
+        [...container.querySelectorAll("a")].find((a) => a.textContent === label)!;
+      expect(link("Search any time").getAttribute("href")).toBe("/search?q=space&type=news");
+      expect(link("Search Web").getAttribute("href")).toBe("/search?q=space&time=week");
+    } else {
+      expect(container.textContent).toContain("Sources didn't respond");
+      expect(container.textContent).not.toContain("No results for");
+      const retry = [...container.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Try again"),
+      )!;
+      await act(async () => retry.click());
+      expect(fetchSearch).toHaveBeenCalledOnce();
+      expect(fetchSearch).toHaveBeenCalledWith(mocks.params, expect.anything());
+    }
+  },
+);
+
+test("videos reveal twenty at a time and fetch only after exhausting the loaded page", async () => {
+  mocks.params = { q: "space?", type: "videos" };
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, openInNewTab: true });
+  const result = (i: number) => ({
+    id: `v${i}`,
+    kind: "video" as const,
+    title: `Video ${i}`,
+    url: `https://youtube.com/watch?v=${i}`,
+    host: "youtube.com",
+    displayUrl: "youtube.com/watch",
+    snippet: "Never show this snippet",
+    sources: [],
+    video: {
+      thumbnail: i === 0 ? undefined : `/img?m=t&u=${i}&s=signed`,
+      durationSec: 3723,
+      author: "Channel",
+      views: 123,
+    },
+  });
+  const page = (start: number, count: number, next?: string): SearchResponse => ({
+    query: "space?",
+    results: Array.from({ length: count }, (_, i) => result(start + i)),
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 0,
+    next,
+  });
+  qc.setQueryData(videoSearchQuery({ q: mocks.params.q }).queryKey, {
+    pages: [page(0, 45, "next")],
+    pageParams: [""],
+  });
+  await render();
+  const more = () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === "Show more")!;
+  expect(container.querySelectorAll("article")).toHaveLength(20);
+  expect(container.querySelectorAll('img[src^="/img"]')).toHaveLength(19);
+  const failingThumbnail = container.querySelector<HTMLImageElement>('img[src^="/img"]')!;
+  await act(async () => failingThumbnail.dispatchEvent(new Event("error")));
+  expect(failingThumbnail.isConnected).toBe(false);
+  expect(container.querySelectorAll("article")).toHaveLength(20);
+  expect(container.textContent).toContain("Video 0");
+  expect(container.textContent).toContain("1:02:03");
+  expect(container.textContent).not.toContain("Never show this snippet");
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(container.querySelector("[data-result-link]")?.getAttribute("target")).toBe("_blank");
+  expectNoPanel();
+  expect(container.textContent).not.toContain("Ask AI");
+  await act(async () => more().click());
+  expect(container.querySelectorAll("article")).toHaveLength(40);
+  expect(fetchSearch).not.toHaveBeenCalled();
+  const navigation = mocks.navigate.mock.lastCall?.[0] as
+    | { state: (previous: typeof mocks.historyState) => typeof mocks.historyState }
+    | undefined;
+  const savedHistory = navigation?.state({}) ?? {};
+  mocks.params = { q: "space?", type: "news" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, page(0, 0));
+  await render();
+  mocks.params = { q: "space?", type: "videos" };
+  mocks.historyState = savedHistory;
+  await render();
+  expect(container.querySelectorAll("article")).toHaveLength(40);
+  expect(fetchSearch).not.toHaveBeenCalled();
+  await act(async () => more().click());
+  expect(container.querySelectorAll("article")).toHaveLength(45);
+  expect(fetchSearch).not.toHaveBeenCalled();
+  vi.mocked(fetchSearch).mockResolvedValueOnce(page(40, 35));
+  await act(async () => more().click());
+  expect(fetchSearch).toHaveBeenCalledOnce();
+  expect(fetchSearch).toHaveBeenLastCalledWith(
+    { q: "space?", time: undefined, type: "videos", page: "next" },
+    expect.anything(),
+  );
+  expect(container.querySelectorAll("article")).toHaveLength(65);
+  await act(async () => more().click());
+  expect(container.querySelectorAll("article")).toHaveLength(75);
+  expect(fetchSearch).toHaveBeenCalledOnce();
+  expect(more()).toBeUndefined();
+});
+
+test.each(["empty", "degraded", "hidden", "later degraded", "later HTTP error"])(
+  "videos handles %s without losing loaded rows or retry",
+  async (state) => {
+    mocks.params = { q: "space", type: "videos", time: "week" };
+    const row = (id: string) => ({
+      id,
+      kind: "video" as const,
+      title: id,
+      url: `https://example.com/${id}`,
+      host: "example.com",
+      displayUrl: "example.com",
+      snippet: "",
+      sources: [],
+      video: {},
+    });
+    const later = state.startsWith("later");
+    const response: SearchResponse = {
+      query: "space",
+      results: later ? [row("first")] : [],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      hidden: state === "hidden" ? 2 : 0,
+      tookMs: 0,
+      degraded: state === "degraded" ? [{ provider: "searxng", reason: "timeout" }] : [],
+      next: later ? "second-page" : undefined,
+    };
+    const options = videoSearchQuery(mocks.params);
+    qc.setQueryData(options.queryKey, { pages: [response], pageParams: [""] });
+    await render();
+    const button = (label: string) =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(label))!;
+    if (later) {
+      if (state === "later degraded")
+        vi.mocked(fetchSearch).mockResolvedValueOnce({
+          ...response,
+          results: [],
+          next: undefined,
+          degraded: [{ provider: "searxng", reason: "timeout" }],
+        });
+      else vi.mocked(fetchSearch).mockRejectedValueOnce(new Error("upstream failed"));
+      await act(async () => button("Show more").click());
+      expect(container.querySelectorAll("article")).toHaveLength(1);
+      expect(container.textContent).toContain("Couldn't load more videos.");
+      expect(fetchSearch).toHaveBeenCalledOnce();
+      expect(qc.getQueryData<{ pages: SearchResponse[] }>(options.queryKey)?.pages).toHaveLength(1);
+      vi.mocked(fetchSearch).mockResolvedValueOnce({
+        ...response,
+        results: [row("second")],
+        next: undefined,
+      });
+      await act(async () => button("Try again").click());
+      expect(container.querySelectorAll("article")).toHaveLength(2);
+      expect(fetchSearch).toHaveBeenCalledTimes(2);
+      for (const [params] of vi.mocked(fetchSearch).mock.calls)
+        expect(params).toEqual({ ...mocks.params, page: "second-page" });
+    } else if (state === "empty") {
+      expect(container.textContent).toContain("No videos found");
+      expect(
+        [...container.querySelectorAll("a")]
+          .find((a) => a.textContent === "Search any time")
+          ?.getAttribute("href"),
+      ).toBe("/search?q=space&type=videos");
+    } else if (state === "hidden") {
+      expect(container.textContent).toContain("Results were hidden by your site rules.");
+      expect(container.textContent).not.toContain("No videos found");
+    } else {
+      expect(container.textContent).toContain("Sources didn't respond");
+      expect(button("Try again")).toBeDefined();
+    }
+  },
+);
+
+test("a video returned in a web list renders as a plain link", async () => {
+  mocks.params = { q: "cats" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "cats",
+    results: [
+      {
+        id: "v",
+        kind: "video",
+        title: "A cat video",
+        url: "https://example.com/video",
+        host: "example.com",
+        displayUrl: "example.com/video",
+        snippet: "Cat description",
+        sources: [],
+        video: { thumbnail: "/img?m=t" },
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 0,
+  });
+  await render();
+  expect(container.querySelector("[data-result-link]")?.textContent).toBe("A cat video");
+  expect(container.textContent).toContain("Cat description");
+  expect(container.querySelector('img[src^="/img"]')).toBeNull();
+});
+
 test("disabled config releases results while preferences are pending", async () => {
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
   await render();
@@ -177,25 +462,171 @@ test("disabled config releases results while preferences are pending", async () 
   expectNoPanel();
 });
 
-test("corrections and related searches keep the time filter", async () => {
-  mocks.params = { q: "cats", time: "week" };
+test.each([false, true])("lens selector availability: %s", async (hasLenses) => {
+  qc.setQueryData(
+    lensesQuery.queryKey,
+    hasLenses ? [{ id: 3, name: "Forums", domains: ["reddit.com"] }] : [],
+  );
+  await render();
+  const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Lens"]');
+  expect(!!trigger).toBe(hasLenses);
+  if (trigger) {
+    await act(async () => trigger.click());
+    await act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+        .find((item) => item.textContent === "Forums")!
+        .click(),
+    );
+    expect(mocks.navigate).toHaveBeenLastCalledWith({
+      to: "/search",
+      search: { q: mocks.params.q, time: undefined, type: undefined, lens: "3" },
+    });
+  }
+});
+
+test("lens persists in corrections, related links, pagination and applicable tabs", async () => {
+  mocks.params = { q: "cats", lens: "3", time: "week" };
+  qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Forums", domains: ["reddit.com"] }]);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "images", "maps"]);
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "cats",
-    results: [],
-    answers: [],
+    ...emptyResponse,
     corrections: ["cat"],
     suggestions: ["kittens"],
-    degraded: [],
-    hidden: 0,
-    tookMs: 0,
+    next: "next",
   });
   await render();
-  for (const text of ["cat", "kittens"]) {
-    const link = [...container.querySelectorAll("a")].find((a) => a.textContent === text)!;
-    expect(new URL(link.href).searchParams.get("time")).toBe("week");
+  expect(container.querySelector('[aria-label="Lens"]')?.textContent).toContain("Forums");
+  for (const text of ["cat", "kittens", "Next", "Images"]) {
+    const link = [...container.querySelectorAll("a")].find((a) => a.textContent?.trim() === text)!;
+    expect(new URL(link.href).searchParams.get("lens")).toBe("3");
   }
-  expect(container.querySelector('[aria-label="Clear time filter"]')).toBeNull();
+  const maps = [...container.querySelectorAll("a")].find((a) => a.textContent === "Maps")!;
+  expect(new URL(maps.href).searchParams.has("lens")).toBe(false);
+  const all = [...container.querySelectorAll("a")].filter(
+    (a) => a.textContent === "Search all sites",
+  );
+  expect(all.length).toBeGreaterThan(0);
+  expect(all.every((a) => !new URL(a.href).searchParams.has("lens"))).toBe(true);
+  expect(container.textContent).toContain("No results for “cats” in Forums.");
 });
+
+test("maps hides the lens selector", async () => {
+  mocks.params = { q: "cats", type: "maps" };
+  qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Forums", domains: ["reddit.com"] }]);
+  await render();
+  expect(container.querySelector('[aria-label="Lens"]')).toBeNull();
+});
+
+function seedLensResults(type: "images" | undefined, lens?: string) {
+  mocks.params = { q: "cats", type, lens };
+  const response = {
+    ...emptyResponse,
+    results: [
+      {
+        id: "outside",
+        kind: type === "images" ? "image" : "web",
+        title: "Previous scope",
+        url: "https://example.com/",
+        host: "example.com",
+        displayUrl: "example.com",
+        snippet: "Previous evidence",
+        sources: [],
+        image:
+          type === "images"
+            ? {
+                thumbnail: "/img?fixture",
+                originalUrl: "https://example.com/a.png",
+                width: 800,
+                height: 600,
+              }
+            : undefined,
+      },
+    ],
+  };
+  const key = type ? imageSearchQuery(mocks.params).queryKey : searchQuery(mocks.params).queryKey;
+  qc.setQueryData(key, type ? { pages: [response], pageParams: [""] } : response);
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  return key;
+}
+
+test.each([undefined, "images"] as const)(
+  "%s never shows previous-scope placeholders",
+  async (type) => {
+    seedLensResults(type);
+    await render();
+    expect(container.textContent).toContain(type ? "" : "Previous scope");
+    vi.mocked(fetchSearch).mockImplementationOnce(() => new Promise(() => {}));
+    mocks.params = { ...mocks.params, lens: "3" };
+    await render();
+    expect(container.querySelector("[data-result-link]")).toBeNull();
+    expect(container.querySelector('[aria-label="Images"] li')).toBeNull();
+    expect(container.textContent).not.toContain("Previous evidence");
+  },
+);
+
+test.each([undefined, "images"] as const)(
+  "%s invalid_lens hides cached results after deletion",
+  async (type) => {
+    const key = seedLensResults(type, "3");
+    await render();
+    vi.mocked(fetchSearch).mockRejectedValueOnce(
+      new ApiError(400, "invalid_lens", "This lens no longer exists."),
+    );
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+    });
+    expect(container.textContent).toContain("This lens no longer exists.");
+    expect(container.textContent).not.toContain("Previous evidence");
+    expect(container.querySelector('[aria-label="Images"] li')).toBeNull();
+    expect(
+      [...container.querySelectorAll("a")].filter(
+        (a) => a.textContent === "Search all sites" && !new URL(a.href).searchParams.has("lens"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      [...container.querySelectorAll("button")].some((button) =>
+        button.textContent?.includes("Try again"),
+      ),
+    ).toBe(false);
+  },
+);
+
+test.each([undefined, "images"] as const)(
+  "%s lens empty state explains results hidden by site rules",
+  async (type) => {
+    const key = seedLensResults(type, "3");
+    const response = { ...emptyResponse, hidden: 2 };
+    qc.setQueryData(key, type ? { pages: [response], pageParams: [""] } : response);
+    await render();
+    expect(container.textContent).toContain("Results were hidden by your site rules.");
+    expect(container.textContent).not.toContain("No results for");
+  },
+);
+
+test.each([undefined, "news"] as const)(
+  "corrections and related searches keep time and %s vertical",
+  async (type) => {
+    mocks.params = { q: "cats", time: "week", type };
+    qc.setQueryData(searchQuery(mocks.params).queryKey, {
+      query: "cats",
+      results: [],
+      answers: [],
+      corrections: ["cat"],
+      suggestions: ["kittens"],
+      degraded: [],
+      hidden: 0,
+      tookMs: 0,
+    });
+    await render();
+    for (const text of ["cat", "kittens"]) {
+      const link = [...container.querySelectorAll("a")].find((a) => a.textContent === text)!;
+      expect(new URL(link.href).searchParams.get("time")).toBe("week");
+      expect(new URL(link.href).searchParams.get("type")).toBe(type ?? null);
+    }
+    expect(container.querySelector('[aria-label="Clear time filter"]')).toBeNull();
+  },
+);
 
 const instantCard = () => container.querySelector('[aria-label="Instant answer"]');
 const upstreamAnswer = () => container.querySelector('[aria-label="Answer"]');
@@ -955,6 +1386,7 @@ test("a list tag shows its list, and unchecking it dismisses where the list matc
   qc.setQueryData(prefsQuery.queryKey, {
     ...DEFAULT_PREFS,
     tagEffects: { ...DEFAULT_PREFS.tagEffects, paywall: "lower" },
+    tagLists: ["bpc-paywalls"],
   });
   const key = searchQuery(mocks.params).queryKey;
   const page = qc.getQueryData<SearchResponse>(key)!;
@@ -995,9 +1427,30 @@ test("a list tag shows its list, and unchecking it dismisses where the list matc
   expect(putDomainTags).toHaveBeenLastCalledWith({ domain: "site5.com", tags: [], dismissed: [] });
   expect(checkbox().getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).toContain("Showing Paywall from lists again for site5.com");
+  // With a second dismissal on a parent, re-checking clears the nearest one
+  // and the notice says the tag is still off.
+  await act(async () =>
+    qc.setQueryData(
+      ["domain-tags"],
+      [
+        { domain: "site5.com", tags: [], dismissed: ["paywall"] },
+        { domain: "news.site5.com", tags: [], dismissed: ["paywall"] },
+      ],
+    ),
+  );
+  expect(checkbox().getAttribute("aria-checked")).toBe("false");
+  await act(async () => checkbox().click());
+  expect(putDomainTags).toHaveBeenLastCalledWith({
+    domain: "news.site5.com",
+    tags: [],
+    dismissed: [],
+  });
+  expect(checkbox().getAttribute("aria-checked")).toBe("false");
+  expect(container.textContent).toContain("Paywall is still dismissed on site5.com");
 });
 test("removing an own tag that a list also gives keeps the list's tag in the preview", async () => {
   ruleResults();
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, tagLists: ["bpc-paywalls"] });
   qc.setQueryData(["domain-tags"], [{ domain: "site5.com", tags: ["paywall"], dismissed: [] }]);
   const key = searchQuery(mocks.params).queryKey;
   const page = qc.getQueryData<SearchResponse>(key)!;
@@ -1025,6 +1478,9 @@ test("removing an own tag that a list also gives keeps the list's tag in the pre
   expect(putDomainTags).toHaveBeenCalledWith({ domain: "site5.com", tags: [], dismissed: [] });
   expect(checkbox().getAttribute("aria-checked")).toBe("true");
   expect(checkbox().textContent).toContain("Bypass Paywalls");
+  expect(container.textContent).toContain(
+    "Removed your Paywall tag, but a list still tags site5.com",
+  );
 });
 test.each([
   [undefined, false],

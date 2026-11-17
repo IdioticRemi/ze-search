@@ -9,10 +9,7 @@
       },
       "geojson": {
         "type": "Point",
-        "coordinates": [
-          3.7266116,
-          51.0445594
-        ]
+        "coordinates": [3.7266116, 51.0445594]
       },
       "address": {
         "name": "Mayana Bakery",
@@ -34,10 +31,7 @@
       "type": "bakery",
       "latitude": "51.0445594",
       "longitude": "3.7266116",
-      "engines": [
-        "photon",
-        "openstreetmap"
-      ]
+      "engines": ["photon", "openstreetmap"]
     },
     {
       "title": "Norman bakery",
@@ -48,10 +42,7 @@
       },
       "geojson": {
         "type": "Point",
-        "coordinates": [
-          3.7222165,
-          51.0457626
-        ]
+        "coordinates": [3.7222165, 51.0457626]
       },
       "address": {
         "name": "Norman bakery",
@@ -73,10 +64,7 @@
       "type": "bakery",
       "latitude": "51.0457626",
       "longitude": "3.7222165",
-      "engines": [
-        "photon",
-        "openstreetmap"
-      ]
+      "engines": ["photon", "openstreetmap"]
     },
     {
       "title": "Kultur Bakery",
@@ -87,10 +75,7 @@
       },
       "geojson": {
         "type": "Point",
-        "coordinates": [
-          3.7243186,
-          51.0523
-        ]
+        "coordinates": [3.7243186, 51.0523]
       },
       "address": {
         "name": "Kultur Bakery",
@@ -133,10 +118,7 @@
       "type": "bakery",
       "latitude": "51.0523000",
       "longitude": "3.7243186",
-      "engines": [
-        "photon",
-        "openstreetmap"
-      ]
+      "engines": ["photon", "openstreetmap"]
     },
     {
       "title": "Ghent, Gent, East Flanders, Flanders, Belgium",
@@ -147,10 +129,7 @@
       },
       "geojson": {
         "type": "Point",
-        "coordinates": [
-          3.7250121,
-          51.0538286
-        ]
+        "coordinates": [3.7250121, 51.0538286]
       },
       "address": null,
       "data": [],
@@ -174,10 +153,7 @@
       "type": "administrative territorial entity",
       "latitude": 51.0538286,
       "longitude": 3.7250121,
-      "engines": [
-        "openstreetmap",
-        "photon"
-      ]
+      "engines": ["openstreetmap", "photon"]
     },
     {
       "title": "Polygon fixture",
@@ -190,18 +166,9 @@
         "type": "Polygon",
         "coordinates": [
           [
-            [
-              3,
-              51
-            ],
-            [
-              4,
-              51
-            ],
-            [
-              3,
-              51
-            ]
+            [3, 51],
+            [4, 51],
+            [3, 51]
           ]
         ]
       },
@@ -227,10 +194,7 @@
       "type": "administrative territorial entity",
       "latitude": "51.05",
       "longitude": "3.72",
-      "engines": [
-        "openstreetmap",
-        "photon"
-      ]
+      "engines": ["openstreetmap", "photon"]
     },
     {
       "title": "Invalid coordinates",
@@ -241,10 +205,7 @@
       },
       "geojson": {
         "type": "Point",
-        "coordinates": [
-          3.7266116,
-          51.0445594
-        ]
+        "coordinates": [3.7266116, 51.0445594]
       },
       "address": {
         "name": "Mayana Bakery",
@@ -266,10 +227,7 @@
       "type": "bakery",
       "latitude": "NaN",
       "longitude": "3.7266116",
-      "engines": [
-        "photon",
-        "openstreetmap"
-      ]
+      "engines": ["photon", "openstreetmap"]
     }
   ]
 }

@@ -19,6 +19,7 @@ const homeRoute = createRoute({
 export type SearchRouteParams = {
   q: string;
   page?: string;
+  lens?: string;
   time?: string;
   ai?: "1";
   /** Vertical; absent means web, so plain `?q=` URLs stay web searches. */
@@ -39,6 +40,7 @@ export const searchRoute = createRoute({
     return {
       q: (str(raw.q) ?? "").slice(0, 512),
       page: str(raw.page) || undefined,
+      lens: str(raw.lens) || undefined,
       time: time && TIME_RANGES.has(time) ? time : undefined,
       ai: raw.ai === "1" || raw.ai === 1 ? "1" : undefined,
       type: isVerticalId(raw.type) && raw.type !== "web" ? raw.type : undefined,
@@ -80,5 +82,7 @@ declare module "@tanstack/react-router" {
   interface HistoryState {
     /** Set on history entries where the image viewer was opened from the grid. */
     zeViewer?: boolean;
+    /** Revealed video rows for this history entry, before scroll restoration. */
+    zeVideoLimit?: { key: string; count: number };
   }
 }

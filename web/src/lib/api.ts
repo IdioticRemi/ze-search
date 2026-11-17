@@ -7,6 +7,8 @@ import type {
   AIModelsResponse,
   Bang,
   BangInput,
+  Lens,
+  LensInput,
   ProviderInput,
   ProvidersResponse,
   ProviderTestResult,
@@ -59,7 +61,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 // ---- search ----
 
-export type SearchParams = { q: string; page?: string; time?: string; type?: VerticalId };
+export type SearchParams = {
+  q: string;
+  page?: string;
+  time?: string;
+  type?: VerticalId;
+  lens?: string;
+};
 
 declare global {
   interface Window {
@@ -78,7 +86,8 @@ function takeBootRequest(p: SearchParams): Promise<Response> | undefined {
     b.get("q") === p.q &&
     (b.get("page") ?? "") === (p.page ?? "") &&
     (b.get("time") ?? "") === (p.time ?? "") &&
-    (b.get("type") ?? "") === (p.type ?? "");
+    (b.get("type") ?? "") === (p.type ?? "") &&
+    (b.get("lens") ?? "") === (p.lens ?? "");
   return same ? boot.res : undefined;
 }
 
@@ -87,6 +96,7 @@ export function searchQueryString(p: SearchParams): string {
   if (p.page) qs.set("page", p.page);
   if (p.time) qs.set("time", p.time);
   if (p.type) qs.set("type", p.type);
+  if (p.lens) qs.set("lens", p.lens);
   return qs.toString();
 }
 
@@ -110,6 +120,13 @@ export async function fetchSuggestions(q: string, signal?: AbortSignal): Promise
 }
 
 // ---- settings ----
+
+export const listLenses = () => request<Lens[]>("/api/lenses");
+export const createLens = (lens: LensInput) =>
+  request<Lens>("/api/lenses", { method: "POST", body: JSON.stringify(lens) });
+export const updateLens = (id: number, lens: LensInput) =>
+  request<Lens>(`/api/lenses/${id}`, { method: "PUT", body: JSON.stringify(lens) });
+export const deleteLens = (id: number) => request<void>(`/api/lenses/${id}`, { method: "DELETE" });
 
 export const getPrefs = () => request<Prefs>("/api/prefs");
 export const putPrefs = (p: Prefs) =>

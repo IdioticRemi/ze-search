@@ -84,6 +84,8 @@ type Change = {
   dismissed?: DomainTag[];
   previousDismissed?: DomainTag[];
   tag?: DomainTag;
+  /** Set when the click didn't change what the result shows. */
+  outcome?: string;
   candidates?: Result[];
 };
 function tagNotice(change: Change) {
@@ -92,6 +94,7 @@ function tagNotice(change: Change) {
   const dismissedNow = change.dismissed?.includes(tag);
   const dismissedBefore = change.previousDismissed?.includes(tag);
   if (change.undo) return `Restored tags for ${change.domain}`;
+  if (change.outcome) return change.outcome;
   if (dismissedNow && !dismissedBefore) return `Dismissed ${label} for ${change.domain}`;
   if (change.tags?.includes(tag)) return `Tagged ${change.domain} as ${label}`;
   if (dismissedBefore) return `Showing ${label} from lists again for ${change.domain}`;
@@ -239,16 +242,31 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
       const site = sites.find((s) => s.domain === domain);
       const previousTags = site?.tags ?? [];
       const previousDismissed = site?.dismissed ?? [];
+      const tags = listed || restored ? previousTags : toggleTag(previousTags, tag);
+      const dismissed = listed
+        ? [...previousDismissed, tag]
+        : previousDismissed.filter((t) => t !== tag);
+      // A dismissal on another parent, or a list behind the owner's own tag,
+      // can keep the box as it was: say so instead of claiming a change.
+      const nextSites = [...sites.filter((s) => s.domain !== domain), { domain, tags, dismissed }];
+      const wasOn = own.includes(tag) || !!listed;
+      const isOn = resultTags(result, nextSites).tags.includes(tag);
+      const label = SITE_TAGS.find((t) => t.value === tag)?.label;
+      const outcome =
+        wasOn === isOn
+          ? isOn
+            ? `Removed your ${label} tag, but a list still tags ${result.host}`
+            : `${label} is still dismissed on ${dismissalDomain(result.host, tag, nextSites)}`
+          : undefined;
       if (rulesQuery.data && tagsQuery.data)
         mutation.mutate({
           domain,
-          tags: listed || restored ? previousTags : toggleTag(previousTags, tag),
+          tags,
           previousTags,
-          dismissed: listed
-            ? [...previousDismissed, tag]
-            : previousDismissed.filter((t) => t !== tag),
+          dismissed,
           previousDismissed,
           tag,
+          outcome,
           searchKey,
           identity: searchIdentity,
           visit: visit.number,

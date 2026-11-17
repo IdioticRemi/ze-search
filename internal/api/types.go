@@ -13,6 +13,7 @@ const (
 	ResultKindWeb   ResultKind = "web"
 	ResultKindImage ResultKind = "image"
 	ResultKindPlace ResultKind = "place"
+	ResultKindVideo ResultKind = "video"
 )
 
 // Vertical is a kind of search. The empty value means web.
@@ -22,6 +23,8 @@ const (
 	VerticalWeb    Vertical = "web"
 	VerticalImages Vertical = "images"
 	VerticalMaps   Vertical = "maps"
+	VerticalNews   Vertical = "news"
+	VerticalVideos Vertical = "videos"
 )
 
 type VerticalsResponse struct {
@@ -61,6 +64,15 @@ type ImageInfo struct {
 	Format string `json:"format,omitempty"`
 }
 
+// VideoInfo describes a video on Result.URL. Thumbnail is a signed same-origin
+// proxy URL in API responses. Empty strings and zero numbers mean unknown.
+type VideoInfo struct {
+	Thumbnail   string `json:"thumbnail,omitempty"`
+	DurationSec int    `json:"durationSec,omitempty"`
+	Author      string `json:"author,omitempty"`
+	Views       int64  `json:"views,omitempty"`
+}
+
 // Source records which provider (and, for meta-engines, which upstream
 // engines) produced a result. Duplicates merged across providers keep all
 // their sources.
@@ -79,6 +91,7 @@ type Result struct {
 	DisplayURL string     `json:"displayUrl"`
 	Snippet    string     `json:"snippet"`
 	Published  *time.Time `json:"published,omitempty"`
+	Publisher  string     `json:"publisher,omitempty"`
 	Sources    []Source   `json:"sources"`
 
 	Rule DomainAction `json:"rule,omitempty"`
@@ -92,6 +105,7 @@ type Result struct {
 	// Image is set when Kind is "image".
 	Image *ImageInfo `json:"image,omitempty"`
 	Place *PlaceInfo `json:"place,omitempty"`
+	Video *VideoInfo `json:"video,omitempty"`
 }
 
 type Link struct {
@@ -197,6 +211,17 @@ const (
 	TagEffectHide  TagEffect = "hide"
 	TagEffectRaise TagEffect = "raise"
 )
+
+type Lens struct {
+	ID      int64    `json:"id"`
+	Name    string   `json:"name"`
+	Domains []string `json:"domains"`
+}
+
+type LensInput struct {
+	Name    string   `json:"name"`
+	Domains []string `json:"domains"`
+}
 
 // DomainTags are the owner's tags for one domain. Dismissed tags suppress
 // the same tag from every bundled list for the domain and its subdomains.

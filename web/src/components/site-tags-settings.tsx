@@ -3,7 +3,7 @@ import { useState, type FormEvent } from "react";
 import type { DomainTag, DomainTags } from "../gen/api";
 import { putDomainTags } from "../lib/api";
 import { invalidateResults } from "../lib/ai";
-import { usePrefs, useUpdatePrefs } from "../lib/queries";
+import { prefsQuery, usePrefs, useUpdatePrefs } from "../lib/queries";
 import {
   domainTagsQuery,
   EFFECT_LABELS,
@@ -234,9 +234,13 @@ const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone:
 /** Bundled lists: other people's judgements, each off until switched on. */
 function TagLists() {
   const query = useQuery(tagListsQuery);
-  const prefs = usePrefs();
+  // Saving sends every pref, so the switches wait for the real ones rather
+  // than writing the defaults over them.
+  const prefsResult = useQuery(prefsQuery);
+  const prefs = prefsResult.data;
   const updatePrefs = useUpdatePrefs();
   function setEnabled(id: string, on: boolean) {
+    if (!prefs) return;
     const tagLists = prefs.tagLists.filter((l) => l !== id);
     updatePrefs.mutate({ ...prefs, tagLists: on ? [...tagLists, id] : tagLists });
   }
@@ -247,39 +251,42 @@ function TagLists() {
         Lists are other people's judgements. They are off until you turn them on, and your own tags
         always win. They are bundled with ze-search, so turning one on contacts no one.
       </p>
-      {query.isPending && <p className="py-3 text-sm text-muted">Loading lists…</p>}
-      {query.isError && (
+      {(query.isPending || prefsResult.isPending) && !(query.isError || prefsResult.isError) && (
+        <p className="py-3 text-sm text-muted">Loading lists…</p>
+      )}
+      {(query.isError || prefsResult.isError) && (
         <p role="alert" className="py-3 text-sm text-danger">
           Couldn't load lists.
         </p>
       )}
       <div className="divide-y divide-line">
-        {query.data?.map((list) => (
-          <div key={list.id} className="flex items-start justify-between gap-4 py-3">
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-fg">{list.name}</p>
-              <p className="mt-0.5 text-sm text-muted">{list.description}</p>
-              <p className="mt-1 text-xs text-muted">
-                {list.domains.toLocaleString()} sites · {list.licence} · updated{" "}
-                {DATE.format(new Date(list.generated))} ·{" "}
-                <a
-                  href={list.source}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="relative underline decoration-line-strong underline-offset-2 hover:text-fg pointer-coarse:before:absolute pointer-coarse:before:-inset-x-2 pointer-coarse:before:-inset-y-3"
-                >
-                  Source
-                </a>
-              </p>
+        {prefs &&
+          query.data?.map((list) => (
+            <div key={list.id} className="flex items-start justify-between gap-4 py-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-fg">{list.name}</p>
+                <p className="mt-0.5 text-sm text-muted">{list.description}</p>
+                <p className="mt-1 text-xs text-muted">
+                  {list.domains.toLocaleString()} sites · {list.licence} · updated{" "}
+                  {DATE.format(new Date(list.generated))} ·{" "}
+                  <a
+                    href={list.source}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="relative underline decoration-line-strong underline-offset-2 hover:text-fg pointer-coarse:before:absolute pointer-coarse:before:-inset-x-2 pointer-coarse:before:-inset-y-3"
+                  >
+                    Source
+                  </a>
+                </p>
+              </div>
+              <SwitchButton
+                checked={prefs.tagLists.includes(list.id)}
+                onChange={(on) => setEnabled(list.id, on)}
+                label={list.name}
+                className="mt-0.5"
+              />
             </div>
-            <SwitchButton
-              checked={prefs.tagLists.includes(list.id)}
-              onChange={(on) => setEnabled(list.id, on)}
-              label={list.name}
-              className="mt-0.5"
-            />
-          </div>
-        ))}
+          ))}
       </div>
       <p role="status" className="text-sm text-muted">
         {updatePrefs.isPending ? "Saving…" : updatePrefs.isSuccess ? "Saved" : ""}

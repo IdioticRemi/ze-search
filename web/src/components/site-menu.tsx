@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, MoreHorizontal } from "lucide-react";
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import type { DomainAction, DomainRule, DomainTag, DomainTags, Result } from "../gen/api";
+import { usePrefs } from "../lib/queries";
 import { matchingRule, RULE_ACTIONS } from "../lib/site-rules";
 import { matchingTags, resultTags, SITE_TAGS, tagListsQuery } from "../lib/site-tags";
 
@@ -67,7 +68,9 @@ export function SiteMenuProvider({
   onToggleTag: (result: Result, tag: DomainTag) => void;
 }) {
   const [handle] = useState(() => Menu.createHandle<Result>());
-  const lists = useQuery(tagListsQuery).data ?? [];
+  // List names only label list tags, which need an enabled list.
+  const enabled = usePrefs().tagLists.length > 0;
+  const lists = useQuery({ ...tagListsQuery, enabled }).data ?? [];
   const origin = useRef<HTMLElement | null>(null);
   const nextLinks = useRef<HTMLElement[]>([]);
   function prepare(trigger: HTMLElement) {

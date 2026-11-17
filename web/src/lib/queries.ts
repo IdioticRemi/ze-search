@@ -8,7 +8,21 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { Prefs, SearchResponse } from "../gen/api";
-import { ApiError, fetchSearch, getPrefs, getRates, putPrefs, type SearchParams } from "./api";
+import {
+  ApiError,
+  fetchSearch,
+  getPrefs,
+  getRates,
+  listLenses,
+  putPrefs,
+  type SearchParams,
+} from "./api";
+
+export const lensesQuery = queryOptions({
+  queryKey: ["lenses"],
+  queryFn: listLenses,
+  staleTime: 5 * 60_000,
+});
 
 export const DEFAULT_PREFS: Prefs = {
   safeSearch: 0,
@@ -25,7 +39,7 @@ export const DEFAULT_PREFS: Prefs = {
 
 export const searchQuery = (p: SearchParams) =>
   queryOptions({
-    queryKey: ["search", p.q, p.page ?? "", p.time ?? "", p.type ?? ""],
+    queryKey: ["search", p.q, p.page ?? "", p.time ?? "", p.type ?? "", p.lens ?? ""],
     queryFn: ({ signal }) => fetchSearch(p, signal),
     staleTime: 5 * 60_000,
     gcTime: 30 * 60_000,
@@ -37,14 +51,20 @@ export const searchQuery = (p: SearchParams) =>
   });
 
 /** Image results accumulate pages ("Show more") instead of paginating. */
-export const imageSearchQuery = (p: { q: string; time?: string }) =>
+export const imageSearchQuery = (p: { q: string; time?: string; lens?: string }) =>
   infiniteQueryOptions({
     // Under "search" so invalidateResults drops it with web results.
-    queryKey: ["search", "@images", p.q, p.time ?? ""],
+    queryKey: ["search", "@images", p.q, p.time ?? "", p.lens ?? ""],
     queryFn: ({ pageParam, signal }) =>
-      fetchSearch({ q: p.q, time: p.time, type: "images", page: pageParam || undefined }, signal),
+      fetchSearch(
+        { q: p.q, time: p.time, lens: p.lens, type: "images", page: pageParam || undefined },
+        signal,
+      ),
     initialPageParam: "",
-    getNextPageParam: nextImagePage,
+    getNextPageParam: (last, pages, lastParam, params) =>
+      p.lens && last.next && !params.includes(last.next)
+        ? last.next
+        : nextImagePage(last, pages, lastParam, params),
     staleTime: 5 * 60_000,
     // A refetch replays every loaded page upstream; only do that on an
     // explicit new search, never on tab focus or reconnect.
@@ -69,6 +89,31 @@ export function nextImagePage(
   const seen = new Set(pages.slice(0, -1).flatMap((p) => p.results.map((r) => r.id)));
   return last.hidden > 0 || last.results.some((r) => !seen.has(r.id)) ? last.next : undefined;
 }
+
+/** Video pages share the image cursor guards; rows are revealed in local batches. */
+export const videoSearchQuery = (p: { q: string; time?: string }) =>
+  infiniteQueryOptions({
+    queryKey: ["search", "@videos", p.q, p.time ?? ""],
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await fetchSearch(
+        { ...p, type: "videos", page: pageParam || undefined },
+        signal,
+      );
+      // A failed later page must leave the previous cursor available for an
+      // explicit retry, rather than becoming a successful end of the list.
+      if (pageParam && !page.results.length && !page.hidden && page.degraded.length) {
+        throw new ApiError(502, "upstream_unavailable", "Sources didn't respond. Try again.");
+      }
+      return page;
+    },
+    initialPageParam: "",
+    getNextPageParam: nextImagePage,
+    staleTime: 5 * 60_000,
+    gcTime: 30 * 60_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: (count, err) => err instanceof ApiError && err.status === 0 && count < 1,
+  });
 
 export const prefsQuery = queryOptions({
   queryKey: ["prefs"],

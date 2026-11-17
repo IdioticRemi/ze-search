@@ -104,6 +104,11 @@ func TestParseBPC(t *testing.T) {
 	if _, err := parseBPC(`var defaultSites = { "A": { domain: "a.com" } };`); err == nil {
 		t.Fatal("missing vendor marker not reported")
 	}
+	if _, err := parseBPC(string(js) + `
+defaultSites['X'] = { domain: 'x.com' };
+`); err == nil {
+		t.Fatal("unparsed defaultSites block not reported")
+	}
 	if _, err := parseBPC(`<html>404</html>`); err == nil {
 		t.Fatal("non-JS input not reported")
 	}
