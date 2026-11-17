@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowUp, ChevronDown, RotateCw, Sparkles, Square } from "lucide-react";
+import { ArrowUp, BookOpen, ChevronDown, RotateCw, Sparkles, Square } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AIAnswerMeta, AISource } from "../gen/api";
 import {
@@ -29,6 +29,7 @@ export function AIAnswer({
   newTab,
   model,
   evidence,
+  readPages = false,
 }: {
   params: SearchParams;
   ready: boolean;
@@ -36,8 +37,10 @@ export function AIAnswer({
   newTab: boolean;
   model: string;
   evidence: string | undefined;
+  /** The owner turned on "Read pages for deeper answers". */
+  readPages?: boolean;
 }) {
-  const { state, retry, stop } = useAIAnswer(params, ready, model, evidence);
+  const { state, retry, stop, deepen } = useAIAnswer(params, ready, model, evidence);
   const followUps = useAIFollowUps(params, model, evidence, state);
   const [expanded, setExpanded] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -50,6 +53,15 @@ export function AIAnswer({
   const busy = state.status === "waiting" || state.status === "streaming" || followUps.streaming;
   const message = state.status === "error" ? state.message : "";
   const lastTurn = followUps.turns.at(-1);
+  const pages = state.status === "streaming" || state.status === "done" ? state : undefined;
+  const reading = pages?.reading;
+  // Go deeper replaces the first answer, so it's offered before any follow-up.
+  const canDeepen =
+    readPages &&
+    state.status === "done" &&
+    !state.read &&
+    !state.unreadable &&
+    followUps.turns.length === 0;
 
   useLayoutEffect(() => {
     const el = bodyRef.current;
@@ -106,6 +118,12 @@ export function AIAnswer({
       >
         {state.status === "waiting" ? (
           <AnswerSkeleton label={ready ? "Thinking…" : "Waiting for results…"} />
+        ) : reading !== undefined ? (
+          <AnswerSkeleton
+            label={
+              reading ? `Reading ${reading} page${reading === 1 ? "" : "s"}…` : "Reading pages…"
+            }
+          />
         ) : (
           // Announce only completion/errors, not every streamed token.
           <div className="space-y-2.5" aria-live="off">
@@ -119,6 +137,16 @@ export function AIAnswer({
             {state.status === "error" && (
               <p role="alert" className="text-sm text-danger">
                 {state.message}
+              </p>
+            )}
+            {pages?.deepError && (
+              <p role="alert" className="text-[0.8rem] text-danger">
+                Couldn't go deeper: {pages.deepError}
+              </p>
+            )}
+            {pages?.unreadable && (
+              <p className="text-[0.8rem] text-muted">
+                Couldn't read the pages. This answer is from search snippets.
               </p>
             )}
             {followUps.turns.map((turn, i) => (
@@ -145,7 +173,9 @@ export function AIAnswer({
             ? "Follow-up answer ready."
             : ""
           : state.status === "done"
-            ? "AI answer ready."
+            ? state.unreadable
+              ? "Couldn't read the pages."
+              : "AI answer ready."
             : ""}
       </p>
 
@@ -155,7 +185,7 @@ export function AIAnswer({
             type="button"
             onClick={() => setExpanded((v) => !v)}
             aria-expanded={expanded}
-            className="inline-flex h-9 items-center gap-1 rounded-lg px-1 text-sm font-medium text-link hover:underline"
+            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg px-1 text-sm font-medium whitespace-nowrap text-link hover:underline"
           >
             {expanded ? "Show less" : "Show more"}
             <ChevronDown
@@ -164,7 +194,21 @@ export function AIAnswer({
             />
           </button>
         )}
-        <span className="ml-auto truncate text-[0.72rem] text-muted">
+        {canDeepen && (
+          <button
+            type="button"
+            onClick={() => {
+              setExpanded(true);
+              deepen();
+            }}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line px-2.5 text-sm whitespace-nowrap text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
+          >
+            <BookOpen aria-hidden className="size-3.5 text-accent" /> Go deeper
+          </button>
+        )}
+        <span
+          className={`ml-auto truncate text-[0.72rem] text-muted ${canDeepen ? "hidden sm:inline" : ""}`}
+        >
           AI can be wrong. Check the sources.
         </span>
       </div>
@@ -188,7 +232,7 @@ export function AIAnswer({
           ))}
       </div>
 
-      <AnswerSources sources={sources} favicons={favicons} newTab={newTab} />
+      <AnswerSources sources={sources} read={pages?.read} favicons={favicons} newTab={newTab} />
     </section>
   );
 }
@@ -321,10 +365,13 @@ function MarkdownBlocks({
 
 function AnswerSources({
   sources,
+  read = [],
   favicons,
   newTab,
 }: {
   sources: AISource[];
+  /** Source numbers whose page text the answer was given. */
+  read?: number[];
   favicons: boolean;
   newTab: boolean;
 }) {
@@ -340,9 +387,15 @@ function AnswerSources({
       className="group inline-flex h-11 min-w-0 items-center rounded-md outline-none sm:h-[1.9375rem]"
     >
       <span className="inline-flex h-8 min-w-0 w-full items-center gap-1.5 rounded-md border border-line px-1.5 text-[0.75rem] text-fg-soft group-hover:border-line-strong group-hover:text-fg group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-link sm:h-7">
-        <span className="shrink-0 font-mono text-muted">{source.n}</span>
+        {/* Read sources get a tinted number: a mark that costs no width. */}
+        <span
+          className={`shrink-0 font-mono ${read.includes(source.n) ? "rounded-sm bg-link/15 px-1 font-medium text-link" : "text-muted"}`}
+        >
+          {source.n}
+        </span>
         <Favicon host={source.host} enabled={favicons} size="sm" />
         <span className="min-w-0 truncate">{source.host}</span>
+        {read.includes(source.n) && <span className="sr-only">(page read)</span>}
       </span>
     </a>
   );

@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 )
@@ -67,8 +69,10 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.AIModelsResponse{Models: models})
 }
 
-// GET /api/ai/answer?q=&time=&page= — server-sent events (see api.AIAnswerMeta).
+// GET /api/ai/answer?q=&time=&page=&deep= — server-sent events (see api.AIAnswerMeta).
 // Grounded on the same (cached) results /api/search returned for the page.
+// deep=1 ("Go deeper") also reads the top result pages, when the owner has
+// turned that on.
 func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 	in, ok := s.parseSearchInput(w, r)
 	if !ok {
@@ -82,6 +86,11 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "ai_disabled", "AI answers are not enabled")
 		return
 	}
+	deep := r.URL.Query().Get("deep") == "1"
+	if deep && !s.ai.ReadPages() {
+		writeError(w, http.StatusConflict, "pages_disabled", "reading pages is not enabled")
+		return
+	}
 	ctx := r.Context()
 	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
@@ -93,14 +102,21 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
 		return
 	}
+	if deep {
+		if send("meta", meta) != nil || !s.readPages(ctx, send, in.text, sources) || ctx.Err() != nil {
+			// Nothing read: the browser keeps its snippet answer.
+			send("done", struct{}{})
+			return
+		}
+	}
 	if text, ok := s.ai.Cached(in.text, sources); ok {
 		meta.Cached = true
-		if send("meta", meta) == nil && send("delta", api.AIAnswerDelta{Text: text}) == nil {
+		if (deep || send("meta", meta) == nil) && send("delta", api.AIAnswerDelta{Text: text}) == nil {
 			send("done", struct{}{})
 		}
 		return
 	}
-	streamAnswer(ctx, send, meta, "ai answer failed", func(emit func(string) error) error {
+	streamAnswer(ctx, send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
 		return s.ai.Answer(ctx, in.text, sources, emit)
 	})
 }
@@ -151,7 +167,7 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
 		return
 	}
-	streamAnswer(ctx, send, meta, "ai follow-up failed", func(emit func(string) error) error {
+	streamAnswer(ctx, send, meta, true, "ai follow-up failed", func(emit func(string) error) error {
 		return s.ai.FollowUp(ctx, in.text, sources, turns, emit)
 	})
 }
@@ -218,6 +234,36 @@ func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput)
 	return sources, meta, nil
 }
 
+// readPages reads the first pages.MaxPages https sources and attaches the
+// passages it found to them. It sends the two "status" events and reports
+// whether any page was read. Unread sources keep their snippets.
+func (s *Server) readPages(ctx context.Context, send sendEvent, question string, sources []ai.Source) bool {
+	var idx []int
+	var urls []string
+	for i, src := range sources {
+		if len(urls) == pages.MaxPages {
+			break
+		}
+		if u, err := url.Parse(src.URL); err == nil && u.Scheme == "https" {
+			idx = append(idx, i)
+			urls = append(urls, src.URL)
+		}
+	}
+	if send("status", api.AIAnswerStatus{Reading: len(urls)}) != nil {
+		return false
+	}
+	read := []int{}
+	if len(urls) > 0 {
+		for k, passages := range s.pages.Read(ctx, question, urls) {
+			if len(passages) > 0 {
+				sources[idx[k]].Passages = passages
+				read = append(read, idx[k]+1)
+			}
+		}
+	}
+	return send("status", api.AIAnswerStatus{Read: read}) == nil && len(read) > 0
+}
+
 type sendEvent func(event string, v any) error
 
 // startEvents commits a 200 text/event-stream response; errors after this
@@ -238,10 +284,11 @@ func startEvents(w http.ResponseWriter) sendEvent {
 	}
 }
 
-// streamAnswer sends meta, then the model's deltas, then done or error.
-func streamAnswer(ctx context.Context, send sendEvent, meta api.AIAnswerMeta, logMsg string, run func(emit func(string) error) error) {
+// streamAnswer sends meta (unless already sent), then the model's deltas,
+// then done or error.
+func streamAnswer(ctx context.Context, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
 	// Sources go out before the first token so the UI can show them at once.
-	if err := send("meta", meta); err != nil {
+	if sendMeta && send("meta", meta) != nil {
 		return
 	}
 	err := run(func(delta string) error {

@@ -329,6 +329,7 @@ export function SearchPage() {
                   favicons={prefs.favicons}
                   newTab={prefs.openInNewTab}
                   model={aiConfig?.model ?? ""}
+                  readPages={aiConfig?.readPages}
                 />
               )}
 

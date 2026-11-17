@@ -32,7 +32,7 @@ Android; any mainstream browser should work).
 | ✅ MVP | SearXNG web vertical; OpenSearch + suggestions; bangs (Kagi list + custom) with autocomplete and an active-bang chip; prefs; domain blocking; favicons; provider management; themes (light/dark/black). |
 | ✅ AI v1 | Grounded answers from any OpenAI-compatible API: Kagi-style `?` trigger, Ask AI, `!ai`, streamed with citations, model discovery, API key encrypted with `ZE_SECRET_KEY`. |
 | ✅ AI follow-ups | Up to five follow-up questions on an answer, grounded on the same results; the thread lives only in the browser's memory. |
-| Next | Optionally reading the top pages (through `internal/fetch`) for deeper answers. |
+| ✅ Go deeper | Opt-in: on request, the server reads the top 3 result pages through `internal/fetch` and answers from relevant passages. |
 | ✅ Images | SearXNG images vertical: Web · Images tabs, justified grid with "Show more", URL-driven viewer (keyboard, swipe, Back closes), signed image proxy through `internal/fetch`. |
 | ✅ Site rules | Pin, raise, lower or block sites; owner reputation tags with configurable effects; page-local ranking with Undo. |
 | ✅ Maps | Text places, common opening hours and hand-off to a maps app; no drawn map or geolocation. |

@@ -382,6 +382,11 @@ export interface AIConfig {
    * can't be stored (keyless endpoints such as a local Ollama still work).
    */
   encryptionAvailable: boolean;
+  /**
+   * ReadPages adds "Go deeper": the server downloads the top result pages
+   * (through internal/fetch) when the owner asks. Off by default.
+   */
+  readPages: boolean;
 }
 /**
  * AIConfigInput updates the AI configuration. APIKey: omit to keep the stored
@@ -393,6 +398,7 @@ export interface AIConfigInput {
   model: string;
   maxTokens: number /* int */;
   apiKey?: string;
+  readPages: boolean;
 }
 /**
  * AIModelsRequest discovers models for a (possibly unsaved) endpoint. Omit
@@ -417,11 +423,21 @@ export interface AISource {
 /**
  * Server-sent events of GET /api/ai/answer, in order:
  * "meta" (AIAnswerMeta) → "delta"* (AIAnswerDelta) → "done" | "error" (AIAnswerError).
+ * With deep=1, two "status" events (AIAnswerStatus) come before the first
+ * delta; if no page could be read, "done" follows them without any delta.
  */
 export interface AIAnswerMeta {
   model: string;
   sources: AISource[];
   cached: boolean;
+}
+/**
+ * AIAnswerStatus reports page reading for deep=1: first {"reading": n},
+ * then {"read": [source numbers]} once reading has ended.
+ */
+export interface AIAnswerStatus {
+  reading?: number /* int */;
+  read?: number /* int */[];
 }
 export interface AIAnswerDelta {
   text: string;

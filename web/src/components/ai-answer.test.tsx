@@ -54,8 +54,12 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 type FollowUps = ReturnType<typeof useAIFollowUps>;
-async function render(state: AnswerState, followUps: Partial<FollowUps> = {}) {
-  vi.mocked(useAIAnswer).mockReturnValue({ state, retry: vi.fn(), stop: vi.fn() });
+async function render(
+  state: AnswerState,
+  followUps: Partial<FollowUps> = {},
+  { readPages = false, deepen = vi.fn() } = {},
+) {
+  vi.mocked(useAIAnswer).mockReturnValue({ state, retry: vi.fn(), stop: vi.fn(), deepen });
   vi.mocked(useAIFollowUps).mockReturnValue({
     turns: [],
     streaming: false,
@@ -74,6 +78,7 @@ async function render(state: AnswerState, followUps: Partial<FollowUps> = {}) {
         favicons={false}
         newTab={false}
         model="test"
+        readPages={readPages}
       />,
     ),
   );
@@ -289,4 +294,47 @@ test("the limit replaces the field, and Stop applies to a streaming follow-up", 
     container.querySelector<HTMLButtonElement>("button[aria-label='Stop generating']")!.click(),
   );
   expect(stop).toHaveBeenCalledOnce();
+});
+
+test("Go deeper: offered on a finished snippet answer when enabled, then reading, read marks and the fallback line", async () => {
+  const deepen = vi.fn();
+  const done = { status: "done" as const, meta: { ...meta, sources }, text: "Snippet answer" };
+  const button = () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Go deeper"));
+  await render(done);
+  expect(button()).toBeUndefined(); // setting off
+  await render(done, {}, { readPages: true, deepen });
+  await act(async () => button()!.click());
+  expect(deepen).toHaveBeenCalledOnce();
+  expect(body().className).toContain("min-h-[10.5rem]");
+  for (const state of [
+    { status: "streaming" as const, meta, text: "" },
+    { ...done, read: [1] },
+    { ...done, unreadable: true },
+  ]) {
+    await render(state, {}, { readPages: true });
+    expect(button()).toBeUndefined();
+  }
+  await render(
+    done,
+    { turns: [{ question: "Q?", status: "done", text: "A" }] },
+    { readPages: true },
+  );
+  expect(button()).toBeUndefined(); // the thread follows the snippet answer
+
+  await render({ ...done, status: "streaming", text: "", reading: 3 }, {}, { readPages: true });
+  expect(container.textContent).toContain("Reading 3 pages…");
+  expect(container.querySelector("button[aria-label='Stop generating']")).not.toBeNull();
+
+  await render({ ...done, text: "Deep answer [1]", read: [1, 3] }, {}, { readPages: true });
+  const marked = [...container.querySelectorAll("footer a")]
+    .filter((a) => a.textContent?.includes("(page read)"))
+    .map((a) => a.getAttribute("href"));
+  expect(marked).toEqual([sources[0].url, sources[2].url]);
+
+  await render({ ...done, unreadable: true }, {}, { readPages: true });
+  expect(container.textContent).toContain("Snippet answer");
+  expect(container.textContent).toContain(
+    "Couldn't read the pages. This answer is from search snippets.",
+  );
 });

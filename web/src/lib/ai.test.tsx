@@ -20,8 +20,10 @@ const result: Result = {
 class Stream extends EventTarget {
   static instances: Stream[] = [];
   closed = false;
-  constructor(_url: string) {
+  readonly url: string;
+  constructor(url: string) {
     super();
+    this.url = url;
     Stream.instances.push(this);
   }
   close() {
@@ -353,4 +355,111 @@ test("after a successful Retry, a search refresh replays the answer and keeps it
   expect(Stream.instances).toHaveLength(streams);
   expect(state.status).toBe("done");
   expect(thread.turns.map((t) => t.text)).toEqual(["One"]);
+});
+
+// ---- Go deeper ----
+
+let answer: ReturnType<typeof useAIAnswer>;
+function DeepHarness() {
+  const a = useAIAnswer({ q: "A question?" }, true, "test", "deep-ev");
+  useEffect(() => {
+    state = a.state;
+    answer = a;
+  });
+  return null;
+}
+async function renderDeep(key = "a") {
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <DeepHarness key={key} />
+      </QueryClientProvider>,
+    ),
+  );
+}
+const snippet = {
+  model: "test",
+  sources: [{ n: 1, title: "A", url: "https://a/", host: "a" }],
+  cached: false,
+};
+async function snippetAnswer() {
+  await renderDeep();
+  await act(async () => {
+    const s = Stream.instances.at(-1)!;
+    s.send("meta", snippet);
+    s.send("delta", { text: "Snippet answer" });
+    s.send("done", {});
+  });
+}
+
+test("Go deeper streams a page-based answer that replaces the snippet answer in the cache", async () => {
+  await snippetAnswer();
+  await act(async () => {
+    answer.deepen();
+    answer.deepen(); // a double press makes one request
+  });
+  expect(Stream.instances).toHaveLength(2);
+  const deep = Stream.instances[1];
+  expect(deep.url).toContain("&deep=1");
+  expect(state).toMatchObject({ status: "streaming", text: "", reading: 0 });
+  await act(async () => {
+    deep.send("meta", snippet);
+    deep.send("status", { reading: 3 });
+  });
+  expect(state).toMatchObject({ reading: 3 });
+  await act(async () => {
+    deep.send("status", { read: [1, 3] });
+    deep.send("delta", { text: "Deep answer" });
+    deep.send("done", {});
+  });
+  expect(state).toMatchObject({ status: "done", text: "Deep answer", read: [1, 3] });
+  await renderDeep("back");
+  expect(state).toMatchObject({ status: "done", text: "Deep answer", read: [1, 3] });
+  expect(Stream.instances).toHaveLength(2);
+});
+
+test("Go deeper keeps the snippet answer when no page could be read, or when stopped while reading", async () => {
+  await snippetAnswer();
+  await act(async () => answer.deepen());
+  await act(async () => answer.stop());
+  expect(Stream.instances[1].closed).toBe(true);
+  expect(state).toMatchObject({ status: "done", text: "Snippet answer" });
+  expect(state).not.toHaveProperty("unreadable");
+
+  await act(async () => answer.deepen());
+  await act(async () => {
+    const deep = Stream.instances[2];
+    deep.send("meta", snippet);
+    deep.send("status", { reading: 3 });
+    deep.send("status", { read: [] });
+    deep.send("done", {});
+  });
+  expect(state).toMatchObject({ status: "done", text: "Snippet answer", unreadable: true });
+  await act(async () => answer.deepen());
+  expect(Stream.instances).toHaveLength(3);
+});
+
+test("a failed or stopped Go deeper keeps the snippet answer and can be pressed again", async () => {
+  await snippetAnswer();
+  await act(async () => answer.deepen());
+  await act(async () => {
+    const deep = Stream.instances[1];
+    deep.send("meta", snippet);
+    deep.send("status", { read: [1] });
+    deep.send("error", { code: "ai_busy", message: "Too many AI requests right now." });
+  });
+  expect(state).toMatchObject({
+    status: "done",
+    text: "Snippet answer",
+    deepError: "Too many AI requests right now.",
+  });
+  await act(async () => answer.deepen());
+  await act(async () => {
+    const deep = Stream.instances[2];
+    deep.send("meta", snippet);
+    deep.send("status", { read: [1] });
+    deep.send("delta", { text: "Partial deep" });
+  });
+  await act(async () => answer.stop());
+  expect(state).toEqual({ status: "done", meta: snippet, text: "Snippet answer" });
 });

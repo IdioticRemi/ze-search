@@ -371,6 +371,9 @@ type AIConfig struct {
 	// EncryptionAvailable is false when ZE_SECRET_KEY is unset: API keys
 	// can't be stored (keyless endpoints such as a local Ollama still work).
 	EncryptionAvailable bool `json:"encryptionAvailable"`
+	// ReadPages adds "Go deeper": the server downloads the top result pages
+	// (through internal/fetch) when the owner asks. Off by default.
+	ReadPages bool `json:"readPages"`
 }
 
 // AIConfigInput updates the AI configuration. APIKey: omit to keep the stored
@@ -381,6 +384,7 @@ type AIConfigInput struct {
 	Model     string  `json:"model"`
 	MaxTokens int     `json:"maxTokens"`
 	APIKey    *string `json:"apiKey,omitempty"`
+	ReadPages bool    `json:"readPages"`
 }
 
 // AIModelsRequest discovers models for a (possibly unsaved) endpoint. Omit
@@ -404,10 +408,19 @@ type AISource struct {
 
 // Server-sent events of GET /api/ai/answer, in order:
 // "meta" (AIAnswerMeta) → "delta"* (AIAnswerDelta) → "done" | "error" (AIAnswerError).
+// With deep=1, two "status" events (AIAnswerStatus) come before the first
+// delta; if no page could be read, "done" follows them without any delta.
 type AIAnswerMeta struct {
 	Model   string     `json:"model"`
 	Sources []AISource `json:"sources"`
 	Cached  bool       `json:"cached"`
+}
+
+// AIAnswerStatus reports page reading for deep=1: first {"reading": n},
+// then {"read": [source numbers]} once reading has ended.
+type AIAnswerStatus struct {
+	Reading int   `json:"reading,omitempty"`
+	Read    []int `json:"read,omitzero" tstype:",optional"`
 }
 
 type AIAnswerDelta struct {

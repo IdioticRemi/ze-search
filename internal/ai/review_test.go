@@ -69,6 +69,11 @@ func TestCacheKeyCoversEvidence(t *testing.T) {
 	if cacheKey(cfg, "q", a) == cacheKey(cfg, "q", b) {
 		t.Error("changed snippets must change the cache key")
 	}
+	deep := []Source{{URL: "https://a/", Title: "T", Snippet: "old", Passages: []string{"page text"}}}
+	deeper := []Source{{URL: "https://a/", Title: "T", Snippet: "old", Passages: []string{"other page text"}}}
+	if cacheKey(cfg, "q", a) == cacheKey(cfg, "q", deep) || cacheKey(cfg, "q", deep) == cacheKey(cfg, "q", deeper) {
+		t.Error("page passages must change the cache key")
+	}
 }
 
 func TestStoredKeyIsBoundToItsEndpoint(t *testing.T) {

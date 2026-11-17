@@ -6,7 +6,14 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import type { AIAnswerDelta, AIAnswerError, AIAnswerMeta, AITurn, Result } from "../gen/api";
+import type {
+  AIAnswerDelta,
+  AIAnswerError,
+  AIAnswerMeta,
+  AIAnswerStatus,
+  AITurn,
+  Result,
+} from "../gen/api";
 import { aiAnswerURL, ApiError, getAIConfig, streamAIFollowUp, type SearchParams } from "./api";
 
 export const aiConfigQuery = queryOptions({
@@ -18,11 +25,26 @@ export const aiConfigQuery = queryOptions({
 /** Kagi-style trigger: a query ending in "?" is a question for the AI. */
 export const isQuestion = (q: string) => q.trim().endsWith("?");
 
+/**
+ * "Go deeper" progress: reading is set while pages are read (0 until the
+ * server says how many), read lists the source numbers that were read, and
+ * unreadable marks a snippet answer whose pages couldn't be read, and
+ * deepError a snippet answer kept after Go deeper failed.
+ */
+export type PagesState = {
+  reading?: number;
+  read?: number[];
+  unreadable?: boolean;
+  deepError?: string;
+};
+
 export type AnswerState =
   | { status: "waiting" }
-  | { status: "streaming"; meta: AIAnswerMeta; text: string }
-  | { status: "done"; meta: AIAnswerMeta; text: string }
+  | ({ status: "streaming"; meta: AIAnswerMeta; text: string } & PagesState)
+  | ({ status: "done"; meta: AIAnswerMeta; text: string } & PagesState)
   | { status: "error"; meta?: AIAnswerMeta; text: string; message: string };
+
+type DoneState = Extract<AnswerState, { status: "done" }>;
 
 // Match the server's first eight sources, including evidence that can change
 // without changing the result URLs. This stays only in the in-memory cache.
@@ -68,35 +90,62 @@ export function useAIAnswer(
   );
   const [attempt, setAttempt] = useState(0);
   const sourceRef = useRef<EventSource | null>(null);
+  // "Go deeper" re-asks with deep=1; the snippet answer is kept to fall back to.
+  const [deepRun, setDeepRun] = useState(0);
+  const deepFrom = useRef<DoneState | null>(null);
+  // The snippet answer while a deep request is in flight, for Stop.
+  const deepActive = useRef<DoneState | null>(null);
 
   useEffect(() => {
     if (!enabled || evidence === undefined) return;
+    const from = deepRun > 0 ? deepFrom.current : null;
     // Retry removes the cached answer itself, so `attempt` only has to
     // re-run this effect: later re-runs (a search refresh) still replay.
-    const cached = qc.getQueryData<AnswerState>(cacheKey);
+    const cached = !from ? qc.getQueryData<AnswerState>(cacheKey) : undefined;
     if (cached) {
       setState(cached);
       return;
     }
-    const es = new EventSource(url);
+    const es = new EventSource(from ? `${url}&deep=1` : url);
     sourceRef.current = es;
-    let meta: AIAnswerMeta | undefined;
+    deepActive.current = from;
+    let meta: AIAnswerMeta | undefined = from?.meta;
     let text = "";
+    let pages: PagesState = from ? { reading: 0 } : {};
     let settled = false;
+    const show = () => {
+      if (meta) setState({ status: "streaming", meta, text, ...pages });
+    };
 
     es.addEventListener("meta", (e) => {
       meta = JSON.parse((e as MessageEvent<string>).data) as AIAnswerMeta;
-      setState({ status: "streaming", meta, text });
+      show();
+    });
+    es.addEventListener("status", (e) => {
+      const st = JSON.parse((e as MessageEvent<string>).data) as AIAnswerStatus;
+      pages = st.read
+        ? st.read.length
+          ? { read: st.read }
+          : { unreadable: true }
+        : { reading: st.reading ?? 0 };
+      show();
     });
     es.addEventListener("delta", (e) => {
       text += (JSON.parse((e as MessageEvent<string>).data) as AIAnswerDelta).text;
-      if (meta) setState({ status: "streaming", meta, text });
+      show();
     });
     es.addEventListener("done", () => {
       settled = true;
+      deepActive.current = null;
       es.close();
       if (!meta) return;
-      const done: AnswerState = { status: "done", meta, text };
+      // No page could be read: keep the snippet answer, and say so. Either
+      // way the result replaces the snippet answer in the cache, so Back
+      // shows it.
+      const done: AnswerState =
+        from && pages.unreadable
+          ? { ...from, unreadable: true }
+          : { status: "done", meta, text, ...pages };
       qc.setQueryData(cacheKey, done);
       setState(done);
     });
@@ -105,6 +154,7 @@ export function useAIAnswer(
     es.addEventListener("error", (e) => {
       if (settled) return;
       settled = true;
+      deepActive.current = null;
       es.close();
       let message = "The AI answer couldn't be loaded.";
       const data = (e as MessageEvent<string>).data;
@@ -115,7 +165,8 @@ export function useAIAnswer(
           // keep the generic message
         }
       }
-      setState({ status: "error", meta, text, message });
+      // A failed Go deeper keeps the snippet answer; pressing it again retries.
+      setState(from ? { ...from, deepError: message } : { status: "error", meta, text, message });
     });
     return () => {
       es.close();
@@ -123,11 +174,12 @@ export function useAIAnswer(
     };
     // cacheKey is derived entirely from url, model and evidence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, model, evidence, enabled, attempt, qc]);
+  }, [url, model, evidence, enabled, attempt, deepRun, qc]);
 
   return {
     state,
     retry: () => {
+      deepFrom.current = null; // only the first answer fails into an error state
       qc.removeQueries({ queryKey: cacheKey, exact: true });
       setState({ status: "waiting" });
       setAttempt((a) => a + 1);
@@ -135,11 +187,25 @@ export function useAIAnswer(
     stop: () => {
       sourceRef.current?.close();
       sourceRef.current = null;
+      // Stopping Go deeper, at any point, goes back to the snippet answer
+      // rather than leaving a partial deeper one.
+      const from = deepActive.current;
+      deepActive.current = null;
       setState((s) =>
-        s.status === "streaming"
-          ? { status: "error", meta: s.meta, text: s.text, message: "Stopped." }
-          : s,
+        s.status !== "streaming"
+          ? s
+          : from
+            ? from
+            : { status: "error", meta: s.meta, text: s.text, message: "Stopped." },
       );
+    },
+    /** "Go deeper": re-answer from the top pages' text. Ignored unless a snippet answer is done. */
+    deepen: () => {
+      if (state.status !== "done" || state.read || state.unreadable) return;
+      const { deepError: _, ...snippet } = state;
+      deepFrom.current = snippet;
+      setState({ status: "streaming", meta: state.meta, text: "", reading: 0 });
+      setDeepRun((n) => n + 1);
     },
   };
 }

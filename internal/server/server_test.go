@@ -28,6 +28,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
+	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"
@@ -102,6 +103,18 @@ func (fakeImages) Get(_ context.Context, u string) ([]byte, http.Header, error) 
 	return buf.Bytes(), nil, nil
 }
 
+// fakePages serves an article for a.example.com and the page text for a
+// private-looking page; anything else fails as internal/fetch would refuse it.
+type fakePages struct{}
+
+func (fakePages) Get(_ context.Context, u string) ([]byte, http.Header, error) {
+	if u != "https://a.example.com/" {
+		return nil, nil, errors.New("fetch: redirect to non-https " + u)
+	}
+	b, err := os.ReadFile("../pages/testdata/article.html")
+	return b, http.Header{"Content-Type": {"text/html"}}, err
+}
+
 const bootJS = `console.log("boot")`
 
 func newTestServer(t *testing.T) (http.Handler, *fakeProvider, *store.Store) {
@@ -146,7 +159,7 @@ func newTestServerWithRates(t *testing.T, rg rates.Getter) (http.Handler, *fakeP
 		t.Fatal(err)
 	}
 	images := imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{})
-	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), assets)
+	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), pages.New(fakePages{}), assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,6 +827,45 @@ func TestAIAnswerSSE(t *testing.T) {
 	if w := followUp(thread(turn("assistant", "a"), turn("user", "q")), map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
 		t.Errorf("cross-site follow-up: %d", w.Code)
 	}
+	// Go deeper: refused while the setting is off, then status events before the first token.
+	aiCfg := func(readPages bool) {
+		b := `{"enabled":true,"baseUrl":"` + llm.URL + `/v1","model":"m","maxTokens":0,"readPages":` + strconv.FormatBool(readPages) + `}`
+		if w := do(h, "PUT", "/api/ai/config", b, sameOriginHdr); w.Code != 200 {
+			t.Fatal(w.Body)
+		}
+	}
+	aiCfg(false)
+	if w := do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "pages_disabled") {
+		t.Fatalf("deep with the setting off: %d %s", w.Code, w.Body)
+	}
+	aiCfg(true)
+	w = do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", nil)
+	out := w.Body.String()
+	order := []string{"event: meta", `event: status` + "\n" + `data: {"reading":1}`, `event: status` + "\n" + `data: {"read":[1]}`, "event: delta", "event: done"}
+	last := -1
+	for _, ev := range order {
+		i := strings.Index(out, ev)
+		if i <= last {
+			t.Fatalf("deep events out of order at %q:\n%s", ev, out)
+		}
+		last = i
+	}
+	if sent := lastLLM.Load().(string); !strings.Contains(sent, "begin page text [1]") || !strings.Contains(sent, "obtains TLS certificates") {
+		t.Errorf("page text not sent to the model: %.300s", sent)
+	}
+	// When no page can be read, the browser keeps its snippet answer: no model call.
+	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"a.example.com","tags":["unreliable"]}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"blocked.org","tags":[]}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	lastLLM.Store("")
+	out = do(h, "GET", "/api/ai/answer?q=hello%3F&deep=1", "", nil).Body.String()
+	if !strings.Contains(out, `data: {"read":[]}`) || !strings.Contains(out, "event: done") || strings.Contains(out, "event: delta") || lastLLM.Load() != "" {
+		t.Fatalf("unreadable pages must end without an answer:\n%s", out)
+	}
+
 	do(h, "PUT", "/api/ai/config", `{"enabled":false,"baseUrl":"`+llm.URL+`/v1","model":"m","maxTokens":0}`, sameOriginHdr)
 	if w := followUp(thread(turn("assistant", "a"), turn("user", "q")), nil); w.Code != http.StatusConflict {
 		t.Errorf("disabled follow-up: %d", w.Code)
@@ -865,6 +917,13 @@ func TestAIFailuresNeverLogPrivateData(t *testing.T) {
 	}
 	if out := logs.String(); strings.Contains(out, "private") || !strings.Contains(out, "ai follow-up failed") {
 		t.Errorf("follow-up logs must hold the classification only:\n%s", out)
+	}
+
+	// Go deeper: fetch errors embed page URLs; neither they nor page text may be logged.
+	do(h, "PUT", "/api/ai/config", `{"enabled":true,"baseUrl":"`+llm.URL+`/v1","model":"m","maxTokens":0,"readPages":true}`, sameOriginHdr)
+	do(h, "GET", "/api/ai/answer?q=my+very+private+question%3F&deep=1", "", nil)
+	if out := logs.String(); strings.Contains(out, "example.com") || strings.Contains(out, "blocked.org") || strings.Contains(out, "Caddy") || !strings.Contains(out, "pages read") {
+		t.Errorf("page URLs or text leaked into logs:\n%s", out)
 	}
 }
 

@@ -40,6 +40,7 @@ type settings struct {
 	Model        string `json:"model"`
 	MaxTokens    int    `json:"maxTokens,omitempty"`
 	APIKeySealed string `json:"apiKeySealed,omitempty"`
+	ReadPages    bool   `json:"readPages,omitempty"`
 }
 
 // Service owns AI configuration, the encrypted API key, a small answer
@@ -72,6 +73,7 @@ func (s *Service) Config() api.AIConfig {
 		Enabled: cfg.Enabled, BaseURL: cfg.BaseURL, Model: cfg.Model, MaxTokens: cfg.MaxTokens,
 		HasAPIKey:           cfg.APIKeySealed != "",
 		EncryptionAvailable: s.box != nil,
+		ReadPages:           cfg.ReadPages,
 	}
 	if cfg.APIKeySealed != "" {
 		if _, err := s.box.Open(apiKeyPurpose, cfg.APIKeySealed); err != nil {
@@ -106,6 +108,7 @@ func (s *Service) Update(ctx context.Context, in api.AIConfigInput) (api.AIConfi
 		return api.AIConfig{}, errors.New("max tokens must be between 0 and 32000")
 	}
 	next.MaxTokens = in.MaxTokens
+	next.ReadPages = in.ReadPages
 	if next.BaseURL != "" {
 		if _, err := NewClient(next.BaseURL, "", 0); err != nil {
 			return api.AIConfig{}, err
@@ -177,6 +180,13 @@ func (s *Service) Models(ctx context.Context, req *api.AIModelsRequest) ([]strin
 		return nil, err
 	}
 	return c.Models(ctx)
+}
+
+// ReadPages reports whether "Go deeper" (reading result pages) is on.
+func (s *Service) ReadPages() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.ReadPages
 }
 
 // Model returns the configured model name.
@@ -260,6 +270,11 @@ func cacheKey(cfg settings, question string, sources []Source) string {
 	for i, src := range sources {
 		if i >= MaxSources {
 			break
+		}
+		// A deeper answer is keyed on the page text it was given, so it never
+		// replays as (or in place of) the snippet answer.
+		for _, p := range src.Passages {
+			fmt.Fprintf(h, "%c%s", 2, p)
 		}
 		fmt.Fprintf(h, "\x00%s\x01%s\x01%s", src.URL, src.Title, src.Snippet)
 	}
