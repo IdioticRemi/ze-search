@@ -306,6 +306,7 @@ test("Go deeper: offered on a finished snippet answer when enabled, then reading
   await render(done, {}, { readPages: true, deepen });
   await act(async () => button()!.click());
   expect(deepen).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(container.querySelector("section"));
   expect(body().className).toContain("min-h-[10.5rem]");
   for (const state of [
     { status: "streaming" as const, meta, text: "" },

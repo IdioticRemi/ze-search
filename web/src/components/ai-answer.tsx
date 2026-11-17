@@ -44,6 +44,7 @@ export function AIAnswer({
   const followUps = useAIFollowUps(params, model, evidence, state);
   const [expanded, setExpanded] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const [overflows, setOverflows] = useState(false);
 
   const meta = state.status === "waiting" ? undefined : state.meta;
@@ -76,9 +77,11 @@ export function AIAnswer({
 
   return (
     <section
+      ref={sectionRef}
+      tabIndex={-1}
       aria-label="AI answer"
       aria-busy={busy}
-      className="mb-6 min-w-0 rounded-2xl border border-line bg-surface px-5 pt-4 pb-3"
+      className="mb-6 min-w-0 rounded-2xl border border-line bg-surface px-5 pt-4 pb-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link"
     >
       <header className="mb-2 flex h-7 min-w-0 items-center gap-2 text-[0.8125rem]">
         <Sparkles
@@ -202,6 +205,9 @@ export function AIAnswer({
             onClick={() => {
               setExpanded(true);
               deepen();
+              // The button disappears while reading: keep focus in the
+              // panel (next to Stop) rather than dropping it to the page.
+              sectionRef.current?.focus({ preventScroll: true });
             }}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line px-2.5 text-sm whitespace-nowrap text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
           >
