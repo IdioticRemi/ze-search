@@ -22,6 +22,7 @@ const (
 	VerticalWeb    Vertical = "web"
 	VerticalImages Vertical = "images"
 	VerticalMaps   Vertical = "maps"
+	VerticalNews   Vertical = "news"
 )
 
 type VerticalsResponse struct {
@@ -79,6 +80,7 @@ type Result struct {
 	DisplayURL string     `json:"displayUrl"`
 	Snippet    string     `json:"snippet"`
 	Published  *time.Time `json:"published,omitempty"`
+	Publisher  string     `json:"publisher,omitempty"`
 	Sources    []Source   `json:"sources"`
 
 	Rule DomainAction `json:"rule,omitempty"`

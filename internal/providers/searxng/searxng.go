@@ -30,7 +30,7 @@ func init() {
 		Type:        Type,
 		Name:        "SearXNG",
 		Description: "Privacy-respecting metasearch engine. Requires the json output format to be enabled.",
-		Verticals:   []string{string(provider.VerticalWeb), string(provider.VerticalImages), string(provider.VerticalMaps)},
+		Verticals:   []string{string(provider.VerticalWeb), string(provider.VerticalImages), string(provider.VerticalMaps), string(provider.VerticalNews)},
 	}, func(cfg, _ json.RawMessage) (provider.Provider, error) {
 		var c Config
 		if err := json.Unmarshal(cfg, &c); err != nil {
@@ -79,7 +79,7 @@ func New(c Config) (*Client, error) {
 }
 
 func (c *Client) Verticals() []provider.Vertical {
-	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalMaps}
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalMaps, provider.VerticalNews}
 }
 
 // categories maps our verticals to SearXNG categories.
@@ -88,6 +88,7 @@ var categories = map[provider.Vertical]string{
 	provider.VerticalWeb:    "general",
 	provider.VerticalImages: "images",
 	provider.VerticalMaps:   "map",
+	provider.VerticalNews:   "news",
 }
 
 func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Response, error) {
@@ -265,6 +266,7 @@ type rawResult struct {
 		Label    string `json:"label"`
 	} `json:"links"`
 
+	Metadata      string   `json:"metadata"`
 	URL           string   `json:"url"`
 	Title         string   `json:"title"`
 	Content       string   `json:"content"`
@@ -334,6 +336,13 @@ func (r *rawResponse) toResponse(v provider.Vertical) *provider.Response {
 				res.Published = &t
 			}
 		}
+		if v == provider.VerticalNews {
+			date, publisher := parseNewsMetadata(x.Metadata)
+			res.Publisher = publisher
+			if x.PublishedDate == nil {
+				res.Published = date
+			}
+		}
 		out.Results = append(out.Results, res)
 	}
 	for _, a := range r.Answers {
@@ -374,7 +383,7 @@ func (r *rawResponse) toResponse(v provider.Vertical) *provider.Response {
 func parseDate(s string) (time.Time, bool) {
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
 		if t, err := time.Parse(layout, s); err == nil {
-			if t.Year() < 1995 {
+			if t.Year() < 1995 || t.After(time.Now().Add(24*time.Hour)) {
 				return time.Time{}, false
 			}
 			return t.UTC(), true

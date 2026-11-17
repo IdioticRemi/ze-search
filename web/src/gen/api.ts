@@ -23,6 +23,7 @@ export type Vertical = string;
 export const VerticalWeb: Vertical = "web";
 export const VerticalImages: Vertical = "images";
 export const VerticalMaps: Vertical = "maps";
+export const VerticalNews: Vertical = "news";
 export interface VerticalsResponse {
   verticals: Vertical[];
 }
@@ -83,6 +84,7 @@ export interface Result {
   displayUrl: string;
   snippet: string;
   published?: string /* RFC3339 */;
+  publisher?: string;
   sources: Source[];
   rule?: DomainAction;
   tags?: DomainTag[];

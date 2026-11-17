@@ -8,10 +8,86 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 )
+
+func TestNewsMetadata(t *testing.T) {
+	for _, published := range []*string{nil, new("2025-01-02")} {
+		r := rawResponse{Results: []rawResult{{URL: "https://example.com/story", Title: "Story", Metadata: "18/04/2024 | Outlet", PublishedDate: published}}}
+		got := r.toResponse(provider.VerticalNews).Results[0]
+		want := "2024-04-18"
+		if published != nil {
+			want = "2025-01-02"
+		}
+		if got.Publisher != "Outlet" || got.Published == nil || got.Published.Format("2006-01-02") != want {
+			t.Fatalf("news: %+v", got)
+		}
+		if r.toResponse(provider.VerticalWeb).Results[0].Publisher != "" {
+			t.Fatal("news metadata leaked to web")
+		}
+	}
+	for _, tc := range []struct{ input, date, publisher string }{
+		{"18/04/2024 | Yahoo Finance", "2024-04-18", "Yahoo Finance"},
+		{"03/04/2024 | Outlet", "2024-04-03", "Outlet"},
+		{"1 hour ago | Space.com", "", ""},
+		{"2024-04-18 | Outlet", "", ""},
+		{"31/02/2024 | Outlet", "", ""},
+		{"01/01/1994 | Outlet", "", "Outlet"},
+		{"01/01/2099 | Outlet", "", "Outlet"},
+		{"", "", ""},
+	} {
+		d, p := parseNewsMetadata(tc.input)
+		date := ""
+		if d != nil {
+			date = d.Format("2006-01-02")
+		}
+		if date != tc.date || p != tc.publisher {
+			t.Errorf("%q: %q, %q", tc.input, date, p)
+		}
+	}
+	for _, date := range []string{"1994-01-01", "2099-01-01", time.Now().Add(48 * time.Hour).Format(time.RFC3339)} {
+		if _, ok := parseDate(date); ok {
+			t.Errorf("accepted %q", date)
+		}
+	}
+}
+
+func TestNewsFixture(t *testing.T) {
+	body, err := os.ReadFile("testdata/news.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("categories") != "news" || r.URL.Query().Get("time_range") != "week" {
+			t.Error("wrong news parameters")
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	c, _ := New(Config{URL: srv.URL})
+	resp, err := c.Search(context.Background(), provider.Query{Text: "space", Vertical: provider.VerticalNews, TimeRange: api.TimeRangeWeek})
+	if err != nil || len(resp.Results) != 6 || len(resp.Degraded) != 1 || resp.Next != "2" {
+		t.Fatalf("response=%+v err=%v", resp, err)
+	}
+	// Absolute metadata and missing dates aren't present in this live sample.
+	// Exercise them separately without inventing upstream fixture data.
+	date := "2025-01-02"
+	raw := rawResponse{Results: []rawResult{
+		{URL: "https://a.example/1", Title: "A", Metadata: "18/04/2024 | Outlet"},
+		{URL: "https://a.example/2", Title: "B", Metadata: "18/04/2024 | Outlet", PublishedDate: &date},
+		{URL: "https://a.example/3", Title: "C"},
+	}}
+	got := raw.toResponse(provider.VerticalNews).Results
+	if got[0].Published.Format("2006-01-02") != "2024-04-18" || got[0].Publisher != "Outlet" || got[1].Published.Format("2006-01-02") != date || got[2].Published != nil {
+		t.Fatalf("results=%+v", got)
+	}
+	if raw.toResponse(provider.VerticalWeb).Results[0].Publisher != "" {
+		t.Fatal("metadata applied outside news")
+	}
+}
 
 func TestMapsVerticalFixture(t *testing.T) {
 	body, err := os.ReadFile("testdata/maps.json")

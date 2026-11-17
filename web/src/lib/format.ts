@@ -6,13 +6,10 @@ export function formatPublished(iso: string, now = Date.now()): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return "";
   if (Math.abs(t - now) < 60_000) return "just now";
-  const days = Math.round((t - now) / 86_400_000);
-  if (days > -1) {
-    const hours = Math.round((t - now) / 3_600_000);
-    return hours > -1
-      ? rtf.format(Math.round((t - now) / 60_000), "minute")
-      : rtf.format(hours, "hour");
-  }
+  const delta = t - now;
+  if (Math.abs(delta) < 3_600_000) return rtf.format(Math.round(delta / 60_000), "minute");
+  if (Math.abs(delta) < 86_400_000) return rtf.format(Math.round(delta / 3_600_000), "hour");
+  const days = Math.round(delta / 86_400_000);
   if (days > -30) return rtf.format(days, "day");
   return dtf.format(t);
 }

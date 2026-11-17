@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   } as {
     q: string;
     ai?: "1";
-    type?: "images" | "maps";
+    type?: "images" | "maps" | "news";
     img?: string;
     ip?: string;
     time?: string;
@@ -165,6 +165,58 @@ function expectNoPanel() {
   expect(container.querySelector('[aria-label="AI answer"]')).toBeNull();
 }
 
+test("news puts publisher and age above titles and keeps pagination", async () => {
+  mocks.params = { q: "space?", type: "news" };
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "space?",
+    results: [
+      {
+        id: "n1",
+        kind: "web",
+        title: "Dated story",
+        url: "https://example.com/story",
+        host: "example.com",
+        displayUrl: "example.com/story",
+        snippet: "",
+        publisher: "The Outlet",
+        published: new Date(Date.now() - 120000).toISOString(),
+        sources: [],
+      },
+      {
+        id: "n2",
+        kind: "web",
+        title: "Undated story",
+        url: "https://other.com/story",
+        host: "other.com",
+        displayUrl: "other.com/story",
+        snippet: "",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 0,
+    next: "next-page",
+    infobox: { title: "Hidden infobox", content: "Must not appear" },
+  });
+  await render();
+  const articles = container.querySelectorAll("article");
+  expect(articles[0].textContent).toContain("The Outlet");
+  expect(articles[0].textContent).toMatch(/2 min/);
+  expect(articles[0].textContent).not.toContain("/story");
+  expect(articles[1].textContent).toContain("other.com");
+  expect(articles[1].textContent).not.toContain("unknown");
+  expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain("type=news");
+  expectNoPanel();
+  expect(container.textContent).not.toContain("Ask AI");
+  expect(container.textContent).not.toContain("Hidden infobox");
+});
+
 test("disabled config releases results while preferences are pending", async () => {
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
   await render();
@@ -172,25 +224,29 @@ test("disabled config releases results while preferences are pending", async () 
   expectNoPanel();
 });
 
-test("corrections and related searches keep the time filter", async () => {
-  mocks.params = { q: "cats", time: "week" };
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "cats",
-    results: [],
-    answers: [],
-    corrections: ["cat"],
-    suggestions: ["kittens"],
-    degraded: [],
-    hidden: 0,
-    tookMs: 0,
-  });
-  await render();
-  for (const text of ["cat", "kittens"]) {
-    const link = [...container.querySelectorAll("a")].find((a) => a.textContent === text)!;
-    expect(new URL(link.href).searchParams.get("time")).toBe("week");
-  }
-  expect(container.querySelector('[aria-label="Clear time filter"]')).toBeNull();
-});
+test.each([undefined, "news"] as const)(
+  "corrections and related searches keep time and %s vertical",
+  async (type) => {
+    mocks.params = { q: "cats", time: "week", type };
+    qc.setQueryData(searchQuery(mocks.params).queryKey, {
+      query: "cats",
+      results: [],
+      answers: [],
+      corrections: ["cat"],
+      suggestions: ["kittens"],
+      degraded: [],
+      hidden: 0,
+      tookMs: 0,
+    });
+    await render();
+    for (const text of ["cat", "kittens"]) {
+      const link = [...container.querySelectorAll("a")].find((a) => a.textContent === text)!;
+      expect(new URL(link.href).searchParams.get("time")).toBe("week");
+      expect(new URL(link.href).searchParams.get("type")).toBe(type ?? null);
+    }
+    expect(container.querySelector('[aria-label="Clear time filter"]')).toBeNull();
+  },
+);
 
 const instantCard = () => container.querySelector('[aria-label="Instant answer"]');
 const upstreamAnswer = () => container.querySelector('[aria-label="Answer"]');

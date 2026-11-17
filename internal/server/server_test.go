@@ -43,7 +43,7 @@ func (f *fakeProvider) Verticals() []provider.Vertical {
 	if f.maps {
 		return []provider.Vertical{provider.VerticalWeb, provider.VerticalMaps}
 	}
-	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages}
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalNews}
 }
 
 func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Response, error) {
@@ -396,6 +396,19 @@ func TestImageSearchIsProxied(t *testing.T) {
 	}
 }
 
+func TestNewsSearch(t *testing.T) {
+	h, fp, _ := newTestServer(t)
+	do(h, "POST", "/api/domain-rules", `{"domain":"blocked.org","action":"block"}`, sameOriginHdr)
+	w := do(h, "GET", "/api/search?q=space&type=news&time=week", "", nil)
+	var resp api.SearchResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.Results) != 1 || resp.Hidden != 1 || fp.last.Vertical != provider.VerticalNews || fp.last.TimeRange != api.TimeRangeWeek {
+		t.Fatalf("response=%s query=%+v", w.Body, fp.last)
+	}
+	if w := do(h, "GET", "/api/ai/answer?q=space&type=news", "", nil); w.Code != 400 {
+		t.Fatal("AI accepted news")
+	}
+}
+
 func TestHomeAreaSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name, q, vertical string
@@ -721,7 +734,7 @@ func TestAIFailuresNeverLogPrivateData(t *testing.T) {
 func TestAvailableVerticals(t *testing.T) {
 	h, _, _ := newTestServer(t)
 	w := do(h, "GET", "/api/verticals", "", nil)
-	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"verticals":["web","images"]}` {
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"verticals":["web","images","news"]}` {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	w = do(h, "GET", "/api/search?q=test&type=unknown", "", nil)
@@ -733,7 +746,7 @@ func TestAvailableVerticals(t *testing.T) {
 	for _, tc := range []struct {
 		enabled bool
 		want    string
-	}{{true, `{"verticals":["web","images"]}`}, {false, `{"verticals":[]}`}, {true, `{"verticals":["web","images"]}`}} {
+	}{{true, `{"verticals":["web","images","news"]}`}, {false, `{"verticals":[]}`}, {true, `{"verticals":["web","images","news"]}`}} {
 		if tc.enabled {
 			svc.SetInstances([]provider.Instance{{ID: 1, Provider: &fakeProvider{}}})
 		} else {

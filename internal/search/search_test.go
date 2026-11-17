@@ -23,7 +23,7 @@ type stubProvider struct {
 }
 
 func (s *stubProvider) Verticals() []provider.Vertical {
-	return []provider.Vertical{provider.VerticalWeb}
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalNews}
 }
 
 func (s *stubProvider) Search(context.Context, provider.Query) (*provider.Response, error) {
@@ -102,17 +102,21 @@ func TestAllFailedIsErrorAndNotCached(t *testing.T) {
 }
 
 func TestEmptyDegradedIsNotCached(t *testing.T) {
-	empty := &stubProvider{}
-	bad := &stubProvider{err: provider.ErrUnavailable}
-	s := NewService([]provider.Instance{{ID: 1, Name: "empty", Provider: empty}, {ID: 2, Name: "bad", Provider: bad}})
-	for range 2 {
-		resp, err := s.Search(context.Background(), web("q"))
-		if err != nil || len(resp.Results) != 0 || len(resp.Degraded) != 1 {
-			t.Fatalf("resp=%+v err=%v", resp, err)
-		}
-	}
-	if n := empty.calls.Load(); n != 2 {
-		t.Errorf("an empty answer with failed sources must not be cached: %d calls", n)
+	for _, vertical := range []provider.Vertical{provider.VerticalWeb, provider.VerticalNews} {
+		t.Run(string(vertical), func(t *testing.T) {
+			empty := &stubProvider{}
+			bad := &stubProvider{err: provider.ErrUnavailable}
+			s := NewService([]provider.Instance{{ID: 1, Name: "empty", Provider: empty}, {ID: 2, Name: "bad", Provider: bad}})
+			for range 2 {
+				resp, err := s.Search(context.Background(), Request{Text: "q", Vertical: vertical})
+				if err != nil || len(resp.Results) != 0 || len(resp.Degraded) != 1 {
+					t.Fatalf("resp=%+v err=%v", resp, err)
+				}
+			}
+			if n := empty.calls.Load(); n != 2 {
+				t.Errorf("an empty answer with failed sources must not be cached: %d calls", n)
+			}
+		})
 	}
 }
 

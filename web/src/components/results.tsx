@@ -30,11 +30,13 @@ export function ResultItem({
   query,
   favicons,
   newTab,
+  news = false,
 }: {
   result: Result;
   query: string;
   favicons: boolean;
   newTab: boolean;
+  news?: boolean;
 }) {
   const [showSources, setShowSources] = useState(false);
   const sourcesId = useId();
@@ -59,7 +61,14 @@ export function ResultItem({
       <div className="relative">
         <div className="mb-1 flex min-w-0 items-center gap-2 text-[0.8125rem] leading-[1.125rem]">
           <Favicon host={result.host} enabled={favicons} size="sm" />
-          <span className="min-w-0 truncate font-medium text-fg-soft">{result.host}</span>
+          <span className="min-w-0 truncate font-medium text-fg-soft">
+            {news ? result.publisher || result.host : result.host}
+          </span>
+          {news && published && (
+            <span className="shrink-0 text-muted">
+              {"\u00b7"} {published}
+            </span>
+          )}
           <SiteTags tags={result.tags} />
           {result.rule &&
             result.rule !== "block" &&
@@ -76,7 +85,7 @@ export function ResultItem({
                 </span>
               );
             })()}
-          {path && <span className="min-w-0 flex-1 truncate text-muted">{path}</span>}
+          {!news && path && <span className="min-w-0 flex-1 truncate text-muted">{path}</span>}
           {src.length > 1 && (
             <button
               type="button"
@@ -106,9 +115,9 @@ export function ResultItem({
           via {src.join(" · ")}
         </p>
       )}
-      {(result.snippet || published) && (
+      {(result.snippet || (!news && published)) && (
         <p className="mt-1 line-clamp-3 text-base leading-[1.5625rem] text-fg-soft">
-          {published && <span className="text-muted">{published} — </span>}
+          {!news && published && <span className="text-muted">{published} — </span>}
           {highlight(result.snippet, query).map((s, i) =>
             s.hit ? (
               <b key={i} className="font-semibold text-mark">
@@ -433,9 +442,11 @@ export function Pager({
   time,
   prev,
   next,
+  type,
 }: {
   q: string;
   time?: string;
+  type?: import("../lib/verticals").VerticalId;
   prev?: string;
   next?: string;
 }) {
@@ -445,14 +456,14 @@ export function Pager({
   return (
     <nav aria-label="Pagination" className="flex items-center justify-between gap-3">
       {prev ? (
-        <Link to="/search" search={{ q, time, page: prev }} className={cls} rel="prev">
+        <Link to="/search" search={{ q, time, type, page: prev }} className={cls} rel="prev">
           <ArrowLeft aria-hidden className="size-4" /> Previous
         </Link>
       ) : (
         <span />
       )}
       {next && (
-        <Link to="/search" search={{ q, time, page: next }} className={cls} rel="next">
+        <Link to="/search" search={{ q, time, type, page: next }} className={cls} rel="next">
           Next <ArrowRight aria-hidden className="size-4" />
         </Link>
       )}
