@@ -39,6 +39,21 @@ vi.mock("../lib/api", async (importOriginal) => ({
   updateLens: vi.fn(),
   deleteLens: vi.fn(),
   listDomainTags: vi.fn(() => Promise.resolve([])),
+  listTagLists: vi.fn(() =>
+    Promise.resolve([
+      {
+        id: "wikipedia-rsp",
+        name: "Wikipedia perennial sources",
+        shortName: "Wikipedia",
+        description: "Wikipedia editors' consensus.",
+        source: "https://en.wikipedia.org/wiki/WP:RSP",
+        licence: "CC BY-SA 4.0",
+        generated: "2026-11-17",
+        domains: 367,
+        tags: ["unreliable", "trusted"],
+      },
+    ]),
+  ),
   putDomainTags: vi.fn(),
   listDomainRules: () => new Promise(() => {}),
   putPrefs: vi.fn(async (prefs: import("../gen/api").Prefs) => prefs),
@@ -477,7 +492,10 @@ test("tag effects save and invalidate browser search pages", async () => {
   expect(qc.getQueryData(["search", "cached"])).toBeUndefined();
 });
 test("typing a domain tags it, preserves existing notes, and supports adding and removing tags", async () => {
-  qc.setQueryData(["domain-tags"], [{ domain: "example.com", tags: ["consent-wall"] }]);
+  qc.setQueryData(
+    ["domain-tags"],
+    [{ domain: "example.com", tags: ["consent-wall"], dismissed: ["unreliable"] }],
+  );
   vi.mocked(putDomainTags).mockImplementation(async (input) => ({
     ...input,
     domain: "example.com",
@@ -495,7 +513,11 @@ test("typing a domain tags it, preserves existing notes, and supports adding and
     input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
   );
   expect(putDomainTags).toHaveBeenCalledWith(
-    { domain: "https://www.example.com/article", tags: ["consent-wall", "paywall"] },
+    {
+      domain: "https://www.example.com/article",
+      tags: ["consent-wall", "paywall"],
+      dismissed: ["unreliable"],
+    },
     expect.anything(),
   );
   expect(container.querySelector('[aria-label="Remove Paywall from example.com"]')).not.toBeNull();
@@ -508,9 +530,14 @@ test("typing a domain tags it, preserves existing notes, and supports adding and
       .click(),
   );
   expect(qc.getQueryData(["domain-tags"])).toEqual([
-    { domain: "example.com", tags: ["consent-wall", "paywall", "trusted"] },
+    {
+      domain: "example.com",
+      tags: ["consent-wall", "paywall", "trusted"],
+      dismissed: ["unreliable"],
+    },
   ]);
-  for (const label of ["Cookie wall", "Paywall", "Trusted"])
+  // Removing the last tag keeps the site while a dismissal remains.
+  for (const label of ["Cookie wall", "Paywall", "Trusted", "Not unreliable"])
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>('[aria-label="Remove ' + label + ' from example.com"]')!
@@ -520,7 +547,7 @@ test("typing a domain tags it, preserves existing notes, and supports adding and
   expect(container.textContent).toContain("No tagged sites yet.");
 });
 test("failed tag saves preserve the existing site notes", async () => {
-  qc.setQueryData(["domain-tags"], [{ domain: "example.com", tags: ["trusted"] }]);
+  qc.setQueryData(["domain-tags"], [{ domain: "example.com", tags: ["trusted"], dismissed: [] }]);
   vi.mocked(putDomainTags).mockRejectedValue(new Error("offline"));
   await render();
   await act(async () =>
@@ -529,7 +556,77 @@ test("failed tag saves preserve the existing site notes", async () => {
       .click(),
   );
   expect(container.textContent).toContain("Couldn't save site tags.");
-  expect(qc.getQueryData(["domain-tags"])).toEqual([{ domain: "example.com", tags: ["trusted"] }]);
+  expect(qc.getQueryData(["domain-tags"])).toEqual([
+    { domain: "example.com", tags: ["trusted"], dismissed: [] },
+  ]);
+});
+test("a dismissal can be added for a site that lists tag", async () => {
+  qc.setQueryData(["domain-tags"], []);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, tagLists: ["wikipedia-rsp"] });
+  vi.mocked(putDomainTags).mockImplementation(async (input) => ({ ...input, domain: "rt.com" }));
+  await render();
+  const input = container.querySelector<HTMLInputElement>("#tag-domain")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "rt.com",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Tag for new site"]')!.click(),
+  );
+  const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+  // Only tags a bundled list gives can be dismissed.
+  expect(options.map((o) => o.textContent)).not.toContain("No paywall");
+  await act(async () => options.find((e) => e.textContent === "Not unreliable")!.click());
+  await act(async () =>
+    input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+  expect(putDomainTags).toHaveBeenCalledWith(
+    { domain: "rt.com", tags: [], dismissed: ["unreliable"] },
+    expect.anything(),
+  );
+  expect(
+    container.querySelector('[aria-label="Remove Not unreliable from rt.com"]'),
+  ).not.toBeNull();
+});
+test("reputation lists are off by default and switch individually", async () => {
+  await render();
+  const toggle = () =>
+    container.querySelector<HTMLButtonElement>(
+      '[role="switch"][aria-label="Wikipedia perennial sources"]',
+    )!;
+  expect(container.textContent).toContain("Lists are other people's judgements.");
+  expect(container.textContent).toContain("367 sites · CC BY-SA 4.0");
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle().click());
+  expect(putPrefs).toHaveBeenLastCalledWith(
+    expect.objectContaining({ tagLists: ["wikipedia-rsp"] }),
+    expect.anything(),
+  );
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
+  await act(async () => toggle().click());
+  expect(putPrefs).toHaveBeenLastCalledWith(
+    expect.objectContaining({ tagLists: [] }),
+    expect.anything(),
+  );
+  vi.mocked(putPrefs).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => toggle().click());
+  expect(container.textContent).toContain("Couldn't save lists.");
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+});
+test("list switches wait for the saved prefs instead of saving defaults", async () => {
+  qc.removeQueries({ queryKey: prefsQuery.queryKey });
+  qc.setQueryDefaults(prefsQuery.queryKey, { queryFn: () => Promise.reject(new Error("offline")) });
+  await render();
+  expect(
+    container.querySelector('[role="switch"][aria-label="Wikipedia perennial sources"]'),
+  ).toBeNull();
+  expect(container.textContent).toContain("Couldn't load lists.");
+  expect(container.querySelector('[aria-label="Paywall effect"]')).toBeNull();
+  expect(container.textContent).toContain("Couldn't load tag effects.");
+  expect(putPrefs).not.toHaveBeenCalled();
 });
 
 const homeMatches: SearchResponse = {

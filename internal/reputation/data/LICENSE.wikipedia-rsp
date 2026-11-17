@@ -1,0 +1,13 @@
+wikipedia-rsp.json is derived from the English Wikipedia page
+"Wikipedia:Reliable sources/Perennial sources"
+(https://en.wikipedia.org/wiki/Wikipedia:Reliable_sources/Perennial_sources), written by Wikipedia contributors, revisions 1@1380073264 2@1383867851 3@1380844894 4@1369128252 5@1379443891 6@1386018991 7@1384794822 8@1385138582.
+
+Changes: the table was reduced to a map of domains to site tags. Generally
+reliable sources became "trusted"; deprecated and blacklisted sources became
+"unreliable". All other statuses, path-scoped entries and domains with
+conflicting statuses were left out.
+
+wikipedia-rsp.json is licensed under the Creative Commons
+Attribution-ShareAlike 4.0 International licence:
+https://creativecommons.org/licenses/by-sa/4.0/
+This licence covers that data file only, not the rest of ze-search.

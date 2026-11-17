@@ -101,6 +101,12 @@ export interface Result {
   rule?: DomainAction;
   tags?: DomainTag[];
   /**
+   * ListTags are the enabled bundled lists' matches for this site (each
+   * list's longest match, one per tag), before the owner's tags and
+   * dismissals are applied. Tags holds the outcome.
+   */
+  listTags?: ListTag[];
+  /**
    * OriginalIndex lets optimistic rule changes use the same page positions as the server.
    */
   originalIndex?: number /* int */;
@@ -203,6 +209,11 @@ export interface Prefs {
    */
   currencyRates: boolean;
   tagEffects: { [key: DomainTag]: TagEffect};
+  /**
+   * TagLists are the ids of the bundled reputation lists the owner turned
+   * on. Every list is off by default.
+   */
+  tagLists: string[];
 }
 export type DomainTag = string;
 export const DomainTagPaywall: DomainTag = "paywall";
@@ -223,8 +234,44 @@ export interface LensInput {
   name: string;
   domains: string[];
 }
+/**
+ * DomainTags are the owner's tags for one domain. Dismissed tags suppress
+ * the same tag from every bundled list for the domain and its subdomains.
+ */
 export interface DomainTags {
   domain: string;
+  tags: DomainTag[];
+  dismissed: DomainTag[];
+}
+/**
+ * ListTag is a tag a bundled list gives to a result's site.
+ */
+export interface ListTag {
+  tag: DomainTag;
+  /**
+   * List is the id of the list, see TagList.
+   */
+  list: string;
+  /**
+   * Domain is the list entry that matched: the host or one of its parents.
+   */
+  domain: string;
+}
+/**
+ * TagList describes a bundled reputation list, returned by GET /api/tag-lists.
+ */
+export interface TagList {
+  id: string;
+  name: string;
+  /**
+   * ShortName fits beside a tag in the site menu.
+   */
+  shortName: string;
+  description: string;
+  source: string;
+  licence: string;
+  generated: string;
+  domains: number /* int */;
   tags: DomainTag[];
 }
 /**

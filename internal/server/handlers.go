@@ -190,6 +190,7 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 		Rules:       rules,
 		Tags:        tags,
 		TagEffects:  prefs.TagEffects,
+		Lists:       enabledLists(prefs.TagLists),
 		HomeArea:    prefs.HomeArea,
 		NearMe:      near,
 		LensDomains: lensDomains,
@@ -412,6 +413,7 @@ func (s *Server) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not load preferences")
 		return
 	}
+	p.TagLists = knownLists(p.TagLists)
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -451,6 +453,19 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			p.TagEffects[tag] = effect
 		}
 	}
+	// A tab opened before lists existed sends no tagLists: keep the current
+	// choice rather than switching every list off.
+	var fields map[string]json.RawMessage
+	json.Unmarshal(raw, &fields)
+	if _, ok := fields["tagLists"]; !ok {
+		current, err := s.store.Prefs(r.Context(), s.userID(r))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "could not load preferences")
+			return
+		}
+		p.TagLists = current.TagLists
+	}
+	p.TagLists = knownLists(p.TagLists)
 	if p.HomeArea != nil {
 		h := p.HomeArea
 		h.Label = strings.TrimSpace(h.Label)

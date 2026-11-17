@@ -11,6 +11,7 @@ import (
 
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/reputation"
 )
 
 type stubProvider struct {
@@ -373,6 +374,53 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 			if r.ID == "2" && len(r.Tags) != tt.tags {
 				t.Fatalf("tags=%+v", r.Tags)
 			}
+		}
+	}
+	// Reputation lists: off unless passed, and the owner's tags and
+	// dismissals always win.
+	bpc := reputation.NewList("bpc", map[string]api.DomainTag{"c.com": api.DomainTagPaywall, "d.com": api.DomainTagUnreliable})
+	rsp := reputation.NewList("rsp", map[string]api.DomainTag{"b.com": api.DomainTagTrusted, "sub.c.com": api.DomainTagUnreliable})
+	nested := reputation.NewList("nested", map[string]api.DomainTag{"c.com": api.DomainTagTrusted, "sub.c.com": api.DomainTagUnreliable})
+	all := "unreliable@rsp:sub.c.com,paywall@bpc:c.com"
+	for _, tt := range []struct {
+		name  string
+		lists []*reputation.List
+		tags  []api.DomainTags
+		want  string
+		// For result 2 (sub.c.com): its tags, and every list match as
+		// tag@list:domain, sent whether or not the owner overrides it.
+		tags2, listed string
+	}{
+		{"lists off", nil, nil, "0,1,2,3,4,5,6", "", ""},
+		{"lists apply", []*reputation.List{bpc, rsp}, nil, "1,0,4,5,6,2,3", "paywall,unreliable", all},
+		{"one list", []*reputation.List{bpc}, nil, "0,1,2,4,5,6,3", "paywall", "paywall@bpc:c.com"},
+		{"longest match per list", []*reputation.List{nested}, nil, "0,1,3,4,5,6,2", "unreliable", "unreliable@nested:sub.c.com"},
+		{"owner tag kept", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "sub.c.com", Tags: []api.DomainTag{api.DomainTagPaywall}}}, "1,0,4,5,6,2,3", "paywall,unreliable", all},
+		{"dismissal covers subdomains", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "c.com", Dismissed: []api.DomainTag{api.DomainTagUnreliable}}}, "1,0,2,4,5,6,3", "paywall", all},
+		{"dismissal skips parents", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "x.d.com", Dismissed: []api.DomainTag{api.DomainTagUnreliable}}}, "1,0,4,5,6,2,3", "paywall,unreliable", all},
+		{"owner opposite wins", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "c.com", Tags: []api.DomainTag{api.DomainTagTrusted}}}, "1,2,0,4,5,6,3", "paywall,trusted", all},
+	} {
+		req := Request{Vertical: provider.VerticalWeb, Lists: tt.lists, Tags: tt.tags, TagEffects: map[api.DomainTag]api.TagEffect{api.DomainTagPaywall: api.TagEffectLabel, api.DomainTagUnreliable: api.TagEffectLower, api.DomainTagTrusted: api.TagEffectRaise}}
+		got := applyDomainRules(first, req)
+		var tags2, listed []string
+		for _, r := range got.Results {
+			if r.ID != "2" {
+				continue
+			}
+			for _, tag := range r.Tags {
+				tags2 = append(tags2, string(tag))
+			}
+			for _, l := range r.ListTags {
+				listed = append(listed, string(l.Tag)+"@"+l.List+":"+l.Domain)
+			}
+		}
+		if ids(got.Results) != tt.want || strings.Join(tags2, ",") != tt.tags2 || strings.Join(listed, ",") != tt.listed {
+			t.Errorf("%s: results=%s tags=%v listed=%v", tt.name, ids(got.Results), tags2, listed)
+		}
+	}
+	for _, r := range applyDomainRules(first, Request{Vertical: provider.VerticalImages, Lists: []*reputation.List{bpc}}).Results {
+		if len(r.Tags) != 0 || len(r.ListTags) != 0 {
+			t.Fatalf("images annotated: %+v", r)
 		}
 	}
 	place := res("p1", "openstreetmap.org", "node/1")

@@ -1,10 +1,12 @@
 import { queryOptions } from "@tanstack/react-query";
-import type { DomainTag, DomainTags, TagEffect } from "../gen/api";
-import { listDomainTags } from "./api";
+import type { DomainTag, DomainTags, ListTag, Result, TagEffect } from "../gen/api";
+import { listDomainTags, listTagLists } from "./api";
 
 export const SITE_TAGS: {
   value: DomainTag;
   label: string;
+  /** Shown for a dismissed list tag. */
+  dismissedLabel: string;
   meaning: string;
   effects: TagEffect[];
   defaultEffect: TagEffect;
@@ -12,6 +14,7 @@ export const SITE_TAGS: {
   {
     value: "paywall",
     label: "Paywall",
+    dismissedLabel: "No paywall",
     meaning: "Usually requires payment to read.",
     effects: ["label", "lower", "hide"],
     defaultEffect: "label",
@@ -19,6 +22,7 @@ export const SITE_TAGS: {
   {
     value: "consent-wall",
     label: "Cookie wall",
+    dismissedLabel: "No cookie wall",
     meaning: "Pushes consent, trackers or pay-or-accept prompts.",
     effects: ["label", "lower", "hide"],
     defaultEffect: "label",
@@ -26,6 +30,7 @@ export const SITE_TAGS: {
   {
     value: "unreliable",
     label: "Unreliable",
+    dismissedLabel: "Not unreliable",
     meaning: "Often wrong, misleading or fabricated.",
     effects: ["label", "lower", "hide"],
     defaultEffect: "lower",
@@ -33,6 +38,7 @@ export const SITE_TAGS: {
   {
     value: "trusted",
     label: "Trusted",
+    dismissedLabel: "Not trusted",
     meaning: "A source you rely on.",
     effects: ["label", "raise"],
     defaultEffect: "raise",
@@ -48,11 +54,19 @@ export const EFFECT_LABELS: Record<string, string> = {
   raise: "Raise",
 };
 export const domainTagsQuery = queryOptions({ queryKey: ["domain-tags"], queryFn: listDomainTags });
+// The bundled lists only change with a new build.
+export const tagListsQuery = queryOptions({
+  queryKey: ["tag-lists"],
+  queryFn: listTagLists,
+  staleTime: Infinity,
+});
+
+export const oppositeTag = (tag: DomainTag) =>
+  tag === "trusted" ? "unreliable" : tag === "unreliable" ? "trusted" : undefined;
 
 export function toggleTag(tags: DomainTag[], tag: DomainTag): DomainTag[] {
   if (tags.includes(tag)) return tags.filter((t) => t !== tag);
-  const opposite = tag === "trusted" ? "unreliable" : tag === "unreliable" ? "trusted" : "";
-  return [...tags.filter((t) => t !== opposite), tag];
+  return [...tags.filter((t) => t !== oppositeTag(tag)), tag];
 }
 
 export function matchingTags(
@@ -80,4 +94,48 @@ export function tagAction(tags: DomainTag[], effects: Record<DomainTag, TagEffec
       : values.includes("raise")
         ? "raise"
         : undefined;
+}
+
+/**
+ * The tags a result shows, mirroring applyDomainRules on the server: the
+ * owner's tags, plus each list match that no owner tag, dismissal (on the
+ * host or a parent) or opposite tag overrides. `listTags` are the matches
+ * that apply; `dismissed` those suppressed by a dismissal.
+ */
+export function resultTags(
+  result: Pick<Result, "host" | "listTags">,
+  sites: DomainTags[],
+): { tags: DomainTag[]; listTags: ListTag[]; dismissed: ListTag[] } {
+  const owner = matchingTags(result.host, new Map(sites.map((s) => [s.domain, s.tags])));
+  const dismissedTags = matchingTags(
+    result.host,
+    new Map(sites.map((s) => [s.domain, s.dismissed])),
+  );
+  const all = new Set(owner);
+  const listTags: ListTag[] = [];
+  const dismissed: ListTag[] = [];
+  for (const t of result.listTags ?? []) {
+    if (all.has(t.tag)) continue;
+    if (dismissedTags.includes(t.tag)) dismissed.push(t);
+    else if (!all.has(oppositeTag(t.tag) ?? t.tag)) {
+      all.add(t.tag);
+      listTags.push(t);
+    }
+  }
+  return {
+    tags: SITE_TAGS.map((t) => t.value).filter((t) => all.has(t)),
+    listTags,
+    dismissed,
+  };
+}
+
+/** The domain (the host or a parent) whose dismissal suppresses this tag. */
+export function dismissalDomain(host: string, tag: DomainTag, sites: DomainTags[]) {
+  for (
+    let domain = host;
+    domain;
+    domain = domain.includes(".") ? domain.slice(domain.indexOf(".") + 1) : ""
+  ) {
+    if (sites.find((s) => s.domain === domain)?.dismissed.includes(tag)) return domain;
+  }
 }

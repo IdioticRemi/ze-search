@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/cache"
 	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/reputation"
 	"github.com/IdioticRemi/ze-search/internal/search/urlnorm"
 )
 
@@ -100,9 +102,12 @@ type Request struct {
 	SafeSearch int
 	TimeRange  api.TimeRange
 	// Rules apply to copies after the shared cache.
-	Rules       []api.DomainRule
-	Tags        []api.DomainTags
-	TagEffects  map[api.DomainTag]api.TagEffect
+	Rules      []api.DomainRule
+	Tags       []api.DomainTags
+	TagEffects map[api.DomainTag]api.TagEffect
+	// Lists are the reputation lists the owner enabled. Owner tags and
+	// dismissals in Tags always win over them.
+	Lists       []*reputation.List
 	HomeArea    *api.HomeArea
 	NearMe      bool
 	LensDomains []string
@@ -295,6 +300,11 @@ func merge(lists [][]api.Result) []api.Result {
 	}
 }
 
+var oppositeTag = map[api.DomainTag]api.DomainTag{
+	api.DomainTagTrusted:    api.DomainTagUnreliable,
+	api.DomainTagUnreliable: api.DomainTagTrusted,
+}
+
 func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse {
 	if req.Vertical == "maps" {
 		return resp
@@ -303,9 +313,9 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 	for _, rule := range req.Rules {
 		rules[rule.Domain] = rule.Action
 	}
-	tags := make(map[string][]api.DomainTag, len(req.Tags))
+	tags := make(map[string]api.DomainTags, len(req.Tags))
 	for _, site := range req.Tags {
-		tags[site.Domain] = site.Tags
+		tags[site.Domain] = site
 	}
 	cp := *resp
 	cp.Hidden = 0
@@ -320,13 +330,29 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 		r.OriginalIndex = &i
 		var action api.DomainAction
 		collected := map[api.DomainTag]bool{}
+		dismissed := map[api.DomainTag]bool{}
+		var listed []api.ListTag
+		matched := map[string]bool{} // per list: the longest match wins
 		// Walk from the host towards its parents: the longest match wins.
 		for host := r.Host; host != ""; {
 			if a, ok := rules[host]; ok && action == "" {
 				action = a
 			}
-			for _, tag := range tags[host] {
+			for _, tag := range tags[host].Tags {
 				collected[tag] = true
+			}
+			for _, tag := range tags[host].Dismissed {
+				dismissed[tag] = true
+			}
+			for _, l := range req.Lists {
+				tag, ok := l.Tag(host)
+				if !ok || matched[l.Meta.ID] {
+					continue
+				}
+				matched[l.Meta.ID] = true
+				if !slices.ContainsFunc(listed, func(t api.ListTag) bool { return t.Tag == tag }) {
+					listed = append(listed, api.ListTag{Tag: tag, List: l.Meta.ID, Domain: host})
+				}
 			}
 			_, rest, ok := strings.Cut(host, ".")
 			if !ok {
@@ -336,6 +362,17 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 		}
 		r.Rule = action
 		r.Tags = nil
+		// Every match is sent so the UI can re-apply the owner's rules when
+		// they change; web/src/lib/site-tags.ts resultTags mirrors this.
+		r.ListTags = listed
+		// The owner wins: their own tag, a dismissal on this domain or a
+		// parent, or the opposite tag (trusted vs unreliable) all drop a
+		// list's tag.
+		for _, t := range listed {
+			if !collected[t.Tag] && !dismissed[t.Tag] && !collected[oppositeTag[t.Tag]] {
+				collected[t.Tag] = true
+			}
+		}
 		strongest := 0
 		for _, tag := range []api.DomainTag{api.DomainTagPaywall, api.DomainTagConsentWall, api.DomainTagUnreliable, api.DomainTagTrusted} {
 			if !collected[tag] {
@@ -362,6 +399,7 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 			action = ""
 			r.Rule = ""
 			r.Tags = nil
+			r.ListTags = nil
 		}
 		if action == api.DomainActionBlock {
 			cp.Hidden++
@@ -371,6 +409,7 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 			action = ""
 			r.Rule = ""
 			r.Tags = nil
+			r.ListTags = nil
 		}
 		item := ranked{result: r, tier: 1, key: float64(i)}
 		switch action {

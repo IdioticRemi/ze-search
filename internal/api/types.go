@@ -96,6 +96,10 @@ type Result struct {
 
 	Rule DomainAction `json:"rule,omitempty"`
 	Tags []DomainTag  `json:"tags,omitempty"`
+	// ListTags are the enabled bundled lists' matches for this site (each
+	// list's longest match, one per tag), before the owner's tags and
+	// dismissals are applied. Tags holds the outcome.
+	ListTags []ListTag `json:"listTags,omitempty"`
 	// OriginalIndex lets optimistic rule changes use the same page positions as the server.
 	OriginalIndex *int `json:"originalIndex,omitempty"`
 	// Image is set when Kind is "image".
@@ -185,6 +189,9 @@ type Prefs struct {
 	// CurrencyRates controls on-demand ECB downloads.
 	CurrencyRates bool                    `json:"currencyRates"`
 	TagEffects    map[DomainTag]TagEffect `json:"tagEffects"`
+	// TagLists are the ids of the bundled reputation lists the owner turned
+	// on. Every list is off by default.
+	TagLists []string `json:"tagLists"`
 }
 
 type DomainTag string
@@ -216,9 +223,35 @@ type LensInput struct {
 	Domains []string `json:"domains"`
 }
 
+// DomainTags are the owner's tags for one domain. Dismissed tags suppress
+// the same tag from every bundled list for the domain and its subdomains.
 type DomainTags struct {
-	Domain string      `json:"domain"`
-	Tags   []DomainTag `json:"tags"`
+	Domain    string      `json:"domain"`
+	Tags      []DomainTag `json:"tags"`
+	Dismissed []DomainTag `json:"dismissed"`
+}
+
+// ListTag is a tag a bundled list gives to a result's site.
+type ListTag struct {
+	Tag DomainTag `json:"tag"`
+	// List is the id of the list, see TagList.
+	List string `json:"list"`
+	// Domain is the list entry that matched: the host or one of its parents.
+	Domain string `json:"domain"`
+}
+
+// TagList describes a bundled reputation list, returned by GET /api/tag-lists.
+type TagList struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// ShortName fits beside a tag in the site menu.
+	ShortName   string      `json:"shortName"`
+	Description string      `json:"description"`
+	Source      string      `json:"source"`
+	Licence     string      `json:"licence"`
+	Generated   string      `json:"generated"`
+	Domains     int         `json:"domains"`
+	Tags        []DomainTag `json:"tags"`
 }
 
 // Rates are the ECB euro foreign exchange reference rates.

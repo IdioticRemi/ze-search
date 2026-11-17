@@ -33,6 +33,11 @@ ZE_PUBLIC_URL=http://localhost:8080 \
 | `ZE_SECRET_KEY`      |                         | Encrypts stored API keys (AI). Use `openssl rand -base64 32`; changing it means re-entering keys. |
 | `ZE_TRUSTED_PROXIES` |                         | CIDRs allowed to set identity headers (for the future `proxy` auth mode).        |
 
+Optional reputation lists (off by default):
+
+- Derived from [Wikipedia: Reliable sources/Perennial sources](https://en.wikipedia.org/wiki/Wikipedia:Reliable_sources/Perennial_sources) by Wikipedia contributors, CC BY-SA 4.0. The derived data file is under the same licence (`internal/reputation/data/LICENSE.wikipedia-rsp`).
+- Site list of [Bypass Paywalls Clean](https://gitflic.ru/project/magnolia1234/bypass-paywalls-chrome-clean) by magnolia1234, MIT licensed (`internal/reputation/data/LICENSE.bpc-paywalls`).
+
 SearXNG must have the `json` format enabled (`search.formats` in `settings.yml`).
 ze-search caches results for 10 minutes, deduplicates identical in-flight
 requests, limits concurrency to 4, and never retries upstream errors.

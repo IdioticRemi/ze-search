@@ -182,6 +182,8 @@ func DefaultPrefs() api.Prefs {
 			api.DomainTagPaywall: api.TagEffectLabel, api.DomainTagConsentWall: api.TagEffectLabel,
 			api.DomainTagUnreliable: api.TagEffectLower, api.DomainTagTrusted: api.TagEffectRaise,
 		},
+		// Reputation lists are other people's judgements: all off until chosen.
+		TagLists: []string{},
 	}
 }
 
@@ -201,6 +203,9 @@ func (s *Store) Prefs(ctx context.Context, userID int64) (api.Prefs, error) {
 	}
 	if p.TagEffects == nil {
 		p.TagEffects = DefaultPrefs().TagEffects
+	}
+	if p.TagLists == nil {
+		p.TagLists = []string{}
 	}
 	return p, nil
 }
