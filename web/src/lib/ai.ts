@@ -191,13 +191,46 @@ export function useAIFollowUps(
     // Keep the first answer cached as long as its thread.
     if (first.status === "done") qc.setQueryData(firstKey, first);
   };
-  const abortRef = useRef<AbortController | null>(null);
-  useEffect(() => () => abortRef.current?.abort(), []);
+  // The request in flight, set synchronously so two sends in one render
+  // can't both start (React state would only catch the second after a commit).
+  const flight = useRef<{ ctrl: AbortController; base: FollowUpTurn[]; turn: FollowUpTurn } | null>(
+    null,
+  );
+  // Bumped when the cache drops this answer (settings changed, results
+  // invalidated): late callbacks of an older thread must not write it back.
+  const generation = useRef(0);
+  const keyHash = JSON.stringify(key);
+  const firstHash = JSON.stringify(firstKey);
+  useEffect(() => {
+    const reset = () => {
+      generation.current++;
+      flight.current?.ctrl.abort();
+      flight.current = null;
+      setTurns([]);
+    };
+    const unsubscribe = qc.getQueryCache().subscribe((e) => {
+      if (e.type !== "removed") return;
+      const h = JSON.stringify(e.query.queryKey);
+      if (h === keyHash || h === firstHash) reset();
+    });
+    return () => {
+      unsubscribe();
+      // Leaving mid-answer (a result clicked, Back): keep the question,
+      // marked as stopped, so Back shows where the thread ended.
+      const f = flight.current;
+      flight.current = null;
+      if (!f) return;
+      f.ctrl.abort();
+      qc.setQueryData(key, [...f.base, { ...f.turn, status: "error", message: "Stopped." }]);
+    };
+    // key and firstKey are derived from keyHash and firstHash.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qc, keyHash, firstHash]);
 
   const streaming = turns.at(-1)?.status === "streaming";
 
   const run = (base: FollowUpTurn[], question: string) => {
-    if (first.status !== "done") return;
+    if (first.status !== "done" || flight.current) return;
     const messages: AITurn[] = [
       { role: "assistant", content: clipChars(first.text, MAX_ASSISTANT_CHARS) },
     ];
@@ -210,34 +243,39 @@ export function useAIFollowUps(
     messages.push({ role: "user", content: question });
 
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    let turn: FollowUpTurn = { question, status: "streaming", text: "" };
+    const gen = generation.current;
+    const f = { ctrl, base, turn: { question, status: "streaming", text: "" } as FollowUpTurn };
+    flight.current = f;
+    const live = () => !ctrl.signal.aborted && gen === generation.current;
     const update = (next: FollowUpTurn) => {
-      turn = next;
+      f.turn = next;
       const all = [...base, next];
-      if (next.status !== "streaming") save(all);
+      if (next.status !== "streaming") {
+        if (flight.current === f) flight.current = null;
+        save(all);
+      }
       setTurns(all);
     };
-    const fail = (message: string) => update({ ...turn, status: "error", message });
-    update(turn);
+    const fail = (message: string) => update({ ...f.turn, status: "error", message });
+    update(f.turn);
     streamAIFollowUp({ q: params.q, time: params.time ?? "", messages }, ctrl.signal, (e) => {
-      // After Stop, this turn is settled and a newer one may be running.
-      if (ctrl.signal.aborted || turn.status !== "streaming") return;
+      // After Stop or a reset, this turn is settled and a newer one may be running.
+      if (!live() || f.turn.status !== "streaming") return;
       try {
-        if (e.event === "meta") update({ ...turn, meta: JSON.parse(e.data) as AIAnswerMeta });
+        if (e.event === "meta") update({ ...f.turn, meta: JSON.parse(e.data) as AIAnswerMeta });
         else if (e.event === "delta")
-          update({ ...turn, text: turn.text + (JSON.parse(e.data) as AIAnswerDelta).text });
-        else if (e.event === "done") update({ ...turn, status: "done" });
+          update({ ...f.turn, text: f.turn.text + (JSON.parse(e.data) as AIAnswerDelta).text });
+        else if (e.event === "done") update({ ...f.turn, status: "done" });
         else if (e.event === "error") fail((JSON.parse(e.data) as AIAnswerError).message);
       } catch {
         fail("The AI answer couldn't be read.");
       }
     }).then(
       () => {
-        if (turn.status === "streaming") fail("The AI answer couldn't be loaded.");
+        if (live() && f.turn.status === "streaming") fail("The AI answer couldn't be loaded.");
       },
       (err: unknown) => {
-        if (ctrl.signal.aborted || turn.status !== "streaming") return;
+        if (!live() || f.turn.status !== "streaming") return;
         fail(err instanceof ApiError ? err.message : "The AI answer couldn't be loaded.");
       },
     );
@@ -260,12 +298,13 @@ export function useAIFollowUps(
       if (last?.status === "error") run(settled, last.question);
     },
     stop: () => {
-      if (!streaming || !last) return;
-      abortRef.current?.abort();
-      abortRef.current = null;
+      const f = flight.current;
+      if (!f) return;
+      flight.current = null;
+      f.ctrl.abort();
       const stopped: FollowUpTurn[] = [
-        ...turns.slice(0, -1),
-        { ...last, status: "error", message: "Stopped." },
+        ...f.base,
+        { ...f.turn, status: "error", message: "Stopped." },
       ];
       save(stopped);
       setTurns(stopped);

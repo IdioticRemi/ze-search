@@ -174,7 +174,7 @@ export function AIAnswer({
       <div className="mb-2 flex h-9 min-w-0 items-center pointer-coarse:h-11">
         {state.status === "done" &&
           (followUps.limitReached ? (
-            <p className="truncate text-[0.8rem] text-muted">
+            <p className="text-[0.8rem] leading-4 text-muted">
               Follow-up limit reached. Start a new search to continue.
             </p>
           ) : (
@@ -232,9 +232,14 @@ function FollowUp({
       )}
       {turn.status === "error" && (
         <div className="flex flex-wrap items-center gap-x-2">
-          <p role="alert" className="text-sm text-danger">
-            {turn.message}
-          </p>
+          {/* A Stop the owner chose is not an alert; failures are. */}
+          {turn.message === "Stopped." ? (
+            <p className="text-sm text-muted">{turn.message}</p>
+          ) : (
+            <p role="alert" className="text-sm text-danger">
+              {turn.message}
+            </p>
+          )}
           {onRetry && (
             <PanelButton onClick={onRetry} label="Try this follow-up again" touch>
               <RotateCw aria-hidden className="size-3.5" /> Retry

@@ -252,3 +252,45 @@ test("Stop aborts the request; Retry resends the same thread; the limit is five"
   await act(async () => thread.ask("q6"));
   expect(calls).toHaveLength(7);
 });
+
+test("two sends in one batch start one request; leaving mid-answer keeps the question as stopped", async () => {
+  stubFetch();
+  await renderThread();
+  await finish();
+  await act(async () => {
+    thread.ask("one?");
+    thread.ask("two?");
+  });
+  expect(calls).toHaveLength(1);
+  await act(async () => calls[0].send("delta", { text: "Part" }));
+  await vi.waitFor(() => expect(thread.turns[0].text).toBe("Part"));
+  await act(async () => root.render(<QueryClientProvider client={qc}>{null}</QueryClientProvider>));
+  expect(calls[0].signal.aborted).toBe(true);
+  await renderThread("back");
+  expect(thread.turns).toEqual([
+    expect.objectContaining({
+      question: "one?",
+      status: "error",
+      message: "Stopped.",
+      text: "Part",
+    }),
+  ]);
+});
+
+test("invalidation while the panel is open drops the thread and keeps late replies out of the cache", async () => {
+  stubFetch();
+  await renderThread();
+  await finish();
+  await act(async () => thread.ask("first?"));
+  await answerFollowUp(calls[0], "One");
+  await act(async () => thread.ask("second?"));
+  await act(async () => invalidateResults(qc));
+  expect(thread.turns).toEqual([]);
+  expect(calls[1].signal.aborted).toBe(true);
+  // The aborted request settles later; it must not write the old thread back.
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(thread.turns).toEqual([]);
+  expect(qc.getQueryCache().findAll({ queryKey: ["ai", "answer"] })).toEqual([]);
+});
