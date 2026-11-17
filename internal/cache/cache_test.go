@@ -26,4 +26,25 @@ func TestLRUEvictsOldestAndExpires(t *testing.T) {
 	if _, ok := c.Get("a"); ok {
 		t.Fatal("a should have expired")
 	}
+	for _, tt := range []struct {
+		name    string
+		ttl     time.Duration
+		elapsed time.Duration
+		want    bool
+	}{
+		{"shorten", time.Minute, 2 * time.Minute, false},
+		{"do not extend", time.Hour, 11 * time.Minute, false},
+		{"keep fresh", time.Minute, 30 * time.Second, true},
+		{"remove", 0, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c.Set("scope", 1, 10*time.Minute)
+			c.LimitTTL("scope", tt.ttl)
+			now = now.Add(tt.elapsed)
+			c.LimitTTL("scope", tt.ttl)
+			if _, ok := c.Get("scope"); ok != tt.want {
+				t.Fatalf("present=%v want=%v", ok, tt.want)
+			}
+		})
+	}
 }

@@ -8,6 +8,9 @@ export const VERTICALS = [
 
 export type VerticalId = (typeof VERTICALS)[number]["id"];
 
+/** Add new searchable verticals here when their provider support lands. */
+export const supportsLens = (id: string) => ["web", "images"].includes(id);
+
 export function isVerticalId(value: unknown): value is VerticalId {
   return VERTICALS.some((v) => v.id === value);
 }

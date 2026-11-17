@@ -5,7 +5,8 @@ import { verticalsQuery } from "../lib/available-verticals";
 import { HomeAreaHint, PlaceItem, PlacesEmpty } from "../components/places";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { useHiddenTabs } from "../lib/device";
-import { VERTICALS, type VerticalId } from "../lib/verticals";
+import { VERTICALS, supportsLens, type VerticalId } from "../lib/verticals";
+import { LensEmpty, SearchAllSites } from "../components/lens-state";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -34,7 +35,7 @@ import { SearchBox } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
-import { prefsQuery, ratesQuery, searchQuery, usePrefs } from "../lib/queries";
+import { lensesQuery, prefsQuery, ratesQuery, searchQuery, usePrefs } from "../lib/queries";
 import { searchRoute } from "../router";
 import { useSiteRules } from "../lib/site-rules";
 import { SiteMenuProvider } from "../components/site-menu";
@@ -73,6 +74,9 @@ export function SearchPage() {
   const navigate = useNavigate();
   const prefs = usePrefs();
   const { q, time, page, type } = params;
+  const lens = supportsLens(type ?? "web") ? params.lens : undefined;
+  const lenses = useQuery(lensesQuery);
+  const activeLens = lenses.data?.find((item) => String(item.id) === lens);
   const images = type === "images";
   const videos = type === "videos";
   const maps = type === "maps";
@@ -101,7 +105,7 @@ export function SearchPage() {
         : null;
   // Freeze the automatic reservation for this displayed search. Background
   // recovery must not insert a panel above results already on screen.
-  const decisionKey = JSON.stringify([q, time, page, params.ai, type]);
+  const decisionKey = JSON.stringify([q, time, page, params.ai, type, lens]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
     setPanel({ key: decisionKey, decision, asked: false });
@@ -112,12 +116,15 @@ export function SearchPage() {
   const showAI = aiReady && web && !page && (panel.decision === true || panel.asked);
 
   const query = useQuery({
-    ...searchQuery({ q, page: maps ? undefined : page, time: maps ? undefined : time, type }),
+    ...searchQuery({ q, page: maps ? undefined : page, time: maps ? undefined : time, type, lens }),
     enabled: q.trim() !== "" && !images && !videos,
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey.at(-1) === (lens ?? "") ? keepPreviousData(previous) : undefined,
   });
-  const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
-  const siteRules = useSiteRules(searchQuery({ q, page, time, type }).queryKey, decisionKey);
+  const { data: cachedData, error, isPending, isFetching, isPlaceholderData, refetch } = query;
+  const invalidLens = error instanceof ApiError && error.code === "invalid_lens";
+  const data = invalidLens ? undefined : cachedData;
+  const siteRules = useSiteRules(searchQuery({ q, page, time, type, lens }).queryKey, decisionKey);
   // Keep the displayed infobox and its disclosure stable during background refreshes.
   const hasData = !!data && !isPlaceholderData;
   const [info, setInfo] = useState({
@@ -132,17 +139,17 @@ export function SearchPage() {
   const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
   // Computed during render, so the card is in the first paint above the skeletons.
   const local = useMemo(() => {
-    if (!web || page || hasBang(q)) return null;
+    if (!web || page || lens || hasBang(q)) return null;
     const ctx = deviceContext();
     const answer = instantAnswer(q, ctx);
     return { ctx, answer, currency: answer ? null : currencyCandidate(q) };
-  }, [q, web, page]);
+  }, [q, web, page, lens]);
   const instant = local?.answer ?? null;
   // Rates are only requested for a currency query, and never with the setting off.
   const currencyOn = prefsQ.data?.currencyRates;
   const currency = currencyOn === false ? null : (local?.currency ?? null);
   const ratesQ = useQuery({ ...ratesQuery, enabled: !!currency && currencyOn === true });
-  const isLocal = web && !page && !showAI && params.ai !== "1" && localIntent(q);
+  const isLocal = !lens && web && !page && !showAI && params.ai !== "1" && localIntent(q);
   const lookup = isLocal && prefsQ.data?.placesInWeb === true && available.includes("maps");
   const reservePlaces =
     isLocal &&
@@ -195,7 +202,7 @@ export function SearchPage() {
             <Logo />
           </div>
           <div className="min-w-0 flex-1 md:max-w-[44rem]">
-            <SearchBox key={q} initial={q} type={type} />
+            <SearchBox key={q} initial={q} type={type} lens={lens} />
           </div>
           <div className="ml-auto">
             <SettingsLink />
@@ -210,6 +217,7 @@ export function SearchPage() {
             <VerticalTabs
               q={q}
               time={time}
+              lens={lens}
               active={type ?? "web"}
               available={available}
               hidden={hidden}
@@ -221,7 +229,7 @@ export function SearchPage() {
                 onChange={(v) =>
                   void navigate({
                     to: "/search",
-                    search: { q, time: v === "any" ? undefined : v, type },
+                    search: { q, time: v === "any" ? undefined : v, type, lens },
                   })
                 }
                 items={TIME_OPTIONS}
@@ -233,6 +241,28 @@ export function SearchPage() {
                 }
               />
             )}
+            {supportsLens(type ?? "web") && !!lenses.data?.length && (
+              <Select
+                label="Lens"
+                value={lens ?? "all"}
+                onChange={(value) =>
+                  void navigate({
+                    to: "/search",
+                    search: { q, time, type, lens: value === "all" ? undefined : value },
+                  })
+                }
+                items={[
+                  { value: "all", label: "All sites" },
+                  ...lenses.data.map((item) => ({ value: String(item.id), label: item.name })),
+                ]}
+                triggerClassName={
+                  lens
+                    ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                    : "text-fg-soft"
+                }
+              />
+            )}
+            {lens && <SearchAllSites q={q} time={time} type={type} />}
             {aiReady && web && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
@@ -253,6 +283,8 @@ export function SearchPage() {
           {images ? (
             <ImageResults
               q={q}
+              lens={lens}
+              lensName={activeLens?.name}
               time={time}
               img={params.img}
               ip={params.ip}
@@ -290,8 +322,8 @@ export function SearchPage() {
 
               {showAI && (
                 <AIAnswer
-                  key={JSON.stringify([q, time, aiConfig?.model, evidence])}
-                  params={{ q, time }}
+                  key={JSON.stringify([q, time, lens, aiConfig?.model, evidence])}
+                  params={{ q, time, lens }}
                   ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
                   evidence={evidence}
                   favicons={prefs.favicons}
@@ -342,8 +374,9 @@ export function SearchPage() {
 
                 {error && !data && aiDecided && (
                   <ErrorState
+                    title={invalidLens ? "This lens is unavailable" : undefined}
                     message={errMsg}
-                    onRetry={() => void refetch()}
+                    onRetry={invalidLens ? undefined : () => void refetch()}
                     retrying={isFetching}
                   />
                 )}
@@ -355,7 +388,7 @@ export function SearchPage() {
                         Did you mean{" "}
                         <Link
                           to="/search"
-                          search={{ q: data.corrections[0], time, type }}
+                          search={{ q: data.corrections[0], time, type, lens }}
                           className="font-medium text-link italic hover:underline"
                         >
                           {data.corrections[0]}
@@ -384,6 +417,8 @@ export function SearchPage() {
                           </a>
                           .
                         </p>
+                      ) : lens ? (
+                        <LensEmpty q={q} time={time} name={activeLens?.name ?? "this lens"} />
                       ) : maps ? (
                         data.hint === "home_area_required" ? (
                           <HomeAreaHint />
@@ -420,7 +455,7 @@ export function SearchPage() {
                             <li key={s}>
                               <Link
                                 to="/search"
-                                search={{ q: s, time, type }}
+                                search={{ q: s, time, type, lens }}
                                 className="inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
                               >
                                 {s}
@@ -432,7 +467,14 @@ export function SearchPage() {
                     )}
 
                     {!maps && (
-                      <Pager type={type} q={q} time={time} prev={data.prev} next={data.next} />
+                      <Pager
+                        type={type}
+                        q={q}
+                        time={time}
+                        lens={lens}
+                        prev={data.prev}
+                        next={data.next}
+                      />
                     )}
                     {(data.results.length > 0 || data.hidden > 0) && (
                       <DegradedNote items={data.degraded} />

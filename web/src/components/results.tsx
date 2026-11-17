@@ -441,6 +441,7 @@ export function SourcesFailure({
 export function Pager({
   q,
   time,
+  lens,
   prev,
   next,
   type,
@@ -448,6 +449,7 @@ export function Pager({
   q: string;
   time?: string;
   type?: VerticalId;
+  lens?: string;
   prev?: string;
   next?: string;
 }) {
@@ -457,14 +459,14 @@ export function Pager({
   return (
     <nav aria-label="Pagination" className="flex items-center justify-between gap-3">
       {prev ? (
-        <Link to="/search" search={{ q, time, type, page: prev }} className={cls} rel="prev">
+        <Link to="/search" search={{ q, time, type, lens, page: prev }} className={cls} rel="prev">
           <ArrowLeft aria-hidden className="size-4" /> Previous
         </Link>
       ) : (
         <span />
       )}
       {next && (
-        <Link to="/search" search={{ q, time, type, page: next }} className={cls} rel="next">
+        <Link to="/search" search={{ q, time, type, lens, page: next }} className={cls} rel="next">
           Next <ArrowRight aria-hidden className="size-4" />
         </Link>
       )}
@@ -476,25 +478,27 @@ export function ErrorState({
   title = "Search is unavailable right now",
   message,
   onRetry,
-  retrying,
+  retrying = false,
 }: {
   title?: string;
   message: string;
-  onRetry: () => void;
-  retrying: boolean;
+  onRetry?: () => void;
+  retrying?: boolean;
 }) {
   return (
     <div role="alert" className="rounded-xl border border-line bg-surface px-5 py-6">
       <p className="font-medium text-fg">{title}</p>
       <p className="mt-1 text-sm text-muted">{message}</p>
-      <button
-        type="button"
-        onClick={onRetry}
-        disabled={retrying}
-        className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60 pointer-coarse:min-h-11"
-      >
-        <RotateCw aria-hidden className={`size-4 ${retrying ? "animate-spin" : ""}`} /> Try again
-      </button>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={retrying}
+          className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60 pointer-coarse:min-h-11"
+        >
+          <RotateCw aria-hidden className={`size-4 ${retrying ? "animate-spin" : ""}`} /> Try again
+        </button>
+      )}
     </div>
   );
 }

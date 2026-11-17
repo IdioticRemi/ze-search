@@ -34,9 +34,11 @@ import (
 )
 
 type fakeProvider struct {
-	calls int
-	maps  bool
-	last  provider.Query
+	calls       int
+	maps        bool
+	last        provider.Query
+	corrections []string
+	suggestions []string
 }
 
 func (f *fakeProvider) Verticals() []provider.Vertical {
@@ -72,6 +74,8 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 		}}, nil
 	}
 	return &provider.Response{
+		Corrections: f.corrections,
+		Suggestions: f.suggestions,
 		Results: []api.Result{
 			{ID: "1", Kind: api.ResultKindWeb, Title: "A", URL: "https://a.example.com/", Host: "a.example.com"},
 			{ID: "2", Kind: api.ResultKindWeb, Title: "B", URL: "https://blocked.org/x", Host: "blocked.org"},
@@ -543,6 +547,15 @@ func TestHomeAreaPrefsValidation(t *testing.T) {
 
 func TestCrossSiteMutationRejected(t *testing.T) {
 	h, _, _ := newTestServer(t)
+	for _, method := range []string{"POST", "PUT", "DELETE"} {
+		path := "/api/lenses"
+		if method != "POST" {
+			path += "/1"
+		}
+		if w := do(h, method, path, `{"name":"Forums","domains":["example.com"]}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
+			t.Fatalf("cross-site lens %s: %d", method, w.Code)
+		}
+	}
 	w := do(h, "PUT", "/api/prefs", `{"safeSearch":2,"language":"en","openInNewTab":true,"favicons":true,"suggestions":true}`,
 		map[string]string{"Sec-Fetch-Site": "cross-site"})
 	if w.Code != 403 {
@@ -675,7 +688,7 @@ func TestBangLookup(t *testing.T) {
 }
 
 func TestAIAnswerSSE(t *testing.T) {
-	h, _, _ := newTestServer(t)
+	h, fp, st := newTestServer(t)
 	// Disabled AI is a plain JSON 409, not a stream.
 	if w := do(h, "GET", "/api/ai/answer?q=hello%3F", "", nil); w.Code != http.StatusConflict {
 		t.Fatalf("disabled: %d", w.Code)
@@ -714,6 +727,14 @@ func TestAIAnswerSSE(t *testing.T) {
 			t.Errorf("AI sources not reranked: %s", out)
 		}
 	}
+	lens, err := st.CreateLens(context.Background(), store.OwnerID, api.LensInput{Name: "Docs", Domains: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wLens := do(h, "GET", "/api/ai/answer?q=hello%3F&lens="+strconv.FormatInt(lens.ID, 10), "", nil)
+	if out := wLens.Body.String(); !strings.Contains(out, `"n":1,"title":"A"`) || strings.Contains(out, `"title":"B"`) || fp.last.Text != "hello? site:example.com" {
+		t.Fatalf("lens AI=%s provider=%+v", out, fp.last)
+	}
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"blocked.org","tags":["unreliable"]}`, sameOriginHdr); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
@@ -732,6 +753,10 @@ func TestAIBangRedirect(t *testing.T) {
 	w := do(h, "GET", "/search?q=%21ai+why+is+the+sky+blue", "", nil)
 	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&q=why+is+the+sky+blue" {
 		t.Fatalf("got %d %q", w.Code, w.Header().Get("Location"))
+	}
+	w = do(h, "GET", "/search?q=%21ai+keyboard&lens=3", "", nil)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&lens=3&q=keyboard" {
+		t.Fatalf("scoped AI redirect: %d %q", w.Code, w.Header().Get("Location"))
 	}
 }
 
@@ -844,5 +869,90 @@ func TestRatesAPI(t *testing.T) {
 				t.Errorf("%d ECB requests, want %d", rg.calls, tc.fetches)
 			}
 		})
+	}
+}
+
+func TestLensesAPI(t *testing.T) {
+	h, fp, st := newTestServer(t)
+	for _, tt := range []struct{ body, code string }{
+		{`{"name":"","domains":["example.com"]}`, "invalid_name"},
+		{`{"name":"` + strings.Repeat("a", 31) + `","domains":["example.com"]}`, "invalid_name"},
+		{`{"name":"Forums","domains":[]}`, "invalid_domains"},
+		{`{"name":"Forums","domains":["not a domain"]}`, "invalid_domains"},
+		{`{"name":"Forums","domains":["a.com","b.com","c.com","d.com","e.com","f.com","g.com","h.com","i.com","j.com","k.com"]}`, "invalid_domains"},
+	} {
+		w := do(h, "POST", "/api/lenses", tt.body, sameOriginHdr)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), `"code":"`+tt.code+`"`) {
+			t.Fatalf("validation: %d %s", w.Code, w.Body)
+		}
+	}
+	w := do(h, "POST", "/api/lenses", `{"name":" Forums ","domains":["https://www.Example.com/path","example.com"]}`, sameOriginHdr)
+	if w.Code != 201 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	var lens api.Lens
+	json.Unmarshal(w.Body.Bytes(), &lens)
+	if lens.Name != "Forums" || len(lens.Domains) != 1 || lens.Domains[0] != "example.com" {
+		t.Fatal(lens)
+	}
+	path := "/api/lenses/" + strconv.FormatInt(lens.ID, 10)
+	suffix := "&lens=" + strconv.FormatInt(lens.ID, 10)
+	if w := do(h, "POST", "/api/lenses", `{"name":"Forums","domains":["a.com"]}`, sameOriginHdr); w.Code != 400 || !strings.Contains(w.Body.String(), "duplicate_name") {
+		t.Fatal(w.Body)
+	}
+	if w := do(h, "GET", "/api/lenses", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Forums") {
+		t.Fatal(w.Body)
+	}
+	for _, vertical := range []string{"", "&type=images"} {
+		w := do(h, "GET", "/api/search?q=hello"+suffix+vertical, "", nil)
+		var got api.SearchResponse
+		json.Unmarshal(w.Body.Bytes(), &got)
+		if w.Code != 200 || got.Query != "hello" || len(got.Results) != 1 || got.Results[0].Host != "a.example.com" || fp.last.Text != "hello site:example.com" {
+			t.Fatalf("search=%s query=%+v", w.Body, fp.last)
+		}
+	}
+	fp.corrections = []string{"hullo site:example.com", "hello site:example.com", "hey site:other.com", "hullo\t site:example.com"}
+	fp.suggestions = []string{"help site:example.com", "related", "hello", "hmm SITE:other.com"}
+	w = do(h, "GET", "/api/search?q=hello&time=week"+suffix, "", nil)
+	var suggested api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &suggested)
+	if strings.Join(suggested.Corrections, ",") != "hullo" || strings.Join(suggested.Suggestions, ",") != "help,related" {
+		t.Fatalf("injected operators leaked: %s", w.Body)
+	}
+	w = do(h, "GET", "/api/search?q="+url.QueryEscape("hello site:example.com")+"&time=week", "", nil)
+	var raw api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &raw)
+	if len(raw.Corrections) != 4 || raw.Corrections[0] != "hullo site:example.com" {
+		t.Fatalf("shared suggestions mutated: %s", w.Body)
+	}
+	if _, err := st.UpsertDomainRule(context.Background(), store.OwnerID, "example.com", api.DomainActionBlock); err != nil {
+		t.Fatal(err)
+	}
+	w = do(h, "GET", "/api/search?q=hello"+suffix, "", nil)
+	var blocked api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &blocked)
+	if len(blocked.Results) != 0 || blocked.Hidden != 1 {
+		t.Fatal(w.Body)
+	}
+	w = do(h, "GET", "/api/search?q="+url.QueryEscape("hello site:elsewhere.com")+suffix, "", nil)
+	if w.Code != 200 || fp.last.Text != "hello site:elsewhere.com" {
+		t.Fatal(w.Body)
+	}
+	if w := do(h, "PUT", path, `{"name":"Docs","domains":["blocked.org"]}`, sameOriginHdr); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if w := do(h, "DELETE", path, "", sameOriginHdr); w.Code != 204 {
+		t.Fatal(w.Body)
+	}
+	for _, id := range []string{strconv.FormatInt(lens.ID, 10), "-1", "abc", "0", "999999", ""} {
+		for _, route := range []string{"/api/search", "/api/ai/answer"} {
+			w := do(h, "GET", route+"?q=hello&lens="+id, "", nil)
+			if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_lens") {
+				t.Fatalf("invalid: %d %s", w.Code, w.Body)
+			}
+		}
+	}
+	if w := do(h, "PUT", path, `{"name":"Gone","domains":["a.com"]}`, sameOriginHdr); w.Code != 404 {
+		t.Fatal(w.Body)
 	}
 }

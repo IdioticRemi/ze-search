@@ -21,6 +21,7 @@ import { Segmented, SelectRow, Switch } from "../components/controls";
 import { AISection } from "../components/ai-section";
 import { BackLink } from "../components/chrome";
 import { BangsSection } from "../components/bangs-section";
+import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
 import type { DomainAction, Prefs } from "../gen/api";
@@ -44,6 +45,7 @@ const SECTIONS = [
   { id: "providers", label: "Providers" },
   { id: "ai", label: "AI answers" },
   { id: "domains", label: "Site rules" },
+  { id: "lenses", label: "Lenses" },
   { id: "bangs", label: "Bangs" },
   { id: "browser", label: "Browser setup" },
 ];
@@ -189,6 +191,7 @@ export function SettingsPage() {
           <ProvidersSection />
           <AISection />
           <DomainsSection />
+          <LensesSection />
           <BangsSection />
           <BrowserSection />
         </div>

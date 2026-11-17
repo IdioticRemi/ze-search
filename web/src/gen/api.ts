@@ -214,6 +214,15 @@ export const TagEffectLabel: TagEffect = "label";
 export const TagEffectLower: TagEffect = "lower";
 export const TagEffectHide: TagEffect = "hide";
 export const TagEffectRaise: TagEffect = "raise";
+export interface Lens {
+  id: number /* int64 */;
+  name: string;
+  domains: string[];
+}
+export interface LensInput {
+  name: string;
+  domains: string[];
+}
 export interface DomainTags {
   domain: string;
   tags: DomainTag[];

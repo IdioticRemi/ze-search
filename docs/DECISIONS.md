@@ -234,3 +234,24 @@ Photon's city matches lack structured country codes, so the picker keeps the
 final country label from a descriptive title as an exact-name fallback; it
 never guesses an ISO code or performs another lookup. Unknown countries stay
 visible. The home lookup runs only on Find, with manual retries.
+
+## 2026-11-17: Lenses use rewrite plus post-filter
+
+A saved lens appends site operators so engines search the selected sites, then
+filters result hosts on copies after the shared cache so the scope is guaranteed.
+Site rules and tags still apply. Existing site operators skip the rewrite;
+unscoped answers, infoboxes and local cards are omitted during lens searches.
+The display query stays separate from provider text. Unknown lenses fail closed.
+
+The nine-request SearXNG experiment tied bare OR and pipe at 30 surviving
+results each, versus 27 with parentheses. Bare OR is the simpler tied winner.
+The other six requests returned zero while engines reported CAPTCHA/rate limits;
+these numbers do not establish a general engine-quality difference. No retries.
+Rewrites over 900 bytes fall back to post-filtering rather than truncating sites.
+Lenses stay in creation order; Maps drops the scope, and new searches from home
+start unscoped.
+
+Lens IDs use SQLite AUTOINCREMENT: a deleted lens URL must stay invalid, even
+after another lens is created. Plain INTEGER PRIMARY KEY can reuse deleted IDs
+and silently change that URL's scope. Engine corrections and related searches
+have the injected site suffix removed on copies; ambiguous site syntax is omitted.

@@ -3,8 +3,17 @@ import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
-import { createDomainRule, deleteDomainRule, putDomainTags, putPrefs } from "../lib/api";
+import { DEFAULT_PREFS, lensesQuery, prefsQuery } from "../lib/queries";
+import {
+  ApiError,
+  createLens,
+  updateLens,
+  deleteLens,
+  createDomainRule,
+  deleteDomainRule,
+  putDomainTags,
+  putPrefs,
+} from "../lib/api";
 import { SettingsPage } from "./settings";
 
 import { fetchSearch } from "../lib/api";
@@ -25,6 +34,10 @@ vi.mock("../lib/api", async (importOriginal) => ({
   getVerticals: () => new Promise(() => {}),
 
   createDomainRule: vi.fn(),
+  listLenses: vi.fn(() => Promise.resolve([])),
+  createLens: vi.fn(),
+  updateLens: vi.fn(),
+  deleteLens: vi.fn(),
   listDomainTags: vi.fn(() => Promise.resolve([])),
   putDomainTags: vi.fn(),
   listDomainRules: () => new Promise(() => {}),
@@ -57,6 +70,7 @@ beforeEach(() => {
   notifyManager.setScheduler(queueMicrotask);
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false });
+  qc.setQueryData(lensesQuery.queryKey, []);
   qc.setQueryData(["domain-rules"], [{ id: 1, domain: "example.com", action: "block" }]);
   qc.setQueryData(
     ["bangs", "custom"],
@@ -87,6 +101,133 @@ async function render() {
     ),
   );
 }
+
+async function lensField(id: string, value: string) {
+  const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      id === "lens-name" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+test("pending lens saves lock the draft until the response arrives", async () => {
+  let finish!: (lens: import("../gen/api").Lens) => void;
+  vi.mocked(createLens).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await render();
+  await lensField("lens-name", "Forums");
+  await lensField("lens-domains", "example.com");
+  await act(async () =>
+    container
+      .querySelector("#lenses form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+  for (const id of ["lens-name", "lens-domains"]) {
+    expect(container.querySelector<HTMLInputElement>(`#${id}`)!.disabled).toBe(true);
+  }
+  expect(
+    container.querySelector<HTMLButtonElement>('#lenses button[type="submit"]')!.disabled,
+  ).toBe(true);
+  expect(container.querySelector("#lenses")?.textContent).toContain("Saving…");
+  await act(async () => finish({ id: 3, name: "Forums", domains: ["example.com"] }));
+  expect(container.querySelector<HTMLInputElement>("#lens-name")!.disabled).toBe(false);
+  expect(container.querySelector("#lenses")?.textContent).toContain("Saved");
+});
+
+test("adding a starter preserves a half-written draft", async () => {
+  vi.mocked(createLens).mockResolvedValueOnce({ id: 3, name: "Forums", domains: ["reddit.com"] });
+  await render();
+  await lensField("lens-name", "My reading");
+  await lensField("lens-domains", "example.com");
+  await act(async () =>
+    [...container.querySelectorAll<HTMLButtonElement>("#lenses button")]
+      .find((button) => button.textContent === "Add Forums")!
+      .click(),
+  );
+  expect(container.querySelector<HTMLInputElement>("#lens-name")!.value).toBe("My reading");
+  expect(container.querySelector<HTMLTextAreaElement>("#lens-domains")!.value).toBe("example.com");
+});
+
+test.each(["Forums", "Docs"])(
+  "lens starter %s creates an editable lens and invalidates results",
+  async (name) => {
+    const lens = { id: 3, name, domains: ["example.com"] };
+    vi.mocked(createLens).mockResolvedValue(lens);
+    qc.setQueryData(["search", "old"], {});
+    qc.setQueryData(["ai", "answer", "old"], {});
+    await render();
+    await act(async () =>
+      [...container.querySelectorAll<HTMLButtonElement>("#lenses button")]
+        .find((button) => button.textContent === `Add ${name}`)!
+        .click(),
+    );
+    expect(createLens).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name, domains: expect.any(Array) }),
+    );
+    expect(vi.mocked(createLens).mock.calls.at(-1)![0].domains).toHaveLength(4);
+    expect(qc.getQueryData(["search", "old"])).toBeUndefined();
+    expect(qc.getQueryData(["ai", "answer", "old"])).toBeUndefined();
+    expect(container.querySelector("#lenses")?.textContent).toContain("Saved");
+  },
+);
+
+test("lenses create, edit and delete with submitted validation errors", async () => {
+  const lens = { id: 3, name: "Forums", domains: ["example.com"] };
+  vi.mocked(createLens).mockRejectedValueOnce(
+    new ApiError(400, "invalid_domains", "Enter valid domains."),
+  );
+  await render();
+  await lensField("lens-name", "Forums");
+  await lensField("lens-domains", "bad domain");
+  const submit = () =>
+    act(async () =>
+      container
+        .querySelector("#lenses form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    );
+  await submit();
+  expect(container.querySelector("#lens-error")?.textContent).toBe("Enter valid domains.");
+  expect(container.querySelector("#lens-domains")?.getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement?.id).toBe("lens-domains");
+  await lensField("lens-domains", "https://example.com/path\n\nsub.example.com");
+  expect(container.querySelector("#lens-error")).toBeNull();
+  vi.mocked(createLens).mockResolvedValue(lens);
+  await submit();
+  expect(createLens).toHaveBeenLastCalledWith({
+    name: "Forums",
+    domains: ["https://example.com/path", "sub.example.com"],
+  });
+  await act(async () => qc.setQueryData(lensesQuery.queryKey, [lens]));
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Edit Forums"]')!.click(),
+  );
+  expect(container.querySelector<HTMLInputElement>("#lens-name")!.value).toBe("Forums");
+  await lensField("lens-name", "Discussion");
+  vi.mocked(updateLens).mockResolvedValue({ ...lens, name: "Discussion" });
+  await submit();
+  expect(updateLens).toHaveBeenLastCalledWith(3, { name: "Discussion", domains: ["example.com"] });
+  await act(async () => qc.setQueryData(lensesQuery.queryKey, [lens]));
+  vi.mocked(deleteLens).mockRejectedValueOnce(new Error("offline"));
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Delete Forums"]')!.click(),
+  );
+  expect(container.querySelector("#lenses")?.textContent).toContain("Couldn't delete this lens.");
+  vi.mocked(deleteLens).mockResolvedValue(undefined);
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Delete Forums"]')!.click(),
+  );
+  expect(deleteLens).toHaveBeenLastCalledWith(3, expect.anything());
+  expect(container.querySelector("#lenses")?.textContent).toContain("Deleted");
+  await lensField("lens-name", "Next lens");
+  expect(container.querySelector('#lenses [role="status"]')?.textContent).toBe("");
+});
 
 test.each([
   ["Remove rule for example.com", "Couldn't remove this rule."],
@@ -147,7 +288,7 @@ test.each([
     const section = container.querySelector<HTMLElement>("#domains")!;
     const links = () => container.querySelectorAll('nav [aria-current="location"]');
     expect(links()).toHaveLength(1);
-    for (const id of ["appearance", "search", "domains", "bangs", "browser"]) {
+    for (const id of ["appearance", "search", "domains", "lenses", "bangs", "browser"]) {
       const target = document.getElementById(id)!;
       target.getBoundingClientRect = () => ({ top: id === "domains" ? 24 : 500 }) as DOMRect;
       target.style.scrollMarginTop = "24px";
