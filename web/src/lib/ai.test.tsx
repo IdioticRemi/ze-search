@@ -493,3 +493,25 @@ test("a background refresh after a stopped Go deeper keeps the snippet answer", 
   expect(Stream.instances).toHaveLength(2);
   expect(state).toMatchObject({ status: "done", text: "Snippet answer" });
 });
+
+test.each(["reading", "streaming"] as const)(
+  "a background refresh while Go deeper is %s returns to the snippet answer without a new request",
+  async (phase) => {
+    await snippetAnswer();
+    await act(async () => answer.deepen());
+    const deep = Stream.instances[1];
+    await act(async () => {
+      deep.send("meta", snippet);
+      deep.send("status", { reading: 1 });
+      if (phase === "streaming") {
+        deep.send("status", { read: [1] });
+        deep.send("delta", { text: "Partial" });
+      }
+    });
+    await renderDeep("a", false);
+    expect(deep.closed).toBe(true);
+    await renderDeep("a", true);
+    expect(Stream.instances).toHaveLength(2);
+    expect(state).toEqual({ status: "done", meta: snippet, text: "Snippet answer" });
+  },
+);

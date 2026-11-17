@@ -98,10 +98,11 @@ export function useAIAnswer(
 
   useEffect(() => {
     if (!enabled || evidence === undefined) return;
-    // A press of Go deeper is consumed once it settles: a later re-run (a
-    // background search refresh toggling `enabled`) replays the cache
-    // instead of reading the pages again.
+    // A press of Go deeper is consumed as soon as its request starts: any
+    // re-run (a background search refresh toggling `enabled`) replays the
+    // cache instead of reading the pages again.
     const from = deepFrom.current;
+    deepFrom.current = null;
     // Retry removes the cached answer itself, so `attempt` only has to
     // re-run this effect: later re-runs still replay.
     const cached = !from ? qc.getQueryData<AnswerState>(cacheKey) : undefined;
@@ -176,6 +177,11 @@ export function useAIAnswer(
     return () => {
       es.close();
       sourceRef.current = null;
+      // Interrupted mid-way (not by Stop): go back to the snippet answer.
+      if (from && !settled && deepActive.current === from) {
+        deepActive.current = null;
+        setState(from);
+      }
     };
     // cacheKey is derived entirely from url, model and evidence.
     // eslint-disable-next-line react-hooks/exhaustive-deps

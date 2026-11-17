@@ -90,6 +90,11 @@ func TestExtract(t *testing.T) {
 	if _, err := Extract(context.Background(), []byte(hostile), "text/html"); !errors.Is(err, ErrUnreadable) {
 		t.Errorf("hostile nesting: %v", err)
 	}
+	// One huge paragraph is clipped before it reaches the page cache.
+	huge, err := Extract(context.Background(), []byte("<p>"+strings.Repeat("word ", 200_000)+"</p>"), "text/html")
+	if err != nil || len(huge) != 1 || len([]rune(huge[0].Text)) > maxPassage {
+		t.Errorf("huge paragraph: %v, %d passages", err, len(huge))
+	}
 	// A reading deadline that has passed stops extraction.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

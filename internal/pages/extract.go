@@ -27,6 +27,8 @@ const (
 	maxTokens  = 200_000
 	// maxKept bounds what one cached page holds; selection needs far less.
 	maxKept = 100_000
+	// maxPassage bounds one passage, for the same reason.
+	maxPassage = 10_000
 )
 
 // ErrUnreadable: the page yielded too little text to be worth sending.
@@ -103,6 +105,9 @@ func Extract(ctx context.Context, body []byte, contentType string) ([]Passage, e
 	flush := func() {
 		if cur != nil {
 			cur.Text = strings.Join(strings.Fields(buf.String()), " ")
+			// One huge <p> must not fill the page cache: selection never
+			// sends more than MaxPageChars of a page anyway.
+			cur.Text = clipRunes(cur.Text, maxPassage)
 			if kept < maxKept && cur.Text != "" && (cur.Heading || cur.Code || len([]rune(cur.Text)) >= minPassage) {
 				kept += len(cur.Text)
 				out = append(out, *cur)
