@@ -8,7 +8,7 @@ import { flattenImages, tileRatio, type ImageItem } from "../lib/images";
 import { linkProps } from "../lib/links";
 import { imageSearchQuery, searchQuery } from "../lib/queries";
 import { DegradedNote, ErrorState, HiddenResultsNote, SourcesFailure } from "./results";
-import { LensEmpty, SearchAllSites } from "./lens-state";
+import { LensEmpty } from "./lens-state";
 
 type Props = {
   q: string;
@@ -141,14 +141,12 @@ export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props
         )}
         {isPending && <ImageSkeleton />}
         {((error && !data) || invalidLens) && (
-          <>
-            <ErrorState
-              message={invalidLens?.message ?? errMsg}
-              onRetry={() => void refetch()}
-              retrying={isFetching}
-            />
-            {invalidLens && <SearchAllSites {...base} />}
-          </>
+          <ErrorState
+            title={invalidLens ? "This lens is unavailable" : undefined}
+            message={invalidLens?.message ?? errMsg}
+            onRetry={invalidLens ? undefined : () => void refetch()}
+            retrying={isFetching}
+          />
         )}
         {first && !invalidLens && (
           <div className="flex flex-col gap-6">
@@ -172,10 +170,10 @@ export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props
                   onRetry={() => void refetch()}
                   retrying={isFetching}
                 />
-              ) : lens ? (
-                <LensEmpty {...base} name={lensName ?? "this lens"} />
               ) : hidden > 0 ? (
                 <p className="py-6 text-sm text-muted">Results were hidden by your site rules.</p>
+              ) : lens ? (
+                <LensEmpty {...base} name={lensName ?? "this lens"} />
               ) : (
                 <ImagesEmpty q={q} time={time} />
               )

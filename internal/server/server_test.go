@@ -34,9 +34,11 @@ import (
 )
 
 type fakeProvider struct {
-	calls int
-	maps  bool
-	last  provider.Query
+	calls       int
+	maps        bool
+	last        provider.Query
+	corrections []string
+	suggestions []string
 }
 
 func (f *fakeProvider) Verticals() []provider.Vertical {
@@ -72,6 +74,8 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 		}}, nil
 	}
 	return &provider.Response{
+		Corrections: f.corrections,
+		Suggestions: f.suggestions,
 		Results: []api.Result{
 			{ID: "1", Kind: api.ResultKindWeb, Title: "A", URL: "https://a.example.com/", Host: "a.example.com"},
 			{ID: "2", Kind: api.ResultKindWeb, Title: "B", URL: "https://blocked.org/x", Host: "blocked.org"},
@@ -906,6 +910,20 @@ func TestLensesAPI(t *testing.T) {
 		if w.Code != 200 || got.Query != "hello" || len(got.Results) != 1 || got.Results[0].Host != "a.example.com" || fp.last.Text != "hello site:example.com" {
 			t.Fatalf("search=%s query=%+v", w.Body, fp.last)
 		}
+	}
+	fp.corrections = []string{"hullo site:example.com", "hello site:example.com", "hey site:other.com", "hullo\t site:example.com"}
+	fp.suggestions = []string{"help site:example.com", "related", "hello", "hmm SITE:other.com"}
+	w = do(h, "GET", "/api/search?q=hello&time=week"+suffix, "", nil)
+	var suggested api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &suggested)
+	if strings.Join(suggested.Corrections, ",") != "hullo" || strings.Join(suggested.Suggestions, ",") != "help,related" {
+		t.Fatalf("injected operators leaked: %s", w.Body)
+	}
+	w = do(h, "GET", "/api/search?q="+url.QueryEscape("hello site:example.com")+"&time=week", "", nil)
+	var raw api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &raw)
+	if len(raw.Corrections) != 4 || raw.Corrections[0] != "hullo site:example.com" {
+		t.Fatalf("shared suggestions mutated: %s", w.Body)
 	}
 	if _, err := st.UpsertDomainRule(context.Background(), store.OwnerID, "example.com", api.DomainActionBlock); err != nil {
 		t.Fatal(err)

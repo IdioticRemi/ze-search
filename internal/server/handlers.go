@@ -182,6 +182,10 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 	}
 	cp := *resp
 	cp.Query = in.text
+	if len(lensDomains) > 0 && text != in.text {
+		cp.Corrections = cleanLensSuggestions(resp.Corrections, in.text, text)
+		cp.Suggestions = cleanLensSuggestions(resp.Suggestions, in.text, text)
+	}
 	return &cp, nil
 }
 

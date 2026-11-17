@@ -122,7 +122,8 @@ export function SearchPage() {
       previousQuery?.queryKey.at(-1) === (lens ?? "") ? keepPreviousData(previous) : undefined,
   });
   const { data: cachedData, error, isPending, isFetching, isPlaceholderData, refetch } = query;
-  const data = error instanceof ApiError && error.code === "invalid_lens" ? undefined : cachedData;
+  const invalidLens = error instanceof ApiError && error.code === "invalid_lens";
+  const data = invalidLens ? undefined : cachedData;
   const siteRules = useSiteRules(searchQuery({ q, page, time, type, lens }).queryKey, decisionKey);
   // Keep the displayed infobox and its disclosure stable during background refreshes.
   const hasData = !!data && !isPlaceholderData;
@@ -372,16 +373,12 @@ export function SearchPage() {
                 {(isPending || !aiDecided) && <ResultSkeleton />}
 
                 {error && !data && aiDecided && (
-                  <>
-                    <ErrorState
-                      message={errMsg}
-                      onRetry={() => void refetch()}
-                      retrying={isFetching}
-                    />
-                    {error instanceof ApiError && error.code === "invalid_lens" && (
-                      <SearchAllSites q={q} time={time} type={type} />
-                    )}
-                  </>
+                  <ErrorState
+                    title={invalidLens ? "This lens is unavailable" : undefined}
+                    message={errMsg}
+                    onRetry={invalidLens ? undefined : () => void refetch()}
+                    retrying={isFetching}
+                  />
                 )}
 
                 {data && aiDecided && (
@@ -412,8 +409,6 @@ export function SearchPage() {
                           onRetry={() => void refetch()}
                           retrying={isFetching}
                         />
-                      ) : lens ? (
-                        <LensEmpty q={q} time={time} name={activeLens?.name ?? "this lens"} />
                       ) : data.hidden > 0 ? (
                         <p className="py-6 text-sm text-muted">
                           Results were hidden by your site rules.{" "}
@@ -422,6 +417,8 @@ export function SearchPage() {
                           </a>
                           .
                         </p>
+                      ) : lens ? (
+                        <LensEmpty q={q} time={time} name={activeLens?.name ?? "this lens"} />
                       ) : maps ? (
                         data.hint === "home_area_required" ? (
                           <HomeAreaHint />
@@ -470,7 +467,14 @@ export function SearchPage() {
                     )}
 
                     {!maps && (
-                      <Pager type={type} q={q} time={time} lens={lens} prev={data.prev} next={data.next} />
+                      <Pager
+                        type={type}
+                        q={q}
+                        time={time}
+                        lens={lens}
+                        prev={data.prev}
+                        next={data.next}
+                      />
                     )}
                     {(data.results.length > 0 || data.hidden > 0) && (
                       <DegradedNote items={data.degraded} />

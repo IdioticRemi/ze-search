@@ -1,6 +1,6 @@
 -- +goose Up
 CREATE TABLE lenses (
-    id         INTEGER PRIMARY KEY,
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     name       TEXT    NOT NULL,
     domains    TEXT    NOT NULL,

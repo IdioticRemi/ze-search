@@ -132,6 +132,18 @@ func TestBangsAndDomainRules(t *testing.T) {
 		if all, err := s.Lenses(ctx, OwnerID); err != nil || len(all) != 0 {
 			t.Fatalf("empty=%+v err=%v", all, err)
 		}
+		replacement, err := s.CreateLens(ctx, OwnerID, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replacement.ID <= second.ID {
+			t.Fatalf("deleted lens ID reused: %d after %d", replacement.ID, second.ID)
+		}
+		for _, id := range []int64{first.ID, second.ID} {
+			if _, err := s.Lens(ctx, OwnerID, id); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("deleted lens %d resolved: %v", id, err)
+			}
+		}
 	})
 	if err := s.UpsertBang(ctx, OwnerID, api.BangInput{Trigger: "hn", Name: "HN", URL: "https://www.hn.example/?q={q}"}); err != nil {
 		t.Fatal(err)

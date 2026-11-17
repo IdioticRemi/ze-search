@@ -18,7 +18,11 @@ import {
   type SearchParams,
 } from "./api";
 
-export const lensesQuery = queryOptions({ queryKey: ["lenses"], queryFn: listLenses });
+export const lensesQuery = queryOptions({
+  queryKey: ["lenses"],
+  queryFn: listLenses,
+  staleTime: 5 * 60_000,
+});
 
 export const DEFAULT_PREFS: Prefs = {
   safeSearch: 0,

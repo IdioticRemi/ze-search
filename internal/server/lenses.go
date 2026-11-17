@@ -31,6 +31,26 @@ func rewriteLensQuery(text string, domains []string) string {
 	return rewritten
 }
 
+// Engines can echo the injected suffix in spelling corrections and related
+// queries. Strip only that exact suffix; omit ambiguous operators rather than
+// turning provider syntax into the owner's next search text.
+func cleanLensSuggestions(entries []string, display, rewritten string) []string {
+	normalize := func(text string) string { return strings.Join(strings.Fields(text), " ") }
+	display = normalize(display)
+	suffix := strings.TrimPrefix(normalize(rewritten), display)
+	out := make([]string, 0, len(entries))
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		entry = strings.TrimSpace(strings.TrimSuffix(normalize(entry), suffix))
+		if entry == "" || strings.EqualFold(entry, display) || siteOperator.MatchString(entry) || seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		out = append(out, entry)
+	}
+	return out
+}
+
 func (s *Server) handleListLenses(w http.ResponseWriter, r *http.Request) {
 	lenses, err := s.store.Lenses(r.Context(), s.userID(r))
 	if err != nil {

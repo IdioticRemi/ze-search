@@ -113,6 +113,48 @@ async function lensField(id: string, value: string) {
   });
 }
 
+test("pending lens saves lock the draft until the response arrives", async () => {
+  let finish!: (lens: import("../gen/api").Lens) => void;
+  vi.mocked(createLens).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await render();
+  await lensField("lens-name", "Forums");
+  await lensField("lens-domains", "example.com");
+  await act(async () =>
+    container
+      .querySelector("#lenses form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+  for (const id of ["lens-name", "lens-domains"]) {
+    expect(container.querySelector<HTMLInputElement>(`#${id}`)!.disabled).toBe(true);
+  }
+  expect(
+    container.querySelector<HTMLButtonElement>('#lenses button[type="submit"]')!.disabled,
+  ).toBe(true);
+  expect(container.querySelector("#lenses")?.textContent).toContain("Saving…");
+  await act(async () => finish({ id: 3, name: "Forums", domains: ["example.com"] }));
+  expect(container.querySelector<HTMLInputElement>("#lens-name")!.disabled).toBe(false);
+  expect(container.querySelector("#lenses")?.textContent).toContain("Saved");
+});
+
+test("adding a starter preserves a half-written draft", async () => {
+  vi.mocked(createLens).mockResolvedValueOnce({ id: 3, name: "Forums", domains: ["reddit.com"] });
+  await render();
+  await lensField("lens-name", "My reading");
+  await lensField("lens-domains", "example.com");
+  await act(async () =>
+    [...container.querySelectorAll<HTMLButtonElement>("#lenses button")]
+      .find((button) => button.textContent === "Add Forums")!
+      .click(),
+  );
+  expect(container.querySelector<HTMLInputElement>("#lens-name")!.value).toBe("My reading");
+  expect(container.querySelector<HTMLTextAreaElement>("#lens-domains")!.value).toBe("example.com");
+});
+
 test.each(["Forums", "Docs"])(
   "lens starter %s creates an editable lens and invalidates results",
   async (name) => {
@@ -183,6 +225,8 @@ test("lenses create, edit and delete with submitted validation errors", async ()
   );
   expect(deleteLens).toHaveBeenLastCalledWith(3, expect.anything());
   expect(container.querySelector("#lenses")?.textContent).toContain("Deleted");
+  await lensField("lens-name", "Next lens");
+  expect(container.querySelector('#lenses [role="status"]')?.textContent).toBe("");
 });
 
 test.each([

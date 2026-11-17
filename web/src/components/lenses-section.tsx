@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Lens, LensInput } from "../gen/api";
 import { ApiError, createLens, deleteLens, updateLens } from "../lib/api";
 import { invalidateResults } from "../lib/ai";
@@ -27,6 +27,7 @@ export function LensesSection() {
   const [editing, setEditing] = useState<number | null>(null);
   const [name, setName] = useState("");
   const [domains, setDomains] = useState("");
+  const [notice, setNotice] = useState("");
   const nameRef = useRef<HTMLInputElement>(null);
   const domainsRef = useRef<HTMLTextAreaElement>(null);
   const changed = () => {
@@ -34,25 +35,25 @@ export function LensesSection() {
     invalidateResults(qc);
   };
   const save = useMutation({
-    mutationFn: ({ id, input }: { id: number | null; input: LensInput }) =>
+    mutationFn: ({ id, input }: { id: number | null; input: LensInput; starter?: boolean }) =>
       id === null ? createLens(input) : updateLens(id, input),
-    onSuccess: () => {
-      setEditing(null);
-      setName("");
-      setDomains("");
-      changed();
-    },
-    onError: (error) => {
-      if (error instanceof ApiError) {
-        if (error.code === "invalid_name" || error.code === "duplicate_name")
-          nameRef.current?.focus();
-        if (error.code === "invalid_domains") domainsRef.current?.focus();
+    onMutate: () => setNotice(""),
+    onSuccess: (_data, { starter }) => {
+      if (!starter) {
+        setEditing(null);
+        setName("");
+        setDomains("");
       }
+      setNotice("Saved");
+      changed();
     },
   });
   const remove = useMutation({
     mutationFn: deleteLens,
-    onMutate: () => save.reset(),
+    onMutate: () => {
+      save.reset();
+      setNotice("");
+    },
     onSuccess: (_data, id) => {
       if (editing === id) {
         setEditing(null);
@@ -61,10 +62,12 @@ export function LensesSection() {
         save.reset();
       }
       changed();
+      setNotice("Deleted");
     },
   });
   function edit(lens: Lens) {
     save.reset();
+    setNotice("");
     setEditing(lens.id);
     setName(lens.name);
     setDomains(lens.domains.join("\n"));
@@ -73,6 +76,11 @@ export function LensesSection() {
   const code = save.error instanceof ApiError ? save.error.code : undefined;
   const nameInvalid = code === "invalid_name" || code === "duplicate_name";
   const domainsInvalid = code === "invalid_domains";
+  useEffect(() => {
+    // The fields must be enabled again before focus can announce the error.
+    if (nameInvalid) nameRef.current?.focus();
+    if (domainsInvalid) domainsRef.current?.focus();
+  }, [nameInvalid, domainsInvalid]);
   return (
     <Section id="lenses" title="Lenses" description="Saved sets of sites to search within.">
       <div className="space-y-4 py-4">
@@ -107,8 +115,8 @@ export function LensesSection() {
                   key={starter.name}
                   type="button"
                   className={button}
-                  disabled={save.isPending}
-                  onClick={() => save.mutate({ id: null, input: starter })}
+                  disabled={save.isPending || remove.isPending}
+                  onClick={() => save.mutate({ id: null, input: starter, starter: true })}
                 >
                   Add {starter.name}
                 </button>
@@ -130,7 +138,7 @@ export function LensesSection() {
                   type="button"
                   className={button}
                   aria-label={`Edit ${lens.name}`}
-                  disabled={save.isPending}
+                  disabled={save.isPending || remove.isPending}
                   onClick={() => edit(lens)}
                 >
                   Edit
@@ -158,6 +166,7 @@ export function LensesSection() {
           method="post"
           onSubmit={(event) => {
             event.preventDefault();
+            if (save.isPending || remove.isPending) return;
             save.mutate({
               id: editing,
               input: {
@@ -180,12 +189,14 @@ export function LensesSection() {
               id="lens-name"
               name="name"
               required
+              disabled={save.isPending || remove.isPending}
               maxLength={30}
               value={name}
               aria-invalid={nameInvalid}
               aria-describedby={nameInvalid ? "lens-error" : "lens-name-hint"}
               onChange={(event) => {
                 save.reset();
+                setNotice("");
                 setName(event.target.value);
               }}
               className={control}
@@ -206,6 +217,7 @@ export function LensesSection() {
               id="lens-domains"
               name="domains"
               required
+              disabled={save.isPending || remove.isPending}
               rows={4}
               value={domains}
               autoCapitalize="none"
@@ -217,6 +229,7 @@ export function LensesSection() {
               }
               onChange={(event) => {
                 save.reset();
+                setNotice("");
                 setDomains(event.target.value);
               }}
               className={`${control} font-mono`}
@@ -230,7 +243,7 @@ export function LensesSection() {
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="submit"
-              disabled={save.isPending}
+              disabled={save.isPending || remove.isPending}
               className="min-h-11 rounded-lg bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
             >
               {save.isPending ? "Saving…" : editing === null ? "Create lens" : "Save lens"}
@@ -239,19 +252,20 @@ export function LensesSection() {
               <button
                 type="button"
                 className={button}
-                disabled={save.isPending}
+                disabled={save.isPending || remove.isPending}
                 onClick={() => {
                   setEditing(null);
                   setName("");
                   setDomains("");
                   save.reset();
+                  setNotice("");
                 }}
               >
                 Cancel
               </button>
             )}
             <span role="status" className="text-sm text-muted">
-              {save.isSuccess ? "Saved" : remove.isSuccess ? "Deleted" : ""}
+              {notice}
             </span>
           </div>
         </form>

@@ -575,10 +575,27 @@ test.each([undefined, "images"] as const)(
     expect(container.textContent).not.toContain("Previous evidence");
     expect(container.querySelector('[aria-label="Images"] li')).toBeNull();
     expect(
-      [...container.querySelectorAll("a")].some(
+      [...container.querySelectorAll("a")].filter(
         (a) => a.textContent === "Search all sites" && !new URL(a.href).searchParams.has("lens"),
       ),
-    ).toBe(true);
+    ).toHaveLength(1);
+    expect(
+      [...container.querySelectorAll("button")].some((button) =>
+        button.textContent?.includes("Try again"),
+      ),
+    ).toBe(false);
+  },
+);
+
+test.each([undefined, "images"] as const)(
+  "%s lens empty state explains results hidden by site rules",
+  async (type) => {
+    const key = seedLensResults(type, "3");
+    const response = { ...emptyResponse, hidden: 2 };
+    qc.setQueryData(key, type ? { pages: [response], pageParams: [""] } : response);
+    await render();
+    expect(container.textContent).toContain("Results were hidden by your site rules.");
+    expect(container.textContent).not.toContain("No results for");
   },
 );
 

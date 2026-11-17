@@ -250,3 +250,8 @@ these numbers do not establish a general engine-quality difference. No retries.
 Rewrites over 900 bytes fall back to post-filtering rather than truncating sites.
 Lenses stay in creation order; Maps drops the scope, and new searches from home
 start unscoped.
+
+Lens IDs use SQLite AUTOINCREMENT: a deleted lens URL must stay invalid, even
+after another lens is created. Plain INTEGER PRIMARY KEY can reuse deleted IDs
+and silently change that URL's scope. Engine corrections and related searches
+have the injected site suffix removed on copies; ambiguous site syntax is omitted.
