@@ -1,8 +1,9 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ImageOff } from "lucide-react";
 import { useState } from "react";
 import type { Result } from "../gen/api";
+import { ApiError } from "../lib/api";
 import { formatPublished } from "../lib/format";
 import { linkProps } from "../lib/links";
 import { videoSearchQuery } from "../lib/queries";
@@ -29,7 +30,12 @@ export function VideoResults({
   favicons: boolean;
 }) {
   const query = useInfiniteQuery(videoSearchQuery({ q, time }));
-  const [limit, setLimit] = useState(20);
+  const navigate = useNavigate();
+  const key = JSON.stringify([q, time ?? ""]);
+  const saved = useRouterState({ select: (s) => s.location.state.zeVideoLimit });
+  const [limit, setLimit] = useState(() =>
+    saved?.key === key && Number.isSafeInteger(saved.count) && saved.count >= 20 ? saved.count : 20,
+  );
   const { data, error, isPending, isFetching, refetch } = query;
   const seen = new Set<string>();
   const items =
@@ -52,11 +58,18 @@ export function VideoResults({
       ) ?? [];
   const more = limit < items.length || query.hasNextPage;
   const onMore = () => {
-    if (limit < items.length) setLimit(Math.min(items.length, limit + 20));
-    else {
-      setLimit(items.length + 20);
-      void query.fetchNextPage();
-    }
+    // Keep each entry's visible rows so Back restores enough DOM for its
+    // scroll position. A fresh search entry still starts with twenty.
+    const revealed = limit < items.length ? Math.min(items.length, limit + 20) : items.length + 20;
+    setLimit(revealed);
+    void navigate({
+      to: "/search",
+      search: { q, time, type: "videos" },
+      replace: true,
+      resetScroll: false,
+      state: (previous) => ({ ...previous, zeVideoLimit: { key, count: revealed } }),
+    });
+    if (items.length <= limit) void query.fetchNextPage();
   };
   return (
     <main className="min-w-0">
@@ -65,7 +78,13 @@ export function VideoResults({
       </p>
       {isPending && <ResultSkeleton />}
       {error && !data && (
-        <ErrorState message={error.message} onRetry={() => void refetch()} retrying={isFetching} />
+        <ErrorState
+          message={
+            error instanceof ApiError ? error.message : "Something went wrong while searching."
+          }
+          onRetry={() => void refetch()}
+          retrying={isFetching}
+        />
       )}
       {data && (
         <div className="flex flex-col gap-6">

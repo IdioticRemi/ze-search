@@ -80,5 +80,7 @@ declare module "@tanstack/react-router" {
   interface HistoryState {
     /** Set on history entries where the image viewer was opened from the grid. */
     zeViewer?: boolean;
+    /** Revealed video rows for this history entry, before scroll restoration. */
+    zeVideoLimit?: { key: string; count: number };
   }
 }

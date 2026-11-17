@@ -73,8 +73,18 @@ export function nextImagePage(
 export const videoSearchQuery = (p: { q: string; time?: string }) =>
   infiniteQueryOptions({
     queryKey: ["search", "@videos", p.q, p.time ?? ""],
-    queryFn: ({ pageParam, signal }) =>
-      fetchSearch({ ...p, type: "videos", page: pageParam || undefined }, signal),
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await fetchSearch(
+        { ...p, type: "videos", page: pageParam || undefined },
+        signal,
+      );
+      // A failed later page must leave the previous cursor available for an
+      // explicit retry, rather than becoming a successful end of the list.
+      if (pageParam && !page.results.length && !page.hidden && page.degraded.length) {
+        throw new ApiError(502, "upstream_unavailable", "Sources didn't respond. Try again.");
+      }
+      return page;
+    },
     initialPageParam: "",
     getNextPageParam: nextImagePage,
     staleTime: 5 * 60_000,

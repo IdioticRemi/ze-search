@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => ({
     page?: string;
   },
   navigate: vi.fn(),
-  historyState: {} as { zeViewer?: boolean },
+  historyState: {} as { zeViewer?: boolean; zeVideoLimit?: { key: string; count: number } },
 }));
 vi.mock("../router", () => ({ searchRoute: { useSearch: () => mocks.params } }));
 vi.mock("../lib/instant", async (original) => ({
@@ -313,6 +313,18 @@ test("videos reveal twenty at a time and fetch only after exhausting the loaded 
   await act(async () => more().click());
   expect(container.querySelectorAll("article")).toHaveLength(40);
   expect(fetchSearch).not.toHaveBeenCalled();
+  const navigation = mocks.navigate.mock.lastCall?.[0] as
+    | { state: (previous: typeof mocks.historyState) => typeof mocks.historyState }
+    | undefined;
+  const savedHistory = navigation?.state({}) ?? {};
+  mocks.params = { q: "space?", type: "news" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, page(0, 0));
+  await render();
+  mocks.params = { q: "space?", type: "videos" };
+  mocks.historyState = savedHistory;
+  await render();
+  expect(container.querySelectorAll("article")).toHaveLength(40);
+  expect(fetchSearch).not.toHaveBeenCalled();
   await act(async () => more().click());
   expect(container.querySelectorAll("article")).toHaveLength(45);
   expect(fetchSearch).not.toHaveBeenCalled();
@@ -329,6 +341,79 @@ test("videos reveal twenty at a time and fetch only after exhausting the loaded 
   expect(fetchSearch).toHaveBeenCalledOnce();
   expect(more()).toBeUndefined();
 });
+
+test.each(["empty", "degraded", "hidden", "later degraded", "later HTTP error"])(
+  "videos handles %s without losing loaded rows or retry",
+  async (state) => {
+    mocks.params = { q: "space", type: "videos", time: "week" };
+    const row = (id: string) => ({
+      id,
+      kind: "video" as const,
+      title: id,
+      url: `https://example.com/${id}`,
+      host: "example.com",
+      displayUrl: "example.com",
+      snippet: "",
+      sources: [],
+      video: {},
+    });
+    const later = state.startsWith("later");
+    const response: SearchResponse = {
+      query: "space",
+      results: later ? [row("first")] : [],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      hidden: state === "hidden" ? 2 : 0,
+      tookMs: 0,
+      degraded: state === "degraded" ? [{ provider: "searxng", reason: "timeout" }] : [],
+      next: later ? "second-page" : undefined,
+    };
+    const options = videoSearchQuery(mocks.params);
+    qc.setQueryData(options.queryKey, { pages: [response], pageParams: [""] });
+    await render();
+    const button = (label: string) =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(label))!;
+    if (later) {
+      if (state === "later degraded")
+        vi.mocked(fetchSearch).mockResolvedValueOnce({
+          ...response,
+          results: [],
+          next: undefined,
+          degraded: [{ provider: "searxng", reason: "timeout" }],
+        });
+      else vi.mocked(fetchSearch).mockRejectedValueOnce(new Error("upstream failed"));
+      await act(async () => button("Show more").click());
+      expect(container.querySelectorAll("article")).toHaveLength(1);
+      expect(container.textContent).toContain("Couldn't load more videos.");
+      expect(fetchSearch).toHaveBeenCalledOnce();
+      expect(qc.getQueryData<{ pages: SearchResponse[] }>(options.queryKey)?.pages).toHaveLength(1);
+      vi.mocked(fetchSearch).mockResolvedValueOnce({
+        ...response,
+        results: [row("second")],
+        next: undefined,
+      });
+      await act(async () => button("Try again").click());
+      expect(container.querySelectorAll("article")).toHaveLength(2);
+      expect(fetchSearch).toHaveBeenCalledTimes(2);
+      for (const [params] of vi.mocked(fetchSearch).mock.calls)
+        expect(params).toEqual({ ...mocks.params, page: "second-page" });
+    } else if (state === "empty") {
+      expect(container.textContent).toContain("No videos found");
+      expect(
+        [...container.querySelectorAll("a")]
+          .find((a) => a.textContent === "Search any time")
+          ?.getAttribute("href"),
+      ).toBe("/search?q=space&type=videos");
+    } else if (state === "hidden") {
+      expect(container.textContent).toContain("Results were hidden by your site rules.");
+      expect(container.textContent).not.toContain("No videos found");
+    } else {
+      expect(container.textContent).toContain("Sources didn't respond");
+      expect(button("Try again")).toBeDefined();
+    }
+  },
+);
 
 test("a video returned in a web list renders as a plain link", async () => {
   mocks.params = { q: "cats" };
