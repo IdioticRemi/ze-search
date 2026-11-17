@@ -441,6 +441,7 @@ export function SourcesFailure({
 export function Pager({
   q,
   time,
+  lens,
   prev,
   next,
   type,
@@ -448,6 +449,7 @@ export function Pager({
   q: string;
   time?: string;
   type?: VerticalId;
+  lens?: string;
   prev?: string;
   next?: string;
 }) {
@@ -457,14 +459,14 @@ export function Pager({
   return (
     <nav aria-label="Pagination" className="flex items-center justify-between gap-3">
       {prev ? (
-        <Link to="/search" search={{ q, time, type, page: prev }} className={cls} rel="prev">
+        <Link to="/search" search={{ q, time, type, lens, page: prev }} className={cls} rel="prev">
           <ArrowLeft aria-hidden className="size-4" /> Previous
         </Link>
       ) : (
         <span />
       )}
       {next && (
-        <Link to="/search" search={{ q, time, type, page: next }} className={cls} rel="next">
+        <Link to="/search" search={{ q, time, type, lens, page: next }} className={cls} rel="next">
           Next <ArrowRight aria-hidden className="size-4" />
         </Link>
       )}

@@ -57,6 +57,33 @@ afterEach(async () => {
   notifyManager.setScheduler((callback) => setTimeout(callback, 0));
 });
 
+test("new searches from results preserve the lens and vertical", async () => {
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox initial="cats" type="images" lens="3" />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      input,
+      "dogs",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () =>
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: { q: "dogs", type: "images", lens: "3" },
+  });
+});
+
 test.each(["composing", "Safari 229"])(
   "%s keys leave IME candidates and the bang chip alone",
   async (mode) => {

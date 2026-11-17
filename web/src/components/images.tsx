@@ -8,20 +8,24 @@ import { flattenImages, tileRatio, type ImageItem } from "../lib/images";
 import { linkProps } from "../lib/links";
 import { imageSearchQuery, searchQuery } from "../lib/queries";
 import { DegradedNote, ErrorState, HiddenResultsNote, SourcesFailure } from "./results";
+import { LensEmpty, SearchAllSites } from "./lens-state";
 
 type Props = {
   q: string;
   time?: string;
+  lens?: string;
+  lensName?: string;
   img?: string;
   ip?: string;
   newTab: boolean;
 };
 
-export function ImageResults({ q, time, img, ip, newTab }: Props) {
+export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props) {
   const navigate = useNavigate();
   const query = useInfiniteQuery({
-    ...imageSearchQuery({ q, time }),
-    placeholderData: keepPreviousData,
+    ...imageSearchQuery({ q, time, lens }),
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey.at(-1) === (lens ?? "") ? keepPreviousData(previous) : undefined,
   });
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
   const items = useMemo(() => (data ? flattenImages(data.pages, data.pageParams) : []), [data]);
@@ -33,9 +37,12 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
   const index = img && !isPlaceholderData ? items.findIndex((it) => it.result.id === img) : -1;
   const needPage = !!img && !!ip && index < 0 && !isPlaceholderData;
   const pageQ = useQuery({
-    ...searchQuery({ q, time, type: "images", page: ip }),
+    ...searchQuery({ q, time, lens, type: "images", page: ip }),
     enabled: needPage,
   });
+  const invalidLens = [error, pageQ.error].find(
+    (failure) => failure instanceof ApiError && failure.code === "invalid_lens",
+  );
   const pageItems = useMemo(
     () => (pageQ.data ? flattenImages([pageQ.data], [ip ?? ""]) : []),
     [pageQ.data, ip],
@@ -44,7 +51,7 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
   const viewerList = index >= 0 ? items : pageItems;
   const viewerIndex = index >= 0 ? index : pageIndex;
 
-  const base = { q, time, type: "images" as const };
+  const base = { q, time, lens, type: "images" as const };
   // Whether this history entry is a viewer we pushed from the grid. Kept in
   // history state (not memory) so it survives Back/Forward: closing such a
   // viewer goes back; a direct entry (new tab, reload) is replaced instead so
@@ -72,12 +79,12 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
     if (img && viewerIndex < 0 && settled) {
       void navigate({
         to: "/search",
-        search: { q, time, type: "images" },
+        search: { q, time, lens, type: "images" },
         replace: true,
         resetScroll: false,
       });
     }
-  }, [img, viewerIndex, settled, navigate, q, time]);
+  }, [img, viewerIndex, settled, navigate, q, time, lens]);
 
   const close = () => {
     if (pushed) {
@@ -113,7 +120,7 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
       </p>
 
       <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
-        {needPage && pageQ.isError && (
+        {needPage && pageQ.isError && !invalidLens && (
           <div
             role="alert"
             className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-fg-soft"
@@ -133,17 +140,24 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
           </div>
         )}
         {isPending && <ImageSkeleton />}
-        {error && !data && (
-          <ErrorState message={errMsg} onRetry={() => void refetch()} retrying={isFetching} />
+        {((error && !data) || invalidLens) && (
+          <>
+            <ErrorState
+              message={invalidLens?.message ?? errMsg}
+              onRetry={() => void refetch()}
+              retrying={isFetching}
+            />
+            {invalidLens && <SearchAllSites {...base} />}
+          </>
         )}
-        {first && (
+        {first && !invalidLens && (
           <div className="flex flex-col gap-6">
             {first.corrections.length > 0 && (
               <p className="text-[0.95rem] text-fg-soft">
                 Did you mean{" "}
                 <Link
                   to="/search"
-                  search={{ q: first.corrections[0], time, type: "images" }}
+                  search={{ q: first.corrections[0], time, lens, type: "images" }}
                   className="font-medium text-link italic hover:underline"
                 >
                   {first.corrections[0]}
@@ -152,14 +166,16 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
               </p>
             )}
             {items.length === 0 ? (
-              hidden > 0 ? (
-                <p className="py-6 text-sm text-muted">Results were hidden by your site rules.</p>
-              ) : first.degraded.length > 0 ? (
+              first.degraded.length > 0 && !hidden ? (
                 <SourcesFailure
                   items={first.degraded}
                   onRetry={() => void refetch()}
                   retrying={isFetching}
                 />
+              ) : lens ? (
+                <LensEmpty {...base} name={lensName ?? "this lens"} />
+              ) : hidden > 0 ? (
+                <p className="py-6 text-sm text-muted">Results were hidden by your site rules.</p>
               ) : (
                 <ImagesEmpty q={q} time={time} />
               )
@@ -169,7 +185,7 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
                 linkFor={(it) => ({ ...base, img: it.result.id, ip: it.cursor || undefined })}
               />
             )}
-            {(items.length > 0 || hidden > 0) && (
+            {(items.length > 0 || hidden > 0 || !!lens) && (
               <ShowMore
                 hasMore={query.hasNextPage}
                 loading={query.isFetchingNextPage}
@@ -183,7 +199,7 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
         )}
       </main>
 
-      {img && viewerIndex >= 0 && (
+      {img && viewerIndex >= 0 && !invalidLens && (
         <ImageViewer
           items={viewerList}
           index={viewerIndex}
@@ -202,7 +218,14 @@ export function ImageResults({ q, time, img, ip, newTab }: Props) {
 const BLEED = "md:-ml-48";
 const GRID = `${BLEED} flex flex-wrap gap-x-2 gap-y-4 [--tile-h:8.5rem] after:grow-[999999] after:content-[''] sm:gap-x-3 sm:[--tile-h:11rem]`;
 
-type LinkSearch = { q: string; time?: string; type: "images"; img: string; ip?: string };
+type LinkSearch = {
+  q: string;
+  time?: string;
+  lens?: string;
+  type: "images";
+  img: string;
+  ip?: string;
+};
 
 function ImageGrid({
   items,

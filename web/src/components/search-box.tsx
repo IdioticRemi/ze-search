@@ -14,7 +14,7 @@ import {
   type Ref,
 } from "react";
 import type { Bang } from "../gen/api";
-import { fetchSuggestions, lookupBang, searchBangs } from "../lib/api";
+import { fetchSuggestions, lookupBang, searchBangs, searchQueryString } from "../lib/api";
 import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
 import { convert } from "../lib/instant/currency";
@@ -32,6 +32,7 @@ type Props = {
   autoFocus?: boolean;
   /** Vertical kept when searching again (e.g. from the images tab). */
   type?: VerticalId;
+  lens?: string;
   ref?: Ref<SearchBoxHandle>;
 };
 
@@ -59,7 +60,7 @@ const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
  * the input then only holds the query. Backspace at the start (or tapping
  * the chip) turns the chip back into editable text.
  */
-export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: Props) {
+export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, ref }: Props) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const prefs = usePrefs();
@@ -257,10 +258,10 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, ref }: P
     inputRef.current?.blur();
     if (hasBang(query)) {
       // Bangs are resolved by the server with an instant redirect.
-      window.location.assign(`/search?q=${encodeURIComponent(query)}`);
+      window.location.assign(`/search?${searchQueryString({ q: query, type, lens })}`);
       return;
     }
-    void navigate({ to: "/search", search: { q: query, type } });
+    void navigate({ to: "/search", search: { q: query, type, lens } });
   }
 
   function choose(o: Option) {

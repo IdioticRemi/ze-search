@@ -56,6 +56,14 @@ browser ──► ze-search (Go)
   hit, or singleflight fan-out → merge → copy, annotate site tags, filter and rank
   by explicit site rules or tag effects within the page → JSON (including the
   page's hidden count).
+- **Lenses:** per-user CRUD at `/api/lenses` stores named domain sets in SQLite.
+  Both search and AI validate `lens=<id>` before searching. Web and Images append
+  OR'd `site:` operators (unless the query already has one); the provider text
+  selects the cache entry. A separate post-cache step copies and filters results
+  with `urlnorm.HostMatches`, then site rules/tags still apply. Unscoped upstream
+  answers and infoboxes are omitted. The response keeps the owner's query text.
+  Maps ignores lenses; navigating to it drops the parameter. Suggestions stay
+  unscoped. Browser query keys, boot matching and AI URLs include the lens.
 - **AI answer:** the page decides (`?` suffix + pref, `ai=1`, or Ask AI) → after results render, an `EventSource` opens `/api/ai/answer` → the server reuses the cached search, sends `meta` (numbered sources), then `delta`* and `done`/`error` → the panel renders safe mini-markdown with validated `[n]` citations.
   The automatic panel reservation stays fixed for the displayed search. Browser answers are keyed by the first eight results' URLs, titles and snippets, and are reused only after any search refresh finishes.
 - **Image search:** `/search?q=…&type=images` (the boot prefetch passes `type` through). `/api/search?type=images` runs the `images` vertical; the handler rewrites thumbnail/original URLs into signed `/img` URLs on a copy of the (cached) response. The UI accumulates pages with an explicit "Show more" (`useInfiniteQuery`, client-side dedup by image id). The viewer is URL state: `img=<id>` plus `ip=<page cursor>` so deep links to later pages work; opening pushes a history entry, prev/next replace it, Back closes it. AI never runs on images.

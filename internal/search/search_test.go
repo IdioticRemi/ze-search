@@ -102,6 +102,38 @@ func TestAllFailedIsErrorAndNotCached(t *testing.T) {
 }
 
 func TestEmptyDegradedIsNotCached(t *testing.T) {
+	t.Run("lens emptiness controls lifetime", func(t *testing.T) {
+		for _, tt := range []struct {
+			domains  []string
+			degraded []api.Degraded
+			want     time.Duration
+		}{
+			{[]string{"other.com"}, nil, emptyResultTTL},
+			{[]string{"other.com"}, []api.Degraded{{Provider: "bad"}}, 0},
+			{[]string{"a.com"}, nil, resultTTL},
+		} {
+			raw := &api.SearchResponse{Results: []api.Result{res("a", "a.com", "x")}, Degraded: tt.degraded}
+			if got := responseTTL(applyLens(raw, tt.domains)); got != tt.want {
+				t.Fatalf("ttl=%v want=%v", got, tt.want)
+			}
+			if len(raw.Results) != 1 {
+				t.Fatal("raw cache changed")
+			}
+		}
+		p := &stubProvider{results: []api.Result{res("a", "a.com", "x")}}
+		bad := &stubProvider{err: provider.ErrUnavailable}
+		s := NewService([]provider.Instance{{ID: 1, Name: "ok", Provider: p}, {ID: 2, Name: "bad", Provider: bad}})
+		req := web("q site:other.com")
+		req.LensDomains = []string{"other.com"}
+		for range 2 {
+			if _, err := s.Search(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if p.calls.Load() != 2 {
+			t.Fatal("scoped empty failure was cached")
+		}
+	})
 	for _, vertical := range []provider.Vertical{provider.VerticalWeb, provider.VerticalNews} {
 		t.Run(string(vertical), func(t *testing.T) {
 			empty := &stubProvider{}
@@ -153,6 +185,48 @@ func TestCacheAndInflightCoalescing(t *testing.T) {
 }
 
 func TestDomainRulesApplyAfterCache(t *testing.T) {
+	t.Run("lens copies and cache keys", func(t *testing.T) {
+		p := &stubProvider{results: []api.Result{res("a", "a.com", "x"), res("sub", "sub.a.com", "x"), res("fake", "nota.com", "x"), res("b", "b.com", "x")}}
+		s := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
+		ctx := context.Background()
+		first, _ := s.Search(ctx, web("q"))
+		for _, tt := range []struct {
+			domains []string
+			rules   []api.DomainRule
+			want    string
+		}{
+			{[]string{"a.com"}, nil, "a,sub"},
+			{[]string{"b.com"}, nil, "b"},
+			{[]string{"a.com"}, []api.DomainRule{{Domain: "a.com", Action: api.DomainActionBlock}}, ""},
+			{nil, nil, "a,sub,fake,b"},
+		} {
+			req := web("q")
+			req.LensDomains = tt.domains
+			req.Rules = tt.rules
+			got, err := s.Search(ctx, req)
+			if err != nil || ids(got.Results) != tt.want {
+				t.Fatalf("got=%+v err=%v", got, err)
+			}
+		}
+		if ids(first.Results) != "a,sub,fake,b" || p.calls.Load() != 1 {
+			t.Fatal("lens mutated or bypassed shared cache")
+		}
+		req := web("q site:a.com")
+		req.LensDomains = []string{"a.com"}
+		if _, err := s.Search(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Search(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		if p.calls.Load() != 2 {
+			t.Fatal("plain and rewritten searches must use distinct entries")
+		}
+		cached, ok := s.results.Get(strings.Join([]string{"web", "q", "", "", "0", ""}, "\x00"))
+		if !ok || ids(cached.Results) != "a,sub,fake,b" {
+			t.Fatal("cached results changed")
+		}
+	})
 	p := &stubProvider{results: []api.Result{res("0", "a.com", "x"), res("1", "b.com", "x"), res("2", "sub.c.com", "x"), res("3", "d.com", "x"), res("4", "e.com", "x"), res("5", "f.com", "x"), res("6", "g.com", "x")}}
 	s := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
 	ctx := context.Background()

@@ -205,6 +205,17 @@ const (
 	TagEffectRaise TagEffect = "raise"
 )
 
+type Lens struct {
+	ID      int64    `json:"id"`
+	Name    string   `json:"name"`
+	Domains []string `json:"domains"`
+}
+
+type LensInput struct {
+	Name    string   `json:"name"`
+	Domains []string `json:"domains"`
+}
+
 type DomainTags struct {
 	Domain string      `json:"domain"`
 	Tags   []DomainTag `json:"tags"`

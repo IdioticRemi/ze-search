@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
 import {
+  ApiError,
   createDomainRule,
   deleteDomainRule,
   fetchSearch,
@@ -15,6 +16,7 @@ import type { SearchResponse } from "../gen/api";
 import {
   imageSearchQuery,
   videoSearchQuery,
+  lensesQuery,
   prefsQuery,
   searchQuery,
   DEFAULT_PREFS,
@@ -36,6 +38,7 @@ const mocks = vi.hoisted(() => ({
     ip?: string;
     time?: string;
     page?: string;
+    lens?: string;
   },
   navigate: vi.fn(),
   historyState: {} as { zeViewer?: boolean; zeVideoLimit?: { key: string; count: number } },
@@ -89,6 +92,7 @@ vi.mock("../lib/api", async (importOriginal) => {
       Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
     ),
     listDomainTags: vi.fn(() => Promise.resolve([])),
+    listLenses: vi.fn(() => Promise.resolve([])),
     putDomainTags: vi.fn(),
     listDomainRules: vi.fn(() => Promise.resolve([])),
     createDomainRule: vi.fn(),
@@ -452,6 +456,131 @@ test("disabled config releases results while preferences are pending", async () 
   expectResults();
   expectNoPanel();
 });
+
+test.each([false, true])("lens selector availability: %s", async (hasLenses) => {
+  qc.setQueryData(
+    lensesQuery.queryKey,
+    hasLenses ? [{ id: 3, name: "Forums", domains: ["reddit.com"] }] : [],
+  );
+  await render();
+  const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Lens"]');
+  expect(!!trigger).toBe(hasLenses);
+  if (trigger) {
+    await act(async () => trigger.click());
+    await act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+        .find((item) => item.textContent === "Forums")!
+        .click(),
+    );
+    expect(mocks.navigate).toHaveBeenLastCalledWith({
+      to: "/search",
+      search: { q: mocks.params.q, time: undefined, type: undefined, lens: "3" },
+    });
+  }
+});
+
+test("lens persists in corrections, related links, pagination and applicable tabs", async () => {
+  mocks.params = { q: "cats", lens: "3", time: "week" };
+  qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Forums", domains: ["reddit.com"] }]);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "images", "maps"]);
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    ...emptyResponse,
+    corrections: ["cat"],
+    suggestions: ["kittens"],
+    next: "next",
+  });
+  await render();
+  expect(container.querySelector('[aria-label="Lens"]')?.textContent).toContain("Forums");
+  for (const text of ["cat", "kittens", "Next", "Images"]) {
+    const link = [...container.querySelectorAll("a")].find((a) => a.textContent?.trim() === text)!;
+    expect(new URL(link.href).searchParams.get("lens")).toBe("3");
+  }
+  const maps = [...container.querySelectorAll("a")].find((a) => a.textContent === "Maps")!;
+  expect(new URL(maps.href).searchParams.has("lens")).toBe(false);
+  const all = [...container.querySelectorAll("a")].filter(
+    (a) => a.textContent === "Search all sites",
+  );
+  expect(all.length).toBeGreaterThan(0);
+  expect(all.every((a) => !new URL(a.href).searchParams.has("lens"))).toBe(true);
+  expect(container.textContent).toContain("No results for “cats” in Forums.");
+});
+
+test("maps hides the lens selector", async () => {
+  mocks.params = { q: "cats", type: "maps" };
+  qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Forums", domains: ["reddit.com"] }]);
+  await render();
+  expect(container.querySelector('[aria-label="Lens"]')).toBeNull();
+});
+
+function seedLensResults(type: "images" | undefined, lens?: string) {
+  mocks.params = { q: "cats", type, lens };
+  const response = {
+    ...emptyResponse,
+    results: [
+      {
+        id: "outside",
+        kind: type === "images" ? "image" : "web",
+        title: "Previous scope",
+        url: "https://example.com/",
+        host: "example.com",
+        displayUrl: "example.com",
+        snippet: "Previous evidence",
+        sources: [],
+        image:
+          type === "images"
+            ? {
+                thumbnail: "/img?fixture",
+                originalUrl: "https://example.com/a.png",
+                width: 800,
+                height: 600,
+              }
+            : undefined,
+      },
+    ],
+  };
+  const key = type ? imageSearchQuery(mocks.params).queryKey : searchQuery(mocks.params).queryKey;
+  qc.setQueryData(key, type ? { pages: [response], pageParams: [""] } : response);
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  return key;
+}
+
+test.each([undefined, "images"] as const)(
+  "%s never shows previous-scope placeholders",
+  async (type) => {
+    seedLensResults(type);
+    await render();
+    expect(container.textContent).toContain(type ? "" : "Previous scope");
+    vi.mocked(fetchSearch).mockImplementationOnce(() => new Promise(() => {}));
+    mocks.params = { ...mocks.params, lens: "3" };
+    await render();
+    expect(container.querySelector("[data-result-link]")).toBeNull();
+    expect(container.querySelector('[aria-label="Images"] li')).toBeNull();
+    expect(container.textContent).not.toContain("Previous evidence");
+  },
+);
+
+test.each([undefined, "images"] as const)(
+  "%s invalid_lens hides cached results after deletion",
+  async (type) => {
+    const key = seedLensResults(type, "3");
+    await render();
+    vi.mocked(fetchSearch).mockRejectedValueOnce(
+      new ApiError(400, "invalid_lens", "This lens no longer exists."),
+    );
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+    });
+    expect(container.textContent).toContain("This lens no longer exists.");
+    expect(container.textContent).not.toContain("Previous evidence");
+    expect(container.querySelector('[aria-label="Images"] li')).toBeNull();
+    expect(
+      [...container.querySelectorAll("a")].some(
+        (a) => a.textContent === "Search all sites" && !new URL(a.href).searchParams.has("lens"),
+      ),
+    ).toBe(true);
+  },
+);
 
 test.each([undefined, "news"] as const)(
   "corrections and related searches keep time and %s vertical",

@@ -21,6 +21,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/cache"
 	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/search/urlnorm"
 )
 
 const (
@@ -99,11 +100,12 @@ type Request struct {
 	SafeSearch int
 	TimeRange  api.TimeRange
 	// Rules apply to copies after the shared cache.
-	Rules      []api.DomainRule
-	Tags       []api.DomainTags
-	TagEffects map[api.DomainTag]api.TagEffect
-	HomeArea   *api.HomeArea
-	NearMe     bool
+	Rules       []api.DomainRule
+	Tags        []api.DomainTags
+	TagEffects  map[api.DomainTag]api.TagEffect
+	HomeArea    *api.HomeArea
+	NearMe      bool
+	LensDomains []string
 }
 
 func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, error) {
@@ -125,15 +127,10 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 			if err != nil {
 				return nil, err
 			}
-			ttl := resultTTL
-			if len(resp.Results) == 0 {
-				// A retry of empty results with failing sources must reach them.
-				if len(resp.Degraded) > 0 {
-					return resp, nil
-				}
-				ttl = emptyResultTTL
+			ttl := responseTTL(applyLens(resp, r.LensDomains))
+			if ttl > 0 {
+				s.results.Set(key, resp, ttl)
 			}
-			s.results.Set(key, resp, ttl)
 			return resp, nil
 		})
 		if err != nil {
@@ -141,7 +138,44 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 		}
 		resp = v.(*api.SearchResponse)
 	}
+	resp = applyLens(resp, r.LensDomains)
+	if len(r.LensDomains) > 0 && len(resp.Results) == 0 {
+		// Existing site: queries can reuse a cache entry populated without a
+		// lens. Shorten its lifetime too, without extending it on each hit.
+		s.results.LimitTTL(key, responseTTL(resp))
+	}
 	return applyPlaceRules(applyDomainRules(resp, r), r.HomeArea, r.NearMe), nil
+}
+
+func responseTTL(resp *api.SearchResponse) time.Duration {
+	if len(resp.Results) > 0 {
+		return resultTTL
+	}
+	if len(resp.Degraded) > 0 {
+		return 0
+	}
+	return emptyResultTTL
+}
+
+// A lens filters copies after the shared cache, independently of site rules.
+func applyLens(resp *api.SearchResponse, domains []string) *api.SearchResponse {
+	if len(domains) == 0 {
+		return resp
+	}
+	cp := *resp
+	cp.Results = make([]api.Result, 0, len(resp.Results))
+	for _, result := range resp.Results {
+		for _, domain := range domains {
+			if urlnorm.HostMatches(result.Host, domain) {
+				cp.Results = append(cp.Results, result)
+				break
+			}
+		}
+	}
+	// Unscoped upstream answers and infoboxes have no host to verify.
+	cp.Answers = []api.Answer{}
+	cp.Infobox = nil
+	return &cp
 }
 
 func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, error) {

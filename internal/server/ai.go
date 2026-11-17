@@ -68,7 +68,7 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 // GET /api/ai/answer?q=&time=&page= — server-sent events (see api.AIAnswerMeta).
 // Grounded on the same (cached) results /api/search returned for the page.
 func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
-	in, ok := parseSearchInput(w, r)
+	in, ok := s.parseSearchInput(w, r)
 	if !ok {
 		return
 	}

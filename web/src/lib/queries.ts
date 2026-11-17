@@ -8,7 +8,17 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { Prefs, SearchResponse } from "../gen/api";
-import { ApiError, fetchSearch, getPrefs, getRates, putPrefs, type SearchParams } from "./api";
+import {
+  ApiError,
+  fetchSearch,
+  getPrefs,
+  getRates,
+  listLenses,
+  putPrefs,
+  type SearchParams,
+} from "./api";
+
+export const lensesQuery = queryOptions({ queryKey: ["lenses"], queryFn: listLenses });
 
 export const DEFAULT_PREFS: Prefs = {
   safeSearch: 0,
@@ -24,7 +34,7 @@ export const DEFAULT_PREFS: Prefs = {
 
 export const searchQuery = (p: SearchParams) =>
   queryOptions({
-    queryKey: ["search", p.q, p.page ?? "", p.time ?? "", p.type ?? ""],
+    queryKey: ["search", p.q, p.page ?? "", p.time ?? "", p.type ?? "", p.lens ?? ""],
     queryFn: ({ signal }) => fetchSearch(p, signal),
     staleTime: 5 * 60_000,
     gcTime: 30 * 60_000,
@@ -36,14 +46,20 @@ export const searchQuery = (p: SearchParams) =>
   });
 
 /** Image results accumulate pages ("Show more") instead of paginating. */
-export const imageSearchQuery = (p: { q: string; time?: string }) =>
+export const imageSearchQuery = (p: { q: string; time?: string; lens?: string }) =>
   infiniteQueryOptions({
     // Under "search" so invalidateResults drops it with web results.
-    queryKey: ["search", "@images", p.q, p.time ?? ""],
+    queryKey: ["search", "@images", p.q, p.time ?? "", p.lens ?? ""],
     queryFn: ({ pageParam, signal }) =>
-      fetchSearch({ q: p.q, time: p.time, type: "images", page: pageParam || undefined }, signal),
+      fetchSearch(
+        { q: p.q, time: p.time, lens: p.lens, type: "images", page: pageParam || undefined },
+        signal,
+      ),
     initialPageParam: "",
-    getNextPageParam: nextImagePage,
+    getNextPageParam: (last, pages, lastParam, params) =>
+      p.lens && last.next && !params.includes(last.next)
+        ? last.next
+        : nextImagePage(last, pages, lastParam, params),
     staleTime: 5 * 60_000,
     // A refetch replays every loaded page upstream; only do that on an
     // explicit new search, never on tab focus or reconnect.

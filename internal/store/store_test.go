@@ -27,6 +27,10 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 	dir := t.TempDir()
 
 	s := open(t, dir)
+	lens, err := s.CreateLens(ctx, OwnerID, api.LensInput{Name: "Forums", Domains: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.CreateProviderInstance(ctx, ProviderInstance{Type: "searxng", Name: "S", Config: json.RawMessage(`{"url":"https://x"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +48,9 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 
 	s = open(t, dir) // migrations run again against an existing database
 	defer s.Close()
+	if got, err := s.Lens(ctx, OwnerID, lens.ID); err != nil || got.Name != "Forums" || len(got.Domains) != 1 {
+		t.Fatalf("lens=%+v err=%v", got, err)
+	}
 	rows, _ := s.ProviderInstances(ctx)
 	got, _ := s.Prefs(ctx, OwnerID)
 	if len(rows) != 1 || got.SafeSearch != 2 || got.PlacesInWeb || got.HomeArea == nil || *got.HomeArea != *p.HomeArea {
@@ -80,6 +87,52 @@ func TestBangsAndDomainRules(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, t.TempDir())
 	defer s.Close()
+	t.Run("lenses", func(t *testing.T) {
+		in := api.LensInput{Name: "Forums", Domains: []string{"a.com", "b.com"}}
+		first, err := s.CreateLens(ctx, OwnerID, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := s.CreateLens(ctx, OwnerID, api.LensInput{Name: "Docs", Domains: []string{"c.com"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CreateLens(ctx, OwnerID, in); !errors.Is(err, ErrDuplicateLens) {
+			t.Fatalf("duplicate=%v", err)
+		}
+		if _, err := s.UpdateLens(ctx, OwnerID, second.ID, in); !errors.Is(err, ErrDuplicateLens) {
+			t.Fatalf("duplicate update=%v", err)
+		}
+		in.Name = "Discussion"
+		in.Domains = []string{"sub.a.com"}
+		if _, err := s.UpdateLens(ctx, OwnerID, first.ID, in); err != nil {
+			t.Fatal(err)
+		}
+		all, err := s.Lenses(ctx, OwnerID)
+		if err != nil || len(all) != 2 || all[0].ID != first.ID || all[0].Name != in.Name || all[0].Domains[0] != "sub.a.com" {
+			t.Fatalf("lenses=%+v err=%v", all, err)
+		}
+		for _, id := range []int64{first.ID, second.ID} {
+			if _, err := s.Lens(ctx, OwnerID+1, id); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("other user read=%v", err)
+			}
+			if _, err := s.UpdateLens(ctx, OwnerID+1, id, in); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("other user update=%v", err)
+			}
+			if err := s.DeleteLens(ctx, OwnerID+1, id); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("other user delete=%v", err)
+			}
+			if err := s.DeleteLens(ctx, OwnerID, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DeleteLens(ctx, OwnerID, id); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("missing delete=%v", err)
+			}
+		}
+		if all, err := s.Lenses(ctx, OwnerID); err != nil || len(all) != 0 {
+			t.Fatalf("empty=%+v err=%v", all, err)
+		}
+	})
 	if err := s.UpsertBang(ctx, OwnerID, api.BangInput{Trigger: "hn", Name: "HN", URL: "https://www.hn.example/?q={q}"}); err != nil {
 		t.Fatal(err)
 	}

@@ -39,7 +39,11 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		target := "/"
 		if rest != "" {
-			target = "/search?" + url.Values{"q": {rest}, "ai": {"1"}}.Encode()
+			params := url.Values{"q": {rest}, "ai": {"1"}}
+			if lens := r.URL.Query().Get("lens"); lens != "" {
+				params.Set("lens", lens)
+			}
+			target = "/search?" + params.Encode()
 		}
 		http.Redirect(w, r, target, http.StatusFound)
 		return
@@ -64,12 +68,30 @@ type searchInput struct {
 	cursor   string
 	time     api.TimeRange
 	vertical provider.Vertical
+	lens     *api.Lens
 }
 
-// parseSearchInput validates q, page, time and type; on failure it writes a 400.
-func parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
+// parseSearchInput validates q, page, time, type and lens before either endpoint runs.
+func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
 	qs := r.URL.Query()
 	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time")), vertical: provider.VerticalWeb}
+	if qs.Has("lens") {
+		id, err := strconv.ParseInt(qs.Get("lens"), 10, 64)
+		if err != nil || id <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
+			return in, false
+		}
+		lens, err := s.store.Lens(r.Context(), s.userID(r), id)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
+			return in, false
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "could not load lens")
+			return in, false
+		}
+		in.lens = &lens
+	}
 	if t := qs.Get("type"); t != "" {
 		known := make([]string, 0)
 		valid := false
@@ -120,6 +142,13 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 		slog.Error("load site tags", "err", err)
 	}
 	text, near := in.text, false
+	var lensDomains []string
+	if in.lens != nil {
+		if in.vertical == provider.VerticalWeb || in.vertical == provider.VerticalImages {
+			lensDomains = in.lens.Domains
+			text = rewriteLensQuery(text, lensDomains)
+		}
+	}
 	if in.vertical == provider.VerticalMaps {
 		label := ""
 		if prefs.HomeArea != nil {
@@ -135,17 +164,18 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 		}
 	}
 	resp, err := s.search.Search(ctx, search.Request{
-		Text:       text,
-		Vertical:   in.vertical,
-		Cursor:     in.cursor,
-		Language:   prefs.Language,
-		SafeSearch: prefs.SafeSearch,
-		TimeRange:  in.time,
-		Rules:      rules,
-		Tags:       tags,
-		TagEffects: prefs.TagEffects,
-		HomeArea:   prefs.HomeArea,
-		NearMe:     near,
+		Text:        text,
+		Vertical:    in.vertical,
+		Cursor:      in.cursor,
+		Language:    prefs.Language,
+		SafeSearch:  prefs.SafeSearch,
+		TimeRange:   in.time,
+		Rules:       rules,
+		Tags:        tags,
+		TagEffects:  prefs.TagEffects,
+		HomeArea:    prefs.HomeArea,
+		NearMe:      near,
+		LensDomains: lensDomains,
 	})
 	if err != nil {
 		return nil, err
@@ -171,7 +201,7 @@ func writeSearchError(w http.ResponseWriter, err error) {
 
 // GET /api/search?q=&page=&time=
 func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
-	in, ok := parseSearchInput(w, r)
+	in, ok := s.parseSearchInput(w, r)
 	if !ok {
 		return
 	}

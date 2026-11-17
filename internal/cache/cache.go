@@ -61,6 +61,25 @@ func (c *LRU[V]) Set(key string, value V, ttl time.Duration) {
 	}
 }
 
+// LimitTTL shortens an existing entry's lifetime; a nonpositive TTL removes it.
+func (c *LRU[V]) LimitTTL(key string, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.items[key]
+	if !ok {
+		return
+	}
+	if ttl <= 0 {
+		c.ll.Remove(el)
+		delete(c.items, key)
+		return
+	}
+	e := el.Value.(*entry[V])
+	if expires := c.now().Add(ttl); expires.Before(e.expires) {
+		e.expires = expires
+	}
+}
+
 // Purge drops every entry, e.g. after provider configuration changes.
 func (c *LRU[V]) Purge() {
 	c.mu.Lock()
