@@ -440,6 +440,10 @@ export interface AIFollowUpRequest {
   q: string;
   time: TimeRange;
   /**
+   * Lens is the original search's lens id, if any, so the sources match.
+   */
+  lens?: string;
+  /**
    * Messages alternate, start with the first assistant answer and end
    * with the new user question.
    */

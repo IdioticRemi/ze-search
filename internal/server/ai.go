@@ -129,6 +129,13 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_followup", msg)
 		return
 	}
+	if body.Lens != "" {
+		lens, ok := s.loadLens(w, r, body.Lens)
+		if !ok {
+			return
+		}
+		in.lens = lens
+	}
 	if !s.ai.Ready() {
 		writeError(w, http.StatusConflict, "ai_disabled", "AI answers are not enabled")
 		return

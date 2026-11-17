@@ -71,26 +71,36 @@ type searchInput struct {
 	lens     *api.Lens
 }
 
+// loadLens resolves a lens id from a query or an AI follow-up body; on
+// failure it writes the error and returns false.
+func (s *Server) loadLens(w http.ResponseWriter, r *http.Request, raw string) (*api.Lens, bool) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
+		return nil, false
+	}
+	lens, err := s.store.Lens(r.Context(), s.userID(r), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
+		return nil, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not load lens")
+		return nil, false
+	}
+	return &lens, true
+}
+
 // parseSearchInput validates q, page, time, type and lens before either endpoint runs.
 func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
 	qs := r.URL.Query()
 	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time")), vertical: provider.VerticalWeb}
 	if qs.Has("lens") {
-		id, err := strconv.ParseInt(qs.Get("lens"), 10, 64)
-		if err != nil || id <= 0 {
-			writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
+		lens, ok := s.loadLens(w, r, qs.Get("lens"))
+		if !ok {
 			return in, false
 		}
-		lens, err := s.store.Lens(r.Context(), s.userID(r), id)
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "invalid_lens", "this lens no longer exists")
-			return in, false
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "could not load lens")
-			return in, false
-		}
-		in.lens = &lens
+		in.lens = lens
 	}
 	if t := qs.Get("type"); t != "" {
 		known := make([]string, 0)

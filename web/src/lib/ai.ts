@@ -272,19 +272,23 @@ export function useAIFollowUps(
     };
     const fail = (message: string) => update({ ...f.turn, status: "error", message });
     update(f.turn);
-    streamAIFollowUp({ q: params.q, time: params.time ?? "", messages }, ctrl.signal, (e) => {
-      // After Stop or a reset, this turn is settled and a newer one may be running.
-      if (!live() || f.turn.status !== "streaming") return;
-      try {
-        if (e.event === "meta") update({ ...f.turn, meta: JSON.parse(e.data) as AIAnswerMeta });
-        else if (e.event === "delta")
-          update({ ...f.turn, text: f.turn.text + (JSON.parse(e.data) as AIAnswerDelta).text });
-        else if (e.event === "done") update({ ...f.turn, status: "done" });
-        else if (e.event === "error") fail((JSON.parse(e.data) as AIAnswerError).message);
-      } catch {
-        fail("The AI answer couldn't be read.");
-      }
-    }).then(
+    streamAIFollowUp(
+      { q: params.q, time: params.time ?? "", lens: params.lens, messages },
+      ctrl.signal,
+      (e) => {
+        // After Stop or a reset, this turn is settled and a newer one may be running.
+        if (!live() || f.turn.status !== "streaming") return;
+        try {
+          if (e.event === "meta") update({ ...f.turn, meta: JSON.parse(e.data) as AIAnswerMeta });
+          else if (e.event === "delta")
+            update({ ...f.turn, text: f.turn.text + (JSON.parse(e.data) as AIAnswerDelta).text });
+          else if (e.event === "done") update({ ...f.turn, status: "done" });
+          else if (e.event === "error") fail((JSON.parse(e.data) as AIAnswerError).message);
+        } catch {
+          fail("The AI answer couldn't be read.");
+        }
+      },
+    ).then(
       () => {
         if (live() && f.turn.status === "streaming") fail("The AI answer couldn't be loaded.");
       },

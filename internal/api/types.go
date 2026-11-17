@@ -426,6 +426,8 @@ type AIAnswerError struct {
 type AIFollowUpRequest struct {
 	Q    string    `json:"q"`
 	Time TimeRange `json:"time"`
+	// Lens is the original search's lens id, if any, so the sources match.
+	Lens string `json:"lens,omitempty"`
 	// Messages alternate, start with the first assistant answer and end
 	// with the new user question.
 	Messages []AITurn `json:"messages"`

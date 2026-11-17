@@ -739,6 +739,15 @@ func TestAIAnswerSSE(t *testing.T) {
 	if out := wLens.Body.String(); !strings.Contains(out, `"n":1,"title":"A"`) || strings.Contains(out, `"title":"B"`) || fp.last.Text != "hello? site:example.com" {
 		t.Fatalf("lens AI=%s provider=%+v", out, fp.last)
 	}
+	// Follow-ups under a lens rebuild the same lens-scoped sources.
+	lensID := strconv.FormatInt(lens.ID, 10)
+	wFollow := do(h, "POST", "/api/ai/followup", `{"q":"hello?","lens":"`+lensID+`","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"q"}]}`, sameOriginHdr)
+	if out := wFollow.Body.String(); !strings.Contains(out, `"n":1,"title":"A"`) || strings.Contains(out, `"title":"B"`) || fp.last.Text != "hello? site:example.com" {
+		t.Fatalf("lens follow-up=%s provider=%+v", out, fp.last)
+	}
+	if w := do(h, "POST", "/api/ai/followup", `{"q":"hello?","lens":"999999","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"q"}]}`, sameOriginHdr); w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_lens") {
+		t.Fatalf("unknown lens follow-up: %d %s", w.Code, w.Body)
+	}
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"blocked.org","tags":["unreliable"]}`, sameOriginHdr); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
