@@ -84,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/ai/config", s.handlePutAIConfig)
 	mux.HandleFunc("POST /api/ai/models", s.handleAIModels)
 	mux.HandleFunc("GET /api/ai/answer", s.handleAIAnswer)
+	mux.HandleFunc("POST /api/ai/followup", s.handleAIFollowUp)
 	mux.HandleFunc("GET /api/bangs", s.handleSearchBangs)
 	mux.HandleFunc("GET /api/bangs/lookup", s.handleLookupBang)
 	mux.HandleFunc("GET /api/bangs/custom", s.handleListCustomBangs)
@@ -270,11 +271,13 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	json.NewEncoder(w).Encode(api.ErrorResponse{Error: msg, Code: code})
 }
 
-func decodeJSON(r *http.Request, dst any) error {
+func decodeJSON(r *http.Request, dst any) error { return decodeJSONMax(r, dst, 64<<10) }
+
+func decodeJSONMax(r *http.Request, dst any, maxBytes int64) error {
 	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		return errors.New("expected application/json")
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 64<<10))
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBytes))
 	dec.DisallowUnknownFields()
 	return dec.Decode(dst)
 }

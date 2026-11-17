@@ -1,7 +1,7 @@
 import { queryOptions, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import type { AIAnswerDelta, AIAnswerError, AIAnswerMeta, Result } from "../gen/api";
-import { aiAnswerURL, getAIConfig, type SearchParams } from "./api";
+import type { AIAnswerDelta, AIAnswerError, AIAnswerMeta, AITurn, Result } from "../gen/api";
+import { aiAnswerURL, ApiError, getAIConfig, streamAIFollowUp, type SearchParams } from "./api";
 
 export const aiConfigQuery = queryOptions({
   queryKey: ["ai", "config"],
@@ -132,6 +132,143 @@ export function useAIAnswer(
           ? { status: "error", meta: s.meta, text: s.text, message: "Stopped." }
           : s,
       );
+    },
+  };
+}
+
+// ---- follow-ups ----
+
+export const MAX_FOLLOWUPS = 5;
+export const MAX_QUESTION_CHARS = 500;
+/** The server rejects longer assistant turns; earlier answers are clipped to fit. */
+const MAX_ASSISTANT_CHARS = 8000;
+
+export type FollowUpTurn = {
+  question: string;
+  status: "streaming" | "done" | "error";
+  text: string;
+  /** Sources the server rebuilt for this turn; they differ from the first answer's after a cache expiry. */
+  meta?: AIAnswerMeta;
+  message?: string;
+};
+
+const clipChars = (s: string, n: number) => {
+  const chars = Array.from(s); // code points, as the server counts them
+  return chars.length > n ? chars.slice(0, n).join("") : s;
+};
+
+/** True when a turn's sources no longer match the first answer's numbering. */
+export const sourcesChanged = (a: AIAnswerMeta | undefined, b: AIAnswerMeta | undefined) =>
+  !!a &&
+  !!b &&
+  JSON.stringify(a.sources.map((s) => [s.url, s.title])) !==
+    JSON.stringify(b.sources.map((s) => [s.url, s.title]));
+
+/**
+ * A follow-up thread on top of a finished first answer. The thread exists
+ * only in browser memory: the TanStack Query cache next to the first answer
+ * (so Back/Forward restore it, and invalidateResults drops it) and nowhere
+ * else. Each question POSTs the whole thread; the server keeps nothing.
+ * Like the first answer, a failed or stopped turn is never retried on its own.
+ */
+export function useAIFollowUps(
+  params: SearchParams,
+  model: string,
+  evidence: string | undefined,
+  first: AnswerState,
+) {
+  const qc = useQueryClient();
+  // Callers key the component by query, model and evidence, so this is stable.
+  const firstKey = answerKey(aiAnswerURL(params), model, evidence);
+  const key = [...firstKey, "thread"] as const;
+  // A thread only belongs under the answer it followed: if that answer
+  // expired from the cache, it will stream again and may differ.
+  const [turns, setTurns] = useState<FollowUpTurn[]>(() =>
+    qc.getQueryData(firstKey) ? (qc.getQueryData<FollowUpTurn[]>(key) ?? []) : [],
+  );
+  const save = (all: FollowUpTurn[]) => {
+    qc.setQueryData(key, all);
+    // Keep the first answer cached as long as its thread.
+    if (first.status === "done") qc.setQueryData(firstKey, first);
+  };
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const streaming = turns.at(-1)?.status === "streaming";
+
+  const run = (base: FollowUpTurn[], question: string) => {
+    if (first.status !== "done") return;
+    const messages: AITurn[] = [
+      { role: "assistant", content: clipChars(first.text, MAX_ASSISTANT_CHARS) },
+    ];
+    for (const t of base) {
+      messages.push(
+        { role: "user", content: t.question },
+        { role: "assistant", content: clipChars(t.text, MAX_ASSISTANT_CHARS) },
+      );
+    }
+    messages.push({ role: "user", content: question });
+
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    let turn: FollowUpTurn = { question, status: "streaming", text: "" };
+    const update = (next: FollowUpTurn) => {
+      turn = next;
+      const all = [...base, next];
+      if (next.status !== "streaming") save(all);
+      setTurns(all);
+    };
+    const fail = (message: string) => update({ ...turn, status: "error", message });
+    update(turn);
+    streamAIFollowUp({ q: params.q, time: params.time ?? "", messages }, ctrl.signal, (e) => {
+      // After Stop, this turn is settled and a newer one may be running.
+      if (ctrl.signal.aborted || turn.status !== "streaming") return;
+      try {
+        if (e.event === "meta") update({ ...turn, meta: JSON.parse(e.data) as AIAnswerMeta });
+        else if (e.event === "delta")
+          update({ ...turn, text: turn.text + (JSON.parse(e.data) as AIAnswerDelta).text });
+        else if (e.event === "done") update({ ...turn, status: "done" });
+        else if (e.event === "error") fail((JSON.parse(e.data) as AIAnswerError).message);
+      } catch {
+        fail("The AI answer couldn't be read.");
+      }
+    }).then(
+      () => {
+        if (turn.status === "streaming") fail("The AI answer couldn't be loaded.");
+      },
+      (err: unknown) => {
+        if (ctrl.signal.aborted || turn.status !== "streaming") return;
+        fail(err instanceof ApiError ? err.message : "The AI answer couldn't be loaded.");
+      },
+    );
+  };
+
+  const last = turns.at(-1);
+  // A failed last turn is replaced by the next question, so the thread
+  // the server sees always alternates.
+  const settled = last?.status === "error" ? turns.slice(0, -1) : turns;
+  return {
+    turns,
+    streaming,
+    limitReached: settled.length >= MAX_FOLLOWUPS,
+    ask: (question: string) => {
+      const q = question.trim();
+      if (!q || streaming || first.status !== "done" || settled.length >= MAX_FOLLOWUPS) return;
+      run(settled, clipChars(q, MAX_QUESTION_CHARS));
+    },
+    retry: () => {
+      if (last?.status === "error") run(settled, last.question);
+    },
+    stop: () => {
+      if (!streaming || !last) return;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      const stopped: FollowUpTurn[] = [
+        ...turns.slice(0, -1),
+        { ...last, status: "error", message: "Stopped." },
+      ];
+      save(stopped);
+      setTurns(stopped);
     },
   };
 }

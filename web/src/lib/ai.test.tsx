@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import type { Result } from "../gen/api";
-import { aiEvidence, useAIAnswer, type AnswerState } from "./ai";
+import type { AIFollowUpRequest, Result } from "../gen/api";
+import { aiEvidence, invalidateResults, useAIAnswer, useAIFollowUps, type AnswerState } from "./ai";
 
 const result: Result = {
   id: "one",
@@ -107,4 +107,148 @@ test("AI evidence skips unreliable results before taking eight sources", () => {
       .map(({ url, title, snippet }) => [url, title, snippet]),
   );
   expect(aiEvidence([{ ...result, tags: ["unreliable", "trusted"] }])).toBe("[]");
+});
+
+// ---- follow-ups ----
+
+type Call = {
+  body: AIFollowUpRequest;
+  signal: AbortSignal;
+  send: (e: string, d: unknown) => void;
+  close: () => void;
+};
+let calls: Call[];
+let thread: ReturnType<typeof useAIFollowUps>;
+function ThreadHarness({ remount }: { remount?: number }) {
+  const first = useAIAnswer({ q: "A question?", time: "week" }, true, "test", "ev").state;
+  const t = useAIFollowUps({ q: "A question?", time: "week" }, "test", "ev", first);
+  useEffect(() => {
+    state = first;
+    thread = t;
+  });
+  return <span data-remount={remount} />;
+}
+function stubFetch() {
+  calls = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init: RequestInit) => {
+      let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({ start: (c) => void (ctrl = c) });
+      init.signal!.addEventListener("abort", () =>
+        ctrl.error(new DOMException("Aborted", "AbortError")),
+      );
+      calls.push({
+        body: JSON.parse(init.body as string) as AIFollowUpRequest,
+        signal: init.signal!,
+        send: (e, d) =>
+          ctrl.enqueue(new TextEncoder().encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`)),
+        close: () => ctrl.close(),
+      });
+      return new Response(body, { status: 200 });
+    }),
+  );
+}
+async function renderThread(key = "a") {
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <ThreadHarness key={key} />
+      </QueryClientProvider>,
+    ),
+  );
+}
+async function answerFollowUp(call: Call, text: string) {
+  await act(async () => {
+    call.send("meta", { model: "test", sources: [], cached: false });
+    call.send("delta", { text });
+    call.send("done", {});
+    call.close();
+  });
+  await vi.waitFor(() => expect(thread.turns.at(-1)?.status).toBe("done"));
+}
+
+test("follow-ups send the whole thread, clip old answers and restore from memory", async () => {
+  stubFetch();
+  await renderThread();
+  await act(async () => thread.ask("too early?"));
+  expect(calls).toHaveLength(0);
+  const long = "é".repeat(8100);
+  await act(async () => {
+    const s = Stream.instances.at(-1)!;
+    s.send("meta", { model: "test", sources: [], cached: false });
+    s.send("delta", { text: long });
+    s.send("done", {});
+  });
+  await act(async () => thread.ask("  first?  "));
+  await act(async () => thread.ask("double submit?"));
+  expect(calls).toHaveLength(1);
+  expect(calls[0].body).toEqual({
+    q: "A question?",
+    time: "week",
+    messages: [
+      { role: "assistant", content: "é".repeat(8000) },
+      { role: "user", content: "first?" },
+    ],
+  });
+  await answerFollowUp(calls[0], "One [1]");
+  await act(async () => thread.ask("second?"));
+  expect(calls[1].body.messages.slice(1)).toEqual([
+    { role: "user", content: "first?" },
+    { role: "assistant", content: "One [1]" },
+    { role: "user", content: "second?" },
+  ]);
+  await answerFollowUp(calls[1], "Two");
+
+  // Back to the same search: the thread comes back without any request.
+  await renderThread("b");
+  expect(thread.turns.map((t) => [t.question, t.text])).toEqual([
+    ["first?", "One [1]"],
+    ["second?", "Two"],
+  ]);
+  expect(calls).toHaveLength(2);
+  expect(Stream.instances).toHaveLength(1);
+  // If the first answer itself expired, it streams again: don't hang the old thread under it.
+  const firstAnswer = qc
+    .getQueryCache()
+    .findAll({ queryKey: ["ai", "answer"] })
+    .find((q) => q.queryKey.length === 5 && q.queryKey[4] === "ev")!;
+  qc.removeQueries({ queryKey: firstAnswer.queryKey, exact: true });
+  await renderThread("expired");
+  expect(thread.turns).toEqual([]);
+  // A new search (or any results invalidation) drops it.
+  invalidateResults(qc);
+  await renderThread("c");
+  expect(thread.turns).toEqual([]);
+});
+
+test("Stop aborts the request; Retry resends the same thread; the limit is five", async () => {
+  stubFetch();
+  await renderThread();
+  await finish();
+  await act(async () => thread.ask("q1"));
+  await act(async () => calls[0].send("delta", { text: "Part" }));
+  await vi.waitFor(() => expect(thread.turns[0].text).toBe("Part"));
+  await act(async () => thread.stop());
+  expect(calls[0].signal.aborted).toBe(true);
+  expect(thread.turns[0]).toMatchObject({ status: "error", message: "Stopped.", text: "Part" });
+  await act(async () => thread.retry());
+  expect(calls[1].body).toEqual(calls[0].body);
+  await act(async () => {
+    calls[1].send("error", { code: "ai_busy", message: "Too many AI requests right now." });
+    calls[1].close();
+  });
+  await vi.waitFor(() => expect(thread.turns[0].message).toBe("Too many AI requests right now."));
+  // A new question replaces the failed turn, so the thread still alternates.
+  await act(async () => thread.ask("q1 again"));
+  expect(calls[2].body.messages.map((m) => m.role)).toEqual(["assistant", "user"]);
+  await answerFollowUp(calls[2], "a1");
+  for (let i = 2; i <= 5; i++) {
+    expect(thread.limitReached).toBe(false);
+    await act(async () => thread.ask(`q${i}`));
+    await answerFollowUp(calls.at(-1)!, `a${i}`);
+  }
+  expect(thread.limitReached).toBe(true);
+  await act(async () => thread.ask("q6"));
+  expect(calls).toHaveLength(7);
 });

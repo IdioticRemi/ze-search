@@ -2,13 +2,20 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { useAIAnswer, type AnswerState } from "../lib/ai";
+import { useAIAnswer, useAIFollowUps, type AnswerState, type FollowUpTurn } from "../lib/ai";
 import { AIAnswer } from "./ai-answer";
 import type { AISource } from "../gen/api";
 
 vi.mock("../lib/ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/ai")>()),
   useAIAnswer: vi.fn(),
+  useAIFollowUps: vi.fn(),
+}));
+// The router's Link needs a router; the href it would build is what matters here.
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ to, search, ...props }: { to: string; search: Record<string, string> }) => (
+    <a href={`${to}?${new URLSearchParams(search).toString()}`} {...props} />
+  ),
 }));
 let root: Root;
 let container: HTMLDivElement;
@@ -46,8 +53,18 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-async function render(state: AnswerState) {
+type FollowUps = ReturnType<typeof useAIFollowUps>;
+async function render(state: AnswerState, followUps: Partial<FollowUps> = {}) {
   vi.mocked(useAIAnswer).mockReturnValue({ state, retry: vi.fn(), stop: vi.fn() });
+  vi.mocked(useAIFollowUps).mockReturnValue({
+    turns: [],
+    streaming: false,
+    limitReached: false,
+    ask: vi.fn(),
+    retry: vi.fn(),
+    stop: vi.fn(),
+    ...followUps,
+  });
   await act(async () =>
     root.render(
       <AIAnswer
@@ -144,4 +161,132 @@ test.each([0, 1, 3])("%i sources need no disclosure button", async (count) => {
   expect(footer.querySelector("button")).toBeNull();
   expect(footer.querySelectorAll("a")).toHaveLength(count);
   if (count === 0) expect(footer.textContent).toBe("");
+});
+
+const field = () =>
+  container.querySelector<HTMLInputElement>("input[placeholder='Ask a follow-up']");
+const body = () => container.querySelector("section > div.relative")!;
+
+test("the follow-up field appears only once the first answer is done, without taking focus", async () => {
+  const states: AnswerState[] = [
+    { status: "waiting" },
+    { status: "streaming", meta, text: "Partial" },
+    { status: "error", meta, text: "", message: "Failed." },
+  ];
+  const rows = () => [...container.querySelector("section")!.children].map((el) => el.className);
+  let before: string[] = [];
+  for (const state of states) {
+    await render(state);
+    expect(field()).toBeNull();
+    before = rows();
+  }
+  // The row is reserved from the first render, so the field appearing moves nothing.
+  await render({ status: "done", meta, text: "Done" });
+  expect(field()).not.toBeNull();
+  expect(rows()).toEqual(before);
+  expect(document.activeElement).not.toBe(field());
+});
+
+test("sending a follow-up expands the panel and ignores blank or concurrent sends", async () => {
+  const ask = vi.fn();
+  await render({ status: "done", meta, text: "Done" }, { ask });
+  expect(body().className).toContain("h-[10.5rem]");
+  const input = field()!;
+  const form = input.closest("form")!;
+  await act(async () => form.requestSubmit());
+  expect(ask).not.toHaveBeenCalled();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "And why?",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => form.requestSubmit());
+  expect(ask).toHaveBeenCalledWith("And why?");
+  expect(body().className).toContain("min-h-[10.5rem]");
+  expect(field()!.value).toBe("");
+
+  const busyAsk = vi.fn();
+  await render({ status: "done", meta, text: "Done" }, { ask: busyAsk, streaming: true });
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      field()!,
+      "Again?",
+    );
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => field()!.closest("form")!.requestSubmit());
+  expect(busyAsk).not.toHaveBeenCalled();
+});
+
+test("a failed follow-up keeps earlier turns and offers Retry on that turn only", async () => {
+  const retry = vi.fn();
+  const turns: FollowUpTurn[] = [
+    {
+      question: "First follow-up?",
+      status: "done",
+      text: "Kept answer [2]",
+      meta: { ...meta, sources },
+    },
+    {
+      question: "Second follow-up?",
+      status: "error",
+      text: "",
+      message: "The AI endpoint took too long to answer.",
+    },
+  ];
+  await render({ status: "done", meta: { ...meta, sources }, text: "Done" }, { turns, retry });
+  const text = container.textContent!;
+  expect(text).toContain("Done");
+  expect(text).toContain("First follow-up?");
+  expect(text).toContain("Kept answer");
+  expect(container.querySelector("section a[href='https://example.com/page-2']")).not.toBeNull();
+  expect(container.querySelector("[role=alert]")!.textContent).toBe(
+    "The AI endpoint took too long to answer.",
+  );
+  const retryButton = container.querySelector<HTMLButtonElement>(
+    "button[aria-label='Try this follow-up again']",
+  )!;
+  await act(async () => retryButton.click());
+  expect(retry).toHaveBeenCalledOnce();
+  // "Search for this instead" runs the follow-up as a new search with AI.
+  const links = [...container.querySelectorAll("a")].filter(
+    (a) => a.textContent === "Search for this instead",
+  );
+  expect(links.map((a) => a.getAttribute("href"))).toEqual(["/search?q=First+follow-up%3F&ai=1"]);
+});
+
+test("changed sources are cited against the turn's own list", async () => {
+  const updated = sources.map((s) => ({ ...s, url: s.url + "?new" }));
+  await render(
+    { status: "done", meta: { ...meta, sources }, text: "Done" },
+    {
+      turns: [
+        { question: "Q?", status: "done", text: "See [1]", meta: { ...meta, sources: updated } },
+      ],
+    },
+  );
+  expect(container.textContent).toContain(
+    "The search results changed. Citations below refer to the updated list.",
+  );
+  expect(container.querySelector("a[href='https://example.com/page-1?new']")).not.toBeNull();
+});
+
+test("the limit replaces the field, and Stop applies to a streaming follow-up", async () => {
+  await render({ status: "done", meta, text: "Done" }, { limitReached: true });
+  expect(field()).toBeNull();
+  expect(container.textContent).toContain(
+    "Follow-up limit reached. Start a new search to continue.",
+  );
+
+  const stop = vi.fn();
+  await render(
+    { status: "done", meta, text: "Done" },
+    { streaming: true, stop, turns: [{ question: "Q?", status: "streaming", text: "Part" }] },
+  );
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>("button[aria-label='Stop generating']")!.click(),
+  );
+  expect(stop).toHaveBeenCalledOnce();
 });

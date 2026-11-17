@@ -1,7 +1,17 @@
-import { ChevronDown, RotateCw, Sparkles, Square } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { ArrowUp, ChevronDown, RotateCw, Sparkles, Square } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AISource } from "../gen/api";
-import { parseMarkdown, useAIAnswer, type Inline } from "../lib/ai";
+import type { AIAnswerMeta, AISource } from "../gen/api";
+import {
+  MAX_QUESTION_CHARS,
+  parseMarkdown,
+  sourcesChanged,
+  useAIAnswer,
+  useAIFollowUps,
+  type Block,
+  type FollowUpTurn,
+  type Inline,
+} from "../lib/ai";
 import type { SearchParams } from "../lib/api";
 import { linkProps } from "../lib/links";
 import { Favicon } from "./favicon";
@@ -28,6 +38,7 @@ export function AIAnswer({
   evidence: string | undefined;
 }) {
   const { state, retry, stop } = useAIAnswer(params, ready, model, evidence);
+  const followUps = useAIFollowUps(params, model, evidence, state);
   const [expanded, setExpanded] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
@@ -36,8 +47,9 @@ export function AIAnswer({
   const sources = meta?.sources ?? [];
   const text = state.status === "waiting" ? "" : state.text;
   const blocks = useMemo(() => parseMarkdown(text, sources.length), [text, sources.length]);
-  const busy = state.status === "waiting" || state.status === "streaming";
+  const busy = state.status === "waiting" || state.status === "streaming" || followUps.streaming;
   const message = state.status === "error" ? state.message : "";
+  const lastTurn = followUps.turns.at(-1);
 
   useLayoutEffect(() => {
     const el = bodyRef.current;
@@ -48,7 +60,7 @@ export function AIAnswer({
     observer.observe(el);
     if (el.firstElementChild) observer.observe(el.firstElementChild);
     return () => observer.disconnect();
-  }, [text, expanded, state.status, message]);
+  }, [text, expanded, state.status, message, followUps.turns]);
 
   return (
     <section
@@ -66,8 +78,11 @@ export function AIAnswer({
           <span className="min-w-0 truncate font-mono text-[0.75rem] text-muted">{meta.model}</span>
         )}
         <span className="ml-auto flex h-7 shrink-0 items-center gap-1">
-          {state.status === "streaming" && (
-            <PanelButton onClick={stop} label="Stop generating">
+          {(state.status === "streaming" || followUps.streaming) && (
+            <PanelButton
+              onClick={followUps.streaming ? followUps.stop : stop}
+              label="Stop generating"
+            >
               <Square aria-hidden className="size-3 fill-current" /> Stop
             </PanelButton>
           )}
@@ -94,17 +109,7 @@ export function AIAnswer({
         ) : (
           // Announce only completion/errors, not every streamed token.
           <div className="space-y-2.5" aria-live="off">
-            {blocks.map((b, i) =>
-              b.t === "p" ? (
-                <p key={i}>{renderInline(b.parts, sources, newTab)}</p>
-              ) : (
-                <List key={i} ordered={b.t === "ol"}>
-                  {b.items.map((it, j) => (
-                    <li key={j}>{renderInline(it, sources, newTab)}</li>
-                  ))}
-                </List>
-              ),
-            )}
+            <MarkdownBlocks blocks={blocks} sources={sources} newTab={newTab} />
             {state.status === "streaming" && (
               <span
                 aria-hidden
@@ -116,6 +121,15 @@ export function AIAnswer({
                 {state.message}
               </p>
             )}
+            {followUps.turns.map((turn, i) => (
+              <FollowUp
+                key={i}
+                turn={turn}
+                first={meta}
+                newTab={newTab}
+                onRetry={i === followUps.turns.length - 1 ? followUps.retry : undefined}
+              />
+            ))}
           </div>
         )}
         {!expanded && overflows && (
@@ -126,7 +140,13 @@ export function AIAnswer({
         )}
       </div>
       <p className="sr-only" role="status">
-        {state.status === "done" ? "AI answer ready." : ""}
+        {lastTurn
+          ? lastTurn.status === "done"
+            ? "Follow-up answer ready."
+            : ""
+          : state.status === "done"
+            ? "AI answer ready."
+            : ""}
       </p>
 
       <div className="mt-1 flex h-9 items-center gap-3">
@@ -149,8 +169,148 @@ export function AIAnswer({
         </span>
       </div>
 
+      {/* Reserved from the first render, like the body, so the field
+          appearing when the answer finishes doesn't move the results. */}
+      <div className="mb-2 flex h-9 min-w-0 items-center pointer-coarse:h-11">
+        {state.status === "done" &&
+          (followUps.limitReached ? (
+            <p className="truncate text-[0.8rem] text-muted">
+              Follow-up limit reached. Start a new search to continue.
+            </p>
+          ) : (
+            <FollowUpField
+              busy={followUps.streaming}
+              onAsk={(q) => {
+                setExpanded(true);
+                followUps.ask(q);
+              }}
+            />
+          ))}
+      </div>
+
       <AnswerSources sources={sources} favicons={favicons} newTab={newTab} />
     </section>
+  );
+}
+
+function FollowUp({
+  turn,
+  first,
+  newTab,
+  onRetry,
+}: {
+  turn: FollowUpTurn;
+  first: AIAnswerMeta | undefined;
+  newTab: boolean;
+  onRetry?: () => void;
+}) {
+  // After the server's search cache expired, the sources may have changed:
+  // cite against this turn's own list and say so.
+  const changed = sourcesChanged(first, turn.meta);
+  const sources = (changed ? turn.meta?.sources : first?.sources) ?? [];
+  const blocks = useMemo(
+    () => parseMarkdown(turn.text, sources.length),
+    [turn.text, sources.length],
+  );
+  return (
+    <div className="space-y-2.5 border-t border-line pt-3">
+      <p className="text-[0.875rem] leading-5 text-muted">{turn.question}</p>
+      {changed && (
+        <p className="text-[0.8rem] text-muted">
+          The search results changed. Citations below refer to the updated list.
+        </p>
+      )}
+      <MarkdownBlocks blocks={blocks} sources={sources} newTab={newTab} />
+      {turn.status === "streaming" && turn.text === "" && (
+        <p className="text-[0.8rem] text-muted">Thinking…</p>
+      )}
+      {turn.status === "streaming" && turn.text !== "" && (
+        <span
+          aria-hidden
+          className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-muted align-[-2px]"
+        />
+      )}
+      {turn.status === "error" && (
+        <div className="flex flex-wrap items-center gap-x-2">
+          <p role="alert" className="text-sm text-danger">
+            {turn.message}
+          </p>
+          {onRetry && (
+            <PanelButton onClick={onRetry} label="Try this follow-up again" touch>
+              <RotateCw aria-hidden className="size-3.5" /> Retry
+            </PanelButton>
+          )}
+        </div>
+      )}
+      {turn.status === "done" && (
+        <Link
+          to="/search"
+          search={{ q: turn.question, ai: "1" }}
+          className="inline-flex h-7 items-center text-[0.8rem] text-link hover:underline pointer-coarse:h-11"
+        >
+          Search for this instead
+        </Link>
+      )}
+    </div>
+  );
+}
+
+function FollowUpField({ busy, onAsk }: { busy: boolean; onAsk: (q: string) => void }) {
+  const [value, setValue] = useState("");
+  const empty = value.trim() === "";
+  return (
+    // Never focused automatically: "/" keeps focusing the main search box.
+    <form
+      className="flex min-w-0 flex-1 items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (busy || empty) return; // one follow-up at a time
+        onAsk(value);
+        setValue("");
+      }}
+    >
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        maxLength={MAX_QUESTION_CHARS}
+        placeholder="Ask a follow-up"
+        aria-label="Ask a follow-up"
+        enterKeyHint="send"
+        autoComplete="off"
+        className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-base text-fg placeholder:text-muted focus-visible:border-link sm:text-sm pointer-coarse:h-11"
+      />
+      <button
+        type="submit"
+        aria-label="Send follow-up"
+        disabled={busy || empty}
+        className="grid size-9 shrink-0 place-items-center rounded-lg text-link hover:bg-hover disabled:text-muted disabled:opacity-60 pointer-coarse:size-11"
+      >
+        <ArrowUp aria-hidden className="size-4" />
+      </button>
+    </form>
+  );
+}
+
+function MarkdownBlocks({
+  blocks,
+  sources,
+  newTab,
+}: {
+  blocks: Block[];
+  sources: AISource[];
+  newTab: boolean;
+}) {
+  return blocks.map((b, i) =>
+    b.t === "p" ? (
+      <p key={i}>{renderInline(b.parts, sources, newTab)}</p>
+    ) : (
+      <List key={i} ordered={b.t === "ol"}>
+        {b.items.map((it, j) => (
+          <li key={j}>{renderInline(it, sources, newTab)}</li>
+        ))}
+      </List>
+    ),
   );
 }
 
@@ -221,10 +381,13 @@ function AnswerSources({
 function PanelButton({
   onClick,
   label,
+  touch,
   children,
 }: {
   onClick: () => void;
   label: string;
+  /** Outside the fixed-height header, grow to a 44px target on touch. */
+  touch?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -232,7 +395,7 @@ function PanelButton({
       type="button"
       onClick={onClick}
       aria-label={label}
-      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[0.8rem] whitespace-nowrap text-muted hover:bg-hover hover:text-fg"
+      className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[0.8rem] whitespace-nowrap text-muted hover:bg-hover hover:text-fg ${touch ? "pointer-coarse:h-11" : ""}`}
     >
       {children}
     </button>

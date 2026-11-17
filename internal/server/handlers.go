@@ -107,21 +107,28 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 			return in, false
 		}
 	}
-	if in.text == "" {
-		writeError(w, http.StatusBadRequest, "missing_query", "q is required")
+	if code, msg := checkSearchText(in); code != "" {
+		writeError(w, http.StatusBadRequest, code, msg)
 		return in, false
 	}
+	return in, true
+}
+
+// checkSearchText validates q and time; it returns an error code and message,
+// or "" when valid. Shared with the AI follow-up body.
+func checkSearchText(in searchInput) (code, msg string) {
+	if in.text == "" {
+		return "missing_query", "q is required"
+	}
 	if len(in.text) > maxQueryLen || !utf8.ValidString(in.text) {
-		writeError(w, http.StatusBadRequest, "invalid_query", "query too long or not valid UTF-8")
-		return in, false
+		return "invalid_query", "query too long or not valid UTF-8"
 	}
 	switch in.time {
 	case api.TimeRangeAny, api.TimeRangeDay, api.TimeRangeWeek, api.TimeRangeMonth, api.TimeRangeYear:
 	default:
-		writeError(w, http.StatusBadRequest, "invalid_time", "time must be day, week, month or year")
-		return in, false
+		return "invalid_time", "time must be day, week, month or year"
 	}
-	return in, true
+	return "", ""
 }
 
 // runSearch applies the user's prefs and domain rules. Responses are cached

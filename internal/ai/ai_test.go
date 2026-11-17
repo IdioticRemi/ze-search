@@ -108,6 +108,38 @@ func TestPromptNumbersSourcesAndBoundsSize(t *testing.T) {
 	if !strings.Contains(user, "2026-01-02") || !strings.Contains(msgs[0].Content, "untrusted") {
 		t.Error("prompt must carry the date and the untrusted-content rule")
 	}
+	if !strings.Contains(msgs[0].Content, "Follow-up questions are about the same search results") {
+		t.Error("system prompt must keep follow-ups on the same results")
+	}
+
+	// Follow-ups: the same system and evidence messages, then the thread in order.
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name  string
+		turns []Message
+		want  []Message
+	}{
+		{"one follow-up",
+			[]Message{{Role: "assistant", Content: "First [1]."}, {Role: "user", Content: " and then? "}},
+			[]Message{{Role: "assistant", Content: "First [1]."}, {Role: "user", Content: "and then?"}}},
+		{"several follow-ups",
+			[]Message{{Role: "assistant", Content: "A"}, {Role: "user", Content: "q1"}, {Role: "assistant", Content: "B"}, {Role: "user", Content: "q2"}},
+			[]Message{{Role: "assistant", Content: "A"}, {Role: "user", Content: "q1"}, {Role: "assistant", Content: "B"}, {Role: "user", Content: "q2"}}},
+		{"clipped",
+			[]Message{{Role: "assistant", Content: strings.Repeat("é", MaxAssistantChars+5)}, {Role: "user", Content: strings.Repeat("q", MaxQuestionChars+5)}},
+			[]Message{{Role: "assistant", Content: strings.Repeat("é", MaxAssistantChars) + "…"}, {Role: "user", Content: strings.Repeat("q", MaxQuestionChars) + "…"}}},
+	} {
+		got := BuildConversation("why is the sky blue?", src, tt.turns, now)
+		if len(got) != 2+len(tt.want) || got[0] != msgs[0] || got[1] != msgs[1] {
+			t.Errorf("%s: system and numbered sources must match BuildMessages", tt.name)
+			continue
+		}
+		for i, m := range tt.want {
+			if got[2+i] != m {
+				t.Errorf("%s: turn %d = %.40q, want %.40q", tt.name, i, got[2+i].Content, m.Content)
+			}
+		}
+	}
 }
 
 func newService(t *testing.T, box *secrets.Box) (*Service, *store.Store) {
@@ -159,6 +191,16 @@ func TestServiceStoresKeyEncryptedAndCachesAnswers(t *testing.T) {
 	}
 	if req, _ := f.lastReq.Load().(map[string]any); req["model"] != "alpha" || req["stream"] != true {
 		t.Errorf("request = %v", req)
+	}
+	// Follow-ups stream the whole thread and are never cached.
+	turns := []Message{{Role: "assistant", Content: out.String()}, {Role: "user", Content: "more?"}}
+	for range 2 {
+		if err := s2.FollowUp(ctx, "q?", src, turns, func(string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if req, _ := f.lastReq.Load().(map[string]any); len(req["messages"].([]any)) != 4 || f.calls.Load() != 3 {
+		t.Errorf("follow-up request = %v after %d calls", req, f.calls.Load())
 	}
 
 	// Updating with APIKey omitted keeps the key; "" removes it.

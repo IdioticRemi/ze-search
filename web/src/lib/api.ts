@@ -3,6 +3,7 @@ import type {
   VerticalsResponse,
   AIConfig,
   AIConfigInput,
+  AIFollowUpRequest,
   AIModelsRequest,
   AIModelsResponse,
   Bang,
@@ -192,5 +193,95 @@ export const discoverAIModels = (r: AIModelsRequest) =>
 
 /** URL of the server-sent event stream for an AI answer (see api.AIAnswerMeta). */
 export const aiAnswerURL = (p: SearchParams) => `/api/ai/answer?${searchQueryString(p)}`;
+
+// ---- server-sent events over fetch (EventSource can only GET) ----
+
+export type SSEEvent = { event: string; data: string };
+
+/**
+ * Incremental SSE parser. Chunks may split a line, or a multi-byte
+ * character, anywhere; the streaming TextDecoder and line buffer absorb that.
+ * end() flushes a final event even without its trailing blank line.
+ */
+export function sseParser(onEvent: (e: SSEEvent) => void) {
+  const decoder = new TextDecoder();
+  let buf = "";
+  let event = "";
+  let data: string[] = [];
+  const line = (l: string) => {
+    if (l === "") {
+      if (data.length) onEvent({ event: event || "message", data: data.join("\n") });
+      event = "";
+      data = [];
+      return;
+    }
+    if (l.startsWith(":")) return; // comment / keep-alive
+    const i = l.indexOf(":");
+    const field = i < 0 ? l : l.slice(0, i);
+    let value = i < 0 ? "" : l.slice(i + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "event") event = value;
+    else if (field === "data") data.push(value);
+  };
+  const lines = () => {
+    for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+      line(buf.slice(0, i).replace(/\r$/, ""));
+      buf = buf.slice(i + 1);
+    }
+  };
+  return {
+    push(chunk: Uint8Array) {
+      buf += decoder.decode(chunk, { stream: true });
+      lines();
+    },
+    end() {
+      buf += decoder.decode();
+      lines();
+      if (buf) line(buf.replace(/\r$/, ""));
+      buf = "";
+      line("");
+    },
+  };
+}
+
+/**
+ * Streams an AI follow-up (same events as aiAnswerURL). Never retries.
+ * Aborting `signal` cancels the request, and the server cancels the model
+ * call with it. Rejects with ApiError for JSON errors (400, 409…).
+ */
+export async function streamAIFollowUp(
+  body: AIFollowUpRequest,
+  signal: AbortSignal,
+  onEvent: (e: SSEEvent) => void,
+): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch("/api/ai/followup", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
+      credentials: "same-origin",
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw networkError();
+  }
+  if (!res.ok) await parse<never>(res);
+  if (!res.body) throw networkError();
+  const reader = res.body.getReader();
+  const parser = sseParser(onEvent);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parser.push(value);
+    }
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw networkError();
+  }
+  parser.end();
+}
 
 export const getVerticals = () => request<VerticalsResponse>("/api/verticals");

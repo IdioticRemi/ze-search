@@ -255,3 +255,22 @@ Lens IDs use SQLite AUTOINCREMENT: a deleted lens URL must stay invalid, even
 after another lens is created. Plain INTEGER PRIMARY KEY can reuse deleted IDs
 and silently change that URL's scope. Engine corrections and related searches
 have the injected site suffix removed on copies; ambiguous site syntax is omitted.
+
+## 2026-11-17: AI follow-up conversations live in browser memory only
+
+A follow-up thread is history, and the vision says no history unless the
+owner opts in. So the server keeps no session, table or cache for it: the
+browser sends the whole thread with each question (`POST /api/ai/followup`,
+a POST because a conversation does not belong in a URL, and so it passes the
+same-origin check). The thread sits in the in-memory query cache next to the
+first answer, so Back restores it and a reload or new search drops it.
+
+The browser never sends sources. The server rebuilds them from the same cached
+search, so citation numbers match the first answer and a request cannot inject
+evidence. Earlier answers are text the browser sends back; with one owner on a
+private network that is acceptable, and the server still validates and clips
+them. At most five follow-ups, sharing the AI concurrency cap; follow-up answers
+are not cached, because the key would be the whole thread.
+
+The field's row is reserved from the first render, like the panel body, so it
+appearing when the answer finishes does not move the results.

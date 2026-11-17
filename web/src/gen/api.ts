@@ -430,3 +430,22 @@ export interface AIAnswerError {
   message: string;
   code: string;
 }
+/**
+ * AIFollowUpRequest is the body of POST /api/ai/followup, which streams the
+ * same events as GET /api/ai/answer. The thread lives only in the browser,
+ * which sends it whole each time; the server rebuilds the sources from the
+ * (cached) search for q and time.
+ */
+export interface AIFollowUpRequest {
+  q: string;
+  time: TimeRange;
+  /**
+   * Messages alternate, start with the first assistant answer and end
+   * with the new user question.
+   */
+  messages: AITurn[];
+}
+export interface AITurn {
+  role: string; // "assistant" or "user"
+  content: string;
+}
