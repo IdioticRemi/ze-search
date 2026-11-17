@@ -30,7 +30,7 @@ func init() {
 		Type:        Type,
 		Name:        "SearXNG",
 		Description: "Privacy-respecting metasearch engine. Requires the json output format to be enabled.",
-		Verticals:   []string{string(provider.VerticalWeb), string(provider.VerticalImages), string(provider.VerticalMaps), string(provider.VerticalNews)},
+		Verticals:   []string{string(provider.VerticalWeb), string(provider.VerticalImages), string(provider.VerticalMaps), string(provider.VerticalNews), string(provider.VerticalVideos)},
 	}, func(cfg, _ json.RawMessage) (provider.Provider, error) {
 		var c Config
 		if err := json.Unmarshal(cfg, &c); err != nil {
@@ -79,7 +79,7 @@ func New(c Config) (*Client, error) {
 }
 
 func (c *Client) Verticals() []provider.Vertical {
-	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalMaps, provider.VerticalNews}
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalMaps, provider.VerticalNews, provider.VerticalVideos}
 }
 
 // categories maps our verticals to SearXNG categories.
@@ -89,6 +89,7 @@ var categories = map[provider.Vertical]string{
 	provider.VerticalImages: "images",
 	provider.VerticalMaps:   "map",
 	provider.VerticalNews:   "news",
+	provider.VerticalVideos: "videos",
 }
 
 func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Response, error) {
@@ -266,12 +267,16 @@ type rawResult struct {
 		Label    string `json:"label"`
 	} `json:"links"`
 
-	Metadata      string   `json:"metadata"`
-	URL           string   `json:"url"`
-	Title         string   `json:"title"`
-	Content       string   `json:"content"`
-	Engines       []string `json:"engines"`
-	PublishedDate *string  `json:"publishedDate"`
+	Thumbnail     string          `json:"thumbnail"`
+	Length        json.RawMessage `json:"length"`
+	Author        string          `json:"author"`
+	Views         json.RawMessage `json:"views"`
+	Metadata      string          `json:"metadata"`
+	URL           string          `json:"url"`
+	Title         string          `json:"title"`
+	Content       string          `json:"content"`
+	Engines       []string        `json:"engines"`
+	PublishedDate *string         `json:"publishedDate"`
 	// Image results (category "images").
 	ImgSrc       string `json:"img_src"`
 	ThumbnailSrc string `json:"thumbnail_src"`
@@ -335,6 +340,14 @@ func (r *rawResponse) toResponse(v provider.Vertical) *provider.Response {
 			if t, ok := parseDate(*x.PublishedDate); ok {
 				res.Published = &t
 			}
+		}
+		if v == provider.VerticalVideos {
+			res.Kind = api.ResultKindVideo
+			thumb := strings.TrimSpace(x.Thumbnail)
+			if !isWebURL(thumb, true) {
+				thumb = ""
+			}
+			res.Video = &api.VideoInfo{Thumbnail: thumb, DurationSec: parseDuration(x.Length), Author: cleanText(x.Author), Views: parseCount(x.Views)}
 		}
 		if v == provider.VerticalNews {
 			date, publisher := parseNewsMetadata(x.Metadata)

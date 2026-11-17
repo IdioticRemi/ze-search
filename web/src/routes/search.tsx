@@ -12,6 +12,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { Clock, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
+import { VideoResults } from "../components/videos";
 import { ImageResults } from "../components/images";
 import { aiConfigQuery, aiEvidence, isQuestion } from "../lib/ai";
 import { Select } from "../components/select";
@@ -73,6 +74,7 @@ export function SearchPage() {
   const prefs = usePrefs();
   const { q, time, page, type } = params;
   const images = type === "images";
+  const videos = type === "videos";
   const maps = type === "maps";
   const web = !type || type === "web";
   const available = useAvailableVerticals();
@@ -111,7 +113,7 @@ export function SearchPage() {
 
   const query = useQuery({
     ...searchQuery({ q, page: maps ? undefined : page, time: maps ? undefined : time, type }),
-    enabled: q.trim() !== "" && !images,
+    enabled: q.trim() !== "" && !images && !videos,
     placeholderData: keepPreviousData,
   });
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
@@ -255,6 +257,14 @@ export function SearchPage() {
               img={params.img}
               ip={params.ip}
               newTab={prefs.openInNewTab}
+            />
+          ) : videos ? (
+            <VideoResults
+              key={JSON.stringify([q, time])}
+              q={q}
+              time={time}
+              newTab={prefs.openInNewTab}
+              favicons={prefs.favicons}
             />
           ) : (
             <>

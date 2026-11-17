@@ -1,0 +1,232 @@
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { ImageOff } from "lucide-react";
+import { useState } from "react";
+import type { Result } from "../gen/api";
+import { formatPublished } from "../lib/format";
+import { linkProps } from "../lib/links";
+import { videoSearchQuery } from "../lib/queries";
+import { Favicon } from "./favicon";
+import {
+  DegradedNote,
+  ErrorState,
+  HiddenResultsNote,
+  ResultItem,
+  ResultSkeleton,
+  SourcesFailure,
+} from "./results";
+import { SiteTags } from "./site-tags";
+
+export function VideoResults({
+  q,
+  time,
+  newTab,
+  favicons,
+}: {
+  q: string;
+  time?: string;
+  newTab: boolean;
+  favicons: boolean;
+}) {
+  const query = useInfiniteQuery(videoSearchQuery({ q, time }));
+  const [limit, setLimit] = useState(20);
+  const { data, error, isPending, isFetching, refetch } = query;
+  const seen = new Set<string>();
+  const items =
+    data?.pages
+      .flatMap((p) => p.results)
+      .filter((r) => {
+        if (seen.has(r.id)) return false;
+        seen.add(r.id);
+        return true;
+      }) ?? [];
+  const hidden = data?.pages.reduce((n, p) => n + p.hidden, 0) ?? 0;
+  const degraded =
+    data?.pages
+      .flatMap((p) => p.degraded)
+      .filter(
+        (d, i, all) =>
+          all.findIndex(
+            (x) => x.provider === d.provider && x.engine === d.engine && x.reason === d.reason,
+          ) === i,
+      ) ?? [];
+  const more = limit < items.length || query.hasNextPage;
+  const onMore = () => {
+    if (limit < items.length) setLimit(Math.min(items.length, limit + 20));
+    else {
+      setLimit(items.length + 20);
+      void query.fetchNextPage();
+    }
+  };
+  return (
+    <main className="min-w-0">
+      <p className="sr-only" role="status" aria-live="polite">
+        {isPending ? "Searching…" : `${Math.min(limit, items.length)} videos`}
+      </p>
+      {isPending && <ResultSkeleton />}
+      {error && !data && (
+        <ErrorState message={error.message} onRetry={() => void refetch()} retrying={isFetching} />
+      )}
+      {data && (
+        <div className="flex flex-col gap-6">
+          {!!data.pages[0].corrections.length && (
+            <p className="text-fg-soft">
+              Did you mean{" "}
+              <Link
+                to="/search"
+                search={{ q: data.pages[0].corrections[0], time, type: "videos" }}
+                className="text-link italic hover:underline"
+              >
+                {data.pages[0].corrections[0]}
+              </Link>
+              ?
+            </p>
+          )}
+          {!items.length ? (
+            hidden ? (
+              <p className="py-6 text-sm text-muted">Results were hidden by your site rules.</p>
+            ) : degraded.length ? (
+              <SourcesFailure
+                items={degraded}
+                onRetry={() => void refetch()}
+                retrying={isFetching}
+              />
+            ) : (
+              <div className="py-6 text-fg-soft">
+                <p>No videos found for “{q}”.</p>
+                {time && (
+                  <p className="mt-3">
+                    <Link
+                      to="/search"
+                      search={{ q, type: "videos" }}
+                      className="text-link hover:underline"
+                    >
+                      Search any time
+                    </Link>
+                  </p>
+                )}
+                <p className="mt-3">
+                  <Link to="/search" search={{ q, time }} className="text-link hover:underline">
+                    Search Web
+                  </Link>
+                </p>
+              </div>
+            )
+          ) : (
+            <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
+              {items
+                .slice(0, limit)
+                .map((r) =>
+                  r.kind === "video" && r.video ? (
+                    <VideoRow key={r.id} result={r} newTab={newTab} favicons={favicons} />
+                  ) : (
+                    <ResultItem
+                      key={r.id}
+                      result={r}
+                      query={q}
+                      newTab={newTab}
+                      favicons={favicons}
+                    />
+                  ),
+                )}
+            </div>
+          )}
+          {(items.length > 0 || hidden > 0) && more && (
+            <div>
+              {query.isFetchNextPageError && (
+                <p role="alert" className="mb-2 text-sm text-muted">
+                  Couldn't load more videos.
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={query.isFetchingNextPage}
+                onClick={onMore}
+                className="min-h-11 rounded-lg border border-line-strong px-4 py-2 text-sm text-fg-soft hover:bg-raised disabled:opacity-60"
+              >
+                {query.isFetchingNextPage
+                  ? "Loading…"
+                  : query.isFetchNextPageError
+                    ? "Try again"
+                    : "Show more"}
+              </button>
+            </div>
+          )}
+          {(items.length > 0 || hidden > 0) && <DegradedNote items={degraded} />}
+          <HiddenResultsNote hidden={hidden} />
+        </div>
+      )}
+    </main>
+  );
+}
+
+function duration(seconds: number): string {
+  const s = String(seconds % 60).padStart(2, "0");
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60
+    ? `${minutes}:${s}`
+    : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${s}`;
+}
+
+function VideoRow({
+  result,
+  newTab,
+  favicons,
+}: {
+  result: Result;
+  newTab: boolean;
+  favicons: boolean;
+}) {
+  const [broken, setBroken] = useState(false);
+  const video = result.video!;
+  const age = result.published ? formatPublished(result.published) : "";
+  return (
+    <article
+      data-result
+      className="group/result relative -mx-3 flex gap-3 rounded-xl px-3 py-2.5 hover:bg-hover has-[[data-result-link]:focus-visible]:bg-hover before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-accent before:opacity-0 has-[[data-result-link]:focus-visible]:before:opacity-100 sm:gap-4"
+    >
+      <div className="relative aspect-video w-28 shrink-0 self-start overflow-hidden rounded-lg bg-raised sm:w-40">
+        {video.thumbnail && !broken ? (
+          <img
+            src={video.thumbnail}
+            alt=""
+            width={160}
+            height={90}
+            loading="lazy"
+            decoding="async"
+            onError={() => setBroken(true)}
+            className="size-full object-cover"
+          />
+        ) : (
+          <div className="flex size-full items-center justify-center text-muted">
+            <ImageOff aria-hidden className="size-5" />
+          </div>
+        )}
+        {!!video.durationSec && (
+          <span className="absolute right-1 bottom-1 rounded bg-bg/90 px-1 text-xs text-fg tabular-nums">
+            {duration(video.durationSec)}
+          </span>
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <h2 className="text-[1.125rem] leading-[1.5625rem] font-medium text-pretty sm:text-[1.25rem] sm:leading-[1.6875rem]">
+          <a
+            href={result.url}
+            {...linkProps(newTab)}
+            data-result-link
+            className="text-link underline-offset-[3px] visited:text-visited group-hover/result:underline focus-visible:underline focus-visible:outline-none after:absolute after:inset-0"
+          >
+            {result.title}
+          </a>
+        </h2>
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.8125rem] leading-[1.125rem] text-muted">
+          <Favicon host={result.host} enabled={favicons} size="sm" />
+          <span className="break-all text-fg-soft">{result.host}</span>
+          {video.author && <span className="min-w-0 break-words">· {video.author}</span>}
+          {age && <span>· {age}</span>}
+          <SiteTags tags={result.tags} />
+        </div>
+      </div>
+    </article>
+  );
+}

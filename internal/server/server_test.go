@@ -43,7 +43,7 @@ func (f *fakeProvider) Verticals() []provider.Vertical {
 	if f.maps {
 		return []provider.Vertical{provider.VerticalWeb, provider.VerticalMaps}
 	}
-	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalNews}
+	return []provider.Vertical{provider.VerticalWeb, provider.VerticalImages, provider.VerticalNews, provider.VerticalVideos}
 }
 
 func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Response, error) {
@@ -54,6 +54,13 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 			{ID: "far", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 0, Lon: 0}},
 			{ID: "second", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 51.1, Lon: 3.72}},
 			{ID: "first", Kind: api.ResultKindPlace, Place: &api.PlaceInfo{Lat: 51.05, Lon: 3.72}},
+		}}, nil
+	}
+	if q.Vertical == provider.VerticalVideos {
+		return &provider.Response{Results: []api.Result{
+			{ID: "v1", Kind: api.ResultKindVideo, Title: "Video", URL: "https://a.example.com/watch?v=A", Host: "a.example.com", Video: &api.VideoInfo{Thumbnail: "https://img.example.com/t.png"}},
+			{ID: "v2", Kind: api.ResultKindVideo, Title: "Blocked", URL: "https://blocked.org/watch?v=B", Host: "blocked.org", Video: &api.VideoInfo{Thumbnail: "https://img.example.com/b.png"}},
+			{ID: "v3", Kind: api.ResultKindVideo, Title: "No thumbnail", URL: "https://a.example.com/watch?v=C", Host: "a.example.com", Video: &api.VideoInfo{}},
 		}}, nil
 	}
 	if q.Vertical == provider.VerticalImages {
@@ -388,7 +395,7 @@ func TestImageSearchIsProxied(t *testing.T) {
 			t.Errorf("%s: %d, want %d", name, w.Code, c.code)
 		}
 	}
-	if w := do(h, "GET", "/api/search?q=cats&type=videos", "", nil); w.Code != 400 {
+	if w := do(h, "GET", "/api/search?q=cats&type=unknown", "", nil); w.Code != 400 {
 		t.Errorf("unknown type: %d", w.Code)
 	}
 	if w := do(h, "GET", "/api/ai/answer?q=cats&type=images", "", nil); w.Code != 400 {
@@ -406,6 +413,31 @@ func TestNewsSearch(t *testing.T) {
 	}
 	if w := do(h, "GET", "/api/ai/answer?q=space&type=news", "", nil); w.Code != 400 {
 		t.Fatal("AI accepted news")
+	}
+}
+
+func TestVideoSearchIsProxied(t *testing.T) {
+	h, fp, _ := newTestServer(t)
+	do(h, "POST", "/api/domain-rules", `{"domain":"blocked.org","action":"block"}`, sameOriginHdr)
+	for range 2 {
+		w := do(h, "GET", "/api/search?q=space&type=videos&time=week", "", nil)
+		var resp api.SearchResponse
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.Results) != 2 || resp.Hidden != 1 {
+			t.Fatalf("response: %d %s", w.Code, w.Body)
+		}
+		u, _ := url.Parse(resp.Results[0].Video.Thumbnail)
+		if u.Path != imgproxy.Path || u.Query().Get("u") != "https://img.example.com/t.png" || u.Query().Get("s") == "" {
+			t.Fatal("thumbnail not signed exactly once")
+		}
+		if resp.Results[1].Video.Thumbnail != "" {
+			t.Fatal("missing thumbnail must remain empty")
+		}
+	}
+	if fp.calls != 1 || fp.last.Vertical != provider.VerticalVideos || fp.last.TimeRange != api.TimeRangeWeek {
+		t.Fatalf("calls=%d query=%+v", fp.calls, fp.last)
+	}
+	if w := do(h, "GET", "/api/ai/answer?q=space&type=videos", "", nil); w.Code != 400 {
+		t.Fatal("AI accepted videos")
 	}
 }
 
@@ -734,7 +766,7 @@ func TestAIFailuresNeverLogPrivateData(t *testing.T) {
 func TestAvailableVerticals(t *testing.T) {
 	h, _, _ := newTestServer(t)
 	w := do(h, "GET", "/api/verticals", "", nil)
-	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"verticals":["web","images","news"]}` {
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"verticals":["web","images","news","videos"]}` {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	w = do(h, "GET", "/api/search?q=test&type=unknown", "", nil)
@@ -746,7 +778,7 @@ func TestAvailableVerticals(t *testing.T) {
 	for _, tc := range []struct {
 		enabled bool
 		want    string
-	}{{true, `{"verticals":["web","images","news"]}`}, {false, `{"verticals":[]}`}, {true, `{"verticals":["web","images","news"]}`}} {
+	}{{true, `{"verticals":["web","images","news","videos"]}`}, {false, `{"verticals":[]}`}, {true, `{"verticals":["web","images","news","videos"]}`}} {
 		if tc.enabled {
 			svc.SetInstances([]provider.Instance{{ID: 1, Provider: &fakeProvider{}}})
 		} else {

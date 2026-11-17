@@ -21,7 +21,7 @@ browser ──► ze-search (Go)
 | `config` | Deployment config from env vars (`ZE_*`). Runtime-editable state lives in SQLite instead. |
 | `store` | SQLite (modernc, cgo-free, WAL) plus embedded goose migrations in `store/migrations/`. Every per-user table has `user_id`; `OwnerID = 1` for now. |
 | `provider` | Provider contract and registry. A provider **type** is compiled-in code registered in `init()`. An **instance** is a DB row (config + write-only secrets). Optional interfaces: `Suggester`, `Tester`. |
-| `providers/searxng` | SearXNG adapter for the `web` (`general`) `images`, `news` and `maps` verticals. Bounded concurrency (default 4), 8s timeout, no retries. Cursor = page number. |
+| `providers/searxng` | SearXNG adapter for the `web` (`general`) `images`, `news`, `videos` and `maps` verticals. Bounded concurrency (default 4), 8s timeout, no retries. Cursor = page number. |
 | `search` | Fan-out to instances for a vertical, per-provider deadline, merge (interleave in configured order), conservative dedup (`search/urlnorm`), domain rules applied **after** the cache, LRU+TTL cache with singleflight, per-instance health status. Cursors are opaque base64 maps of instance → provider cursor. |
 | `bangs` | Embedded Kagi bang list (MIT, `data/`) plus user bangs. `Resolve` (redirect), `Suggest` (ranked prefix), `Lookup` (exact, for the chip), `Search` (settings). |
 | `ai` | OpenAI-compatible client (models, streaming chat), grounded prompt builder, `Service` (config in `app_settings["ai"]`, sealed API key, answer cache, concurrency cap 2). Talks to the **owner-configured** endpoint, so it does not use `fetch`. |
@@ -93,3 +93,5 @@ returns an empty response with `hint: home_area_required`, without an upstream
 lookup. Distances and same-country address shortening run after the cache on
 copied place payloads. Rewritten nearby queries also sort by distance and drop
 places beyond 50 km. Coordinates are never part of an upstream query.
+
+Video search accumulates provider pages but reveals at most 20 new rows per explicit Show more. Thumbnails reuse the signed image proxy on copied payloads; playback is always a link to the video site, never an embed.

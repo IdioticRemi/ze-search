@@ -13,6 +13,7 @@ const (
 	ResultKindWeb   ResultKind = "web"
 	ResultKindImage ResultKind = "image"
 	ResultKindPlace ResultKind = "place"
+	ResultKindVideo ResultKind = "video"
 )
 
 // Vertical is a kind of search. The empty value means web.
@@ -23,6 +24,7 @@ const (
 	VerticalImages Vertical = "images"
 	VerticalMaps   Vertical = "maps"
 	VerticalNews   Vertical = "news"
+	VerticalVideos Vertical = "videos"
 )
 
 type VerticalsResponse struct {
@@ -62,6 +64,15 @@ type ImageInfo struct {
 	Format string `json:"format,omitempty"`
 }
 
+// VideoInfo describes a video on Result.URL. Thumbnail is a signed same-origin
+// proxy URL in API responses. Empty strings and zero numbers mean unknown.
+type VideoInfo struct {
+	Thumbnail   string `json:"thumbnail,omitempty"`
+	DurationSec int    `json:"durationSec,omitempty"`
+	Author      string `json:"author,omitempty"`
+	Views       int64  `json:"views,omitempty"`
+}
+
 // Source records which provider (and, for meta-engines, which upstream
 // engines) produced a result. Duplicates merged across providers keep all
 // their sources.
@@ -90,6 +101,7 @@ type Result struct {
 	// Image is set when Kind is "image".
 	Image *ImageInfo `json:"image,omitempty"`
 	Place *PlaceInfo `json:"place,omitempty"`
+	Video *VideoInfo `json:"video,omitempty"`
 }
 
 type Link struct {

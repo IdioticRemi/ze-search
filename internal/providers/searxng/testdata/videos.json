@@ -1,0 +1,107 @@
+{
+  "results": [
+    {
+      "url": "https://fedi.video/videos/watch/d86a66bd-84c0-4f3d-8e61-59cfe0442e91",
+      "title": "Ascent (2012) (NASA commentary on a high quality slow motion film of a space shuttle launch)",
+      "content": "NASA documentary where a NASA engineer and NASA photographer comment on a very high quality slow motion film of a space shuttle launch, taken in close-up from many different angles. They provide technical insights on each aspect of the launch, including how the shuttle itself works and how it was filmed. The cameras were run at high speed in order to have slow motion detailed views of everything happening in the launch. This was mainly for engineering purposes to check whether the shuttle was working correctly, but as a side-effect it produced spectacular high quality imagery that forms the basis of this documentary. The specific shuttle is Discovery, the mission is STS-124 (more info at en.wikipedia.org/wiki/STS-124). There are subtitles in English for this video, click CC to activate them. This video is in the public domain, originally downloaded from: images.nasa.gov/details/GRC-2023-CM-0248",
+      "thumbnail": "https://fedi.video/lazy-static/thumbnails/c3672f8e-6a8c-40a9-888f-44873ee98fe9.jpg",
+      "length": 2722,
+      "author": "Fedi.Video on PeerTube",
+      "views": "172",
+      "engines": [
+        "sepiasearch"
+      ],
+      "publishedDate": "2025-03-23T16:01:58.429000+00:00"
+    },
+    {
+      "url": "https://commons.wikimedia.org/wiki/File:Built_to_Explore_NASA%27s_Deep-Space_Rocket,_the_Space_Launch_System_(740786151978).webm",
+      "title": "Built to Explore NASA's Deep-Space Rocket, the Space Launch System (740786151978)",
+      "content": "English Built to Explore NASA's Deep-Space Rocket, the Space Launch System.mp4 determination method or standard: work of the federal government of the",
+      "thumbnail": "",
+      "length": 37,
+      "author": "",
+      "views": "",
+      "engines": [
+        "wikicommons.videos"
+      ],
+      "publishedDate": null
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=7odTB3nlN6U",
+      "title": "The true Scale of the Universe – How Big is the Universe? | Space Documentary 2026",
+      "content": "",
+      "thumbnail": "https://i.ytimg.com/vi/7odTB3nlN6U/hqdefault.jpg",
+      "length": "1:20:13",
+      "author": "Actual Space",
+      "engines": [
+        "youtube"
+      ],
+      "publishedDate": null
+    },
+    {
+      "url": "https://fedi.video/videos/watch/ae541563-b5cc-4773-98a5-5fdb6b20b3fa",
+      "title": "Space Shuttle Prototype Rollout (1976) (featuring the first space shuttle Enterprise)",
+      "content": "Official NASA news film from 1976 about the first public rollout ceremony of the space shuttle prototype, named Enterprise after the ship from \"Star Trek\". You can very briefly see cast members Leonard Nimoy and DeForest Kelley attending the cerem...",
+      "thumbnail": "https://fedi.video/lazy-static/thumbnails/74fe0b89-5686-4c60-bb9e-2acab31f8b64.jpg",
+      "length": 282,
+      "author": "Fedi.Video on PeerTube",
+      "views": "144",
+      "engines": [
+        "sepiasearch"
+      ],
+      "publishedDate": "2024-06-08T10:36:54.189000+00:00"
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=iwUDaDVEYiM",
+      "title": "Microsoft Word Adding Citations & References",
+      "content": "3.6K views - 5 months ago - YouTube - TutorTube",
+      "thumbnail": "https://th.bing.com/th/id/OVP.7rxd6HGmIOMB3mQvgptPUQIIII?w=354&h=199&c=7&rs=1&qlt=70&o=7&pid=2.1&rm=3",
+      "length": "00:56",
+      "engines": [
+        "bing videos"
+      ],
+      "publishedDate": null
+    },
+    {
+      "url": "https://www.dailymotion.com/video/x9hptfm",
+      "title": "Space Rocket space #space #outerspace",
+      "content": "Space Rocket space #space #outerspace Set this live to your mobile Screen 📲 https://www.zedge.net/live-wallpapers/40cdf96f-286d-4688-b0e9-a89743ce08c2",
+      "thumbnail": "https://s2.dmcdn.net/v/YDTP21gqNNqEATtQD/x360",
+      "length": "00:06",
+      "engines": [
+        "dailymotion"
+      ],
+      "publishedDate": "2025-04-11T08:07:58"
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=72nUP-tkm7s",
+      "title": "Zoom into Euclid's 500 gigapixel mosaic of the Universe",
+      "content": "On 12 November 2026, ESA's Euclid space telescope released its first major batch of data: DR1-Foundation. As part of this very large data release Euclid has captured the light of more than a billion objects over an area of sky as big as 9500 full Moons, laying the foundation for its largest ever 3D map of the cosmos. In this video, we zoom ...",
+      "thumbnail": "https://tse4.mm.bing.net/th?id=OVF.6GvD%2fwToVXz3oadcKTqMfw&pid=Api",
+      "length": "3:17",
+      "author": "",
+      "views": "",
+      "engines": [
+        "duckduckgo videos"
+      ],
+      "publishedDate": null
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=UrynXJfqprw",
+      "title": "How to Add References in Word | APA, MLA, Chicago Style Made Easy!",
+      "content": "227.4K views - Jul 27, 2025 - YouTube - Computer Skills",
+      "thumbnail": "https://th.bing.com/th/id/OVP.B_QIK4h8dc7nYXLcb60nbQFaII?w=354&h=199&c=7&rs=1&qlt=70&o=7&pid=2.1&rm=3",
+      "length": "00:38",
+      "engines": [
+        "bing videos"
+      ],
+      "publishedDate": null
+    }
+  ],
+  "unresponsive_engines": [
+    [
+      "brave.videos",
+      "Suspended: too many requests"
+    ]
+  ]
+}

@@ -69,6 +69,21 @@ export function nextImagePage(
   return last.hidden > 0 || last.results.some((r) => !seen.has(r.id)) ? last.next : undefined;
 }
 
+/** Video pages share the image cursor guards; rows are revealed in local batches. */
+export const videoSearchQuery = (p: { q: string; time?: string }) =>
+  infiniteQueryOptions({
+    queryKey: ["search", "@videos", p.q, p.time ?? ""],
+    queryFn: ({ pageParam, signal }) =>
+      fetchSearch({ ...p, type: "videos", page: pageParam || undefined }, signal),
+    initialPageParam: "",
+    getNextPageParam: nextImagePage,
+    staleTime: 5 * 60_000,
+    gcTime: 30 * 60_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: (count, err) => err instanceof ApiError && err.status === 0 && count < 1,
+  });
+
 export const prefsQuery = queryOptions({
   queryKey: ["prefs"],
   queryFn: getPrefs,

@@ -12,7 +12,13 @@ import {
   putDomainTags,
 } from "../lib/api";
 import type { SearchResponse } from "../gen/api";
-import { imageSearchQuery, prefsQuery, searchQuery, DEFAULT_PREFS } from "../lib/queries";
+import {
+  imageSearchQuery,
+  videoSearchQuery,
+  prefsQuery,
+  searchQuery,
+  DEFAULT_PREFS,
+} from "../lib/queries";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { SearchPage } from "./search";
 import { setTabHidden } from "../lib/device";
@@ -25,7 +31,7 @@ const mocks = vi.hoisted(() => ({
   } as {
     q: string;
     ai?: "1";
-    type?: "images" | "maps" | "news";
+    type?: "images" | "maps" | "news" | "videos";
     img?: string;
     ip?: string;
     time?: string;
@@ -252,6 +258,108 @@ test.each(["empty", "degraded"])(
     }
   },
 );
+
+test("videos reveal twenty at a time and fetch only after exhausting the loaded page", async () => {
+  mocks.params = { q: "space?", type: "videos" };
+  qc.setQueryData(aiConfigQuery.queryKey, config);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, openInNewTab: true });
+  const result = (i: number) => ({
+    id: `v${i}`,
+    kind: "video" as const,
+    title: `Video ${i}`,
+    url: `https://youtube.com/watch?v=${i}`,
+    host: "youtube.com",
+    displayUrl: "youtube.com/watch",
+    snippet: "Never show this snippet",
+    sources: [],
+    video: {
+      thumbnail: i === 0 ? undefined : `/img?m=t&u=${i}&s=signed`,
+      durationSec: 3723,
+      author: "Channel",
+      views: 123,
+    },
+  });
+  const page = (start: number, count: number, next?: string): SearchResponse => ({
+    query: "space?",
+    results: Array.from({ length: count }, (_, i) => result(start + i)),
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 0,
+    next,
+  });
+  qc.setQueryData(videoSearchQuery({ q: mocks.params.q }).queryKey, {
+    pages: [page(0, 45, "next")],
+    pageParams: [""],
+  });
+  await render();
+  const more = () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === "Show more")!;
+  expect(container.querySelectorAll("article")).toHaveLength(20);
+  expect(container.querySelectorAll('img[src^="/img"]')).toHaveLength(19);
+  const failingThumbnail = container.querySelector<HTMLImageElement>('img[src^="/img"]')!;
+  await act(async () => failingThumbnail.dispatchEvent(new Event("error")));
+  expect(failingThumbnail.isConnected).toBe(false);
+  expect(container.querySelectorAll("article")).toHaveLength(20);
+  expect(container.textContent).toContain("Video 0");
+  expect(container.textContent).toContain("1:02:03");
+  expect(container.textContent).not.toContain("Never show this snippet");
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(container.querySelector("[data-result-link]")?.getAttribute("target")).toBe("_blank");
+  expectNoPanel();
+  expect(container.textContent).not.toContain("Ask AI");
+  await act(async () => more().click());
+  expect(container.querySelectorAll("article")).toHaveLength(40);
+  expect(fetchSearch).not.toHaveBeenCalled();
+  await act(async () => more().click());
+  expect(container.querySelectorAll("article")).toHaveLength(45);
+  expect(fetchSearch).not.toHaveBeenCalled();
+  vi.mocked(fetchSearch).mockResolvedValueOnce(page(40, 35));
+  await act(async () => more().click());
+  expect(fetchSearch).toHaveBeenCalledOnce();
+  expect(fetchSearch).toHaveBeenLastCalledWith(
+    { q: "space?", time: undefined, type: "videos", page: "next" },
+    expect.anything(),
+  );
+  expect(container.querySelectorAll("article")).toHaveLength(65);
+  await act(async () => more().click());
+  expect(container.querySelectorAll("article")).toHaveLength(75);
+  expect(fetchSearch).toHaveBeenCalledOnce();
+  expect(more()).toBeUndefined();
+});
+
+test("a video returned in a web list renders as a plain link", async () => {
+  mocks.params = { q: "cats" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "cats",
+    results: [
+      {
+        id: "v",
+        kind: "video",
+        title: "A cat video",
+        url: "https://example.com/video",
+        host: "example.com",
+        displayUrl: "example.com/video",
+        snippet: "Cat description",
+        sources: [],
+        video: { thumbnail: "/img?m=t" },
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 0,
+  });
+  await render();
+  expect(container.querySelector("[data-result-link]")?.textContent).toBe("A cat video");
+  expect(container.textContent).toContain("Cat description");
+  expect(container.querySelector('img[src^="/img"]')).toBeNull();
+});
 
 test("disabled config releases results while preferences are pending", async () => {
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });

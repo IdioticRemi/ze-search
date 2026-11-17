@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +92,71 @@ func TestNewsFixture(t *testing.T) {
 	}
 	if raw.toResponse(provider.VerticalWeb).Results[0].Publisher != "" {
 		t.Fatal("metadata applied outside news")
+	}
+}
+
+func TestVideoFixture(t *testing.T) {
+	body, err := os.ReadFile("testdata/videos.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("categories") != "videos" || q.Get("time_range") != "week" || q.Get("safesearch") != "2" {
+			t.Error("wrong video parameters")
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	c, _ := New(Config{URL: srv.URL})
+	resp, err := c.Search(context.Background(), provider.Query{Text: "space", Vertical: provider.VerticalVideos, TimeRange: api.TimeRangeWeek, SafeSearch: 2})
+	if err != nil || len(resp.Results) != 8 || resp.Next != "2" {
+		t.Fatalf("response: %+v, %v", resp, err)
+	}
+	if v := resp.Results[0].Video; v == nil || v.DurationSec != 2722 || v.Author != "Fedi.Video on PeerTube" || v.Views != 172 {
+		t.Fatalf("video: %+v", v)
+	}
+	for _, r := range resp.Results {
+		if r.Kind != api.ResultKindVideo || r.Video == nil {
+			t.Fatal("missing video payload")
+		}
+	}
+}
+
+func TestVideoFields(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{`"1:00"`, 60}, {`"1:02:03"`, 3723}, {`42`, 42}, {`"42"`, 42}, {`"0:00"`, 0}, {`null`, 0}, {`""`, 0}, {`"live"`, 0}, {`-1`, 0}, {`1.5`, 0}, {`"1:60"`, 0}, {`"1:02:60"`, 0}, {`"1:2:3:4"`, 0}, {`"99999999999999"`, 0}, {`{}`, 0},
+	} {
+		if got := parseDuration(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("duration %s: %d want %d", tc.raw, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		raw  string
+		want int64
+	}{{`123`, 123}, {`"456"`, 456}, {`null`, 0}, {`"many"`, 0}, {`-1`, 0}, {`1.2`, 0}, {`"9223372036854775808"`, 0}} {
+		if got := parseCount(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("views %s: %d", tc.raw, got)
+		}
+	}
+	var ids []string
+	for _, thumb := range []string{"", "http://example.com/thumb.jpg", "javascript:alert(1)", "https://example.com/thumb.jpg"} {
+		raw := rawResponse{Results: []rawResult{{URL: "https://youtube.com/watch?v=A", Title: "A", Thumbnail: thumb}, {URL: "https://youtube.com/watch?v=B", Title: "B"}}}
+		got := raw.toResponse(provider.VerticalVideos).Results
+		if len(got) != 2 || got[0].ID == got[1].ID {
+			t.Fatalf("distinct videos lost: %+v", got)
+		}
+		if (got[0].Video.Thumbnail != "") != strings.HasPrefix(thumb, "https:") {
+			t.Errorf("thumbnail %q", thumb)
+		}
+		ids = append(ids, got[0].ID)
+	}
+	for _, id := range ids {
+		if id != ids[0] {
+			t.Fatal("thumbnail changed video identity")
+		}
 	}
 }
 
@@ -323,7 +389,7 @@ func TestSearchMapsImagesFixture(t *testing.T) {
 		t.Errorf("ids/hosts: %+v", resp.Results[:2])
 	}
 
-	if _, err := c.Search(context.Background(), provider.Query{Text: "x", Vertical: "videos"}); !errors.Is(err, provider.ErrUnsupportedVertical) {
+	if _, err := c.Search(context.Background(), provider.Query{Text: "x", Vertical: "unknown"}); !errors.Is(err, provider.ErrUnsupportedVertical) {
 		t.Errorf("unsupported vertical: %v", err)
 	}
 }

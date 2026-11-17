@@ -183,6 +183,9 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 	if in.vertical == provider.VerticalImages {
 		resp = s.proxyImages(resp)
 	}
+	if in.vertical == provider.VerticalVideos {
+		resp = s.proxyVideos(resp)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -205,6 +208,23 @@ func (s *Server) proxyImages(resp *api.SearchResponse) *api.SearchResponse {
 		}
 		r.Image = &img
 		cp.Results = append(cp.Results, r)
+	}
+	return &cp
+}
+
+// Videos without thumbnails still belong in the list. Copy payloads before
+// signing so a cache hit never signs an already proxied URL.
+func (s *Server) proxyVideos(resp *api.SearchResponse) *api.SearchResponse {
+	cp := *resp
+	cp.Results = make([]api.Result, len(resp.Results))
+	copy(cp.Results, resp.Results)
+	for i, r := range cp.Results {
+		if r.Video == nil {
+			continue
+		}
+		video := *r.Video
+		video.Thumbnail = s.images.URL(imgproxy.Thumb, video.Thumbnail)
+		cp.Results[i].Video = &video
 	}
 	return &cp
 }
