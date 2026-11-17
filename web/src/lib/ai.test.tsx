@@ -292,5 +292,44 @@ test("invalidation while the panel is open drops the thread and keeps late repli
     await Promise.resolve();
   });
   expect(thread.turns).toEqual([]);
-  expect(qc.getQueryCache().findAll({ queryKey: ["ai", "answer"] })).toEqual([]);
+  // The open panel still observes its (now empty) entries; none may hold data.
+  expect(
+    qc
+      .getQueryCache()
+      .findAll({ queryKey: ["ai", "answer"] })
+      .filter((q) => q.state.data !== undefined),
+  ).toEqual([]);
+});
+
+test("an open thread survives cache garbage collection; an orphaned one never comes back", async () => {
+  vi.useFakeTimers();
+  try {
+    stubFetch();
+    await renderThread();
+    await finish();
+    await act(async () => thread.ask("first?"));
+    await answerFollowUp(calls[0], "One");
+    // Unobserved entries would be collected long before this.
+    await act(async () => {
+      vi.advanceTimersByTime(60 * 60_000);
+    });
+    expect(thread.turns.map((t) => t.text)).toEqual(["One"]);
+
+    // Closed panel; the first answer expires before its thread.
+    await act(async () =>
+      root.render(<QueryClientProvider client={qc}>{null}</QueryClientProvider>),
+    );
+    const firstAnswer = qc
+      .getQueryCache()
+      .findAll({ queryKey: ["ai", "answer"] })
+      .find((q) => q.queryKey.length === 5 && q.queryKey[4] === "ev")!;
+    qc.removeQueries({ queryKey: firstAnswer.queryKey, exact: true });
+    await renderThread("back");
+    expect(thread.turns).toEqual([]);
+    await finish(); // a regenerated answer
+    await renderThread("again");
+    expect(thread.turns).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

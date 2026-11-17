@@ -1,4 +1,10 @@
-import { queryOptions, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  skipToken,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { AIAnswerDelta, AIAnswerError, AIAnswerMeta, AITurn, Result } from "../gen/api";
 import { aiAnswerURL, ApiError, getAIConfig, streamAIFollowUp, type SearchParams } from "./api";
@@ -186,11 +192,13 @@ export function useAIFollowUps(
   const [turns, setTurns] = useState<FollowUpTurn[]>(() =>
     qc.getQueryData(firstKey) ? (qc.getQueryData<FollowUpTurn[]>(key) ?? []) : [],
   );
-  const save = (all: FollowUpTurn[]) => {
-    qc.setQueryData(key, all);
-    // Keep the first answer cached as long as its thread.
-    if (first.status === "done") qc.setQueryData(firstKey, first);
-  };
+  // Observe both entries while the panel is open: unobserved entries are
+  // garbage-collected (30 minutes after they were created), which would
+  // look like an invalidation and wipe a thread still on screen. Once the
+  // panel closes, both get the same fresh lifetime.
+  useQuery({ queryKey: firstKey, queryFn: skipToken });
+  useQuery({ queryKey: key, queryFn: skipToken });
+  const save = (all: FollowUpTurn[]) => qc.setQueryData(key, all);
   // The request in flight, set synchronously so two sends in one render
   // can't both start (React state would only catch the second after a commit).
   const flight = useRef<{ ctrl: AbortController; base: FollowUpTurn[]; turn: FollowUpTurn } | null>(
@@ -202,6 +210,9 @@ export function useAIFollowUps(
   const keyHash = JSON.stringify(key);
   const firstHash = JSON.stringify(firstKey);
   useEffect(() => {
+    // A thread whose answer expired is an orphan: that answer will stream
+    // again and may differ, so the old thread must never come back.
+    if (!qc.getQueryData(firstKey)) qc.removeQueries({ queryKey: key, exact: true });
     const reset = () => {
       generation.current++;
       flight.current?.ctrl.abort();
@@ -211,6 +222,7 @@ export function useAIFollowUps(
     const unsubscribe = qc.getQueryCache().subscribe((e) => {
       if (e.type !== "removed") return;
       const h = JSON.stringify(e.query.queryKey);
+      if (h === firstHash) qc.removeQueries({ queryKey: key, exact: true });
       if (h === keyHash || h === firstHash) reset();
     });
     return () => {
