@@ -99,6 +99,19 @@ export interface Result {
   publisher?: string;
   sources: Source[];
   rule?: DomainAction;
+  /**
+   * Effect is the effective ranking action on a visible result (pin, raise, or lower).
+   */
+  effect?: DomainAction;
+  /**
+   * EffectTag is set only when a tag supplied the ranking action.
+   */
+  effectTag?: DomainTag;
+  /**
+   * EffectSource is the matched rule domain, or the winning list ID when
+   * EffectTag came from a list. An owner-supplied tag has no EffectSource.
+   */
+  effectSource?: string;
   tags?: DomainTag[];
   /**
    * ListTags are the enabled bundled lists' matches for this site (each

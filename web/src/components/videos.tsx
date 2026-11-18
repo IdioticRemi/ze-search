@@ -7,7 +7,9 @@ import { ApiError } from "../lib/api";
 import { formatPublished } from "../lib/format";
 import { linkProps } from "../lib/links";
 import { videoSearchQuery } from "../lib/queries";
-import { Favicon } from "./favicon";
+import type { SiteRules } from "../lib/site-rules";
+import { MetadataDetail, ResultMetadata } from "./result-metadata";
+import { SiteMenuProvider, SiteRuleNotice } from "./site-menu";
 import {
   DegradedNote,
   ErrorState,
@@ -16,18 +18,21 @@ import {
   ResultSkeleton,
   SourcesFailure,
 } from "./results";
-import { SiteTags } from "./site-tags";
 
 export function VideoResults({
   q,
   time,
   newTab,
   favicons,
+  siteRules,
+  editsDisabled,
 }: {
   q: string;
   time?: string;
   newTab: boolean;
   favicons: boolean;
+  siteRules: SiteRules;
+  editsDisabled: boolean;
 }) {
   const query = useInfiniteQuery(videoSearchQuery({ q, time }));
   const navigate = useNavigate();
@@ -72,110 +77,122 @@ export function VideoResults({
     if (items.length <= limit) void query.fetchNextPage();
   };
   return (
-    <main className="min-w-0">
-      <p className="sr-only" role="status" aria-live="polite">
-        {isPending ? "Searching…" : `${Math.min(limit, items.length)} videos`}
-      </p>
-      {isPending && <ResultSkeleton />}
-      {error && !data && (
-        <ErrorState
-          message={
-            error instanceof ApiError ? error.message : "Something went wrong while searching."
-          }
-          onRetry={() => void refetch()}
-          retrying={isFetching}
-        />
-      )}
-      {data && (
-        <div className="flex flex-col gap-6">
-          {!!data.pages[0].corrections.length && (
-            <p className="text-fg-soft">
-              Did you mean{" "}
-              <Link
-                to="/search"
-                search={{ q: data.pages[0].corrections[0], time, type: "videos" }}
-                className="text-link italic hover:underline"
-              >
-                {data.pages[0].corrections[0]}
-              </Link>
-              ?
-            </p>
-          )}
-          {!items.length ? (
-            hidden ? (
-              <p className="py-6 text-sm text-muted">Results were hidden by your site rules.</p>
-            ) : degraded.length ? (
-              <SourcesFailure
-                items={degraded}
-                onRetry={() => void refetch()}
-                retrying={isFetching}
-              />
-            ) : (
-              <div className="py-6 text-fg-soft">
-                <p>No videos found for “{q}”.</p>
-                {time && (
+    <SiteMenuProvider
+      query={q}
+      siteRules={siteRules}
+      disabled={editsDisabled || query.isFetchingNextPage}
+      findResult={(id) => {
+        // Flattened, deduplicated pages have no comparable displayed position.
+        const result = items.find((row) => row.id === id);
+        return result && { result };
+      }}
+    >
+      <main className="min-w-0">
+        <SiteRuleNotice siteRules={siteRules} disabled={query.isFetchingNextPage} />
+        <p className="sr-only" role="status" aria-live="polite">
+          {isPending ? "Searching…" : `${Math.min(limit, items.length)} videos`}
+        </p>
+        {isPending && <ResultSkeleton />}
+        {error && !data && (
+          <ErrorState
+            message={
+              error instanceof ApiError ? error.message : "Something went wrong while searching."
+            }
+            onRetry={() => void refetch()}
+            retrying={isFetching}
+          />
+        )}
+        {data && (
+          <div className="flex flex-col gap-6">
+            {!!data.pages[0].corrections.length && (
+              <p className="text-fg-soft">
+                Did you mean{" "}
+                <Link
+                  to="/search"
+                  search={{ q: data.pages[0].corrections[0], time, type: "videos" }}
+                  className="text-link italic hover:underline"
+                >
+                  {data.pages[0].corrections[0]}
+                </Link>
+                ?
+              </p>
+            )}
+            {!items.length ? (
+              hidden ? (
+                <p className="py-6 text-sm text-muted">Results were hidden by your site rules.</p>
+              ) : degraded.length ? (
+                <SourcesFailure
+                  items={degraded}
+                  onRetry={() => void refetch()}
+                  retrying={isFetching}
+                />
+              ) : (
+                <div className="py-6 text-fg-soft">
+                  <p>No videos found for “{q}”.</p>
+                  {time && (
+                    <p className="mt-3">
+                      <Link
+                        to="/search"
+                        search={{ q, type: "videos" }}
+                        className="text-link hover:underline"
+                      >
+                        Search any time
+                      </Link>
+                    </p>
+                  )}
                   <p className="mt-3">
-                    <Link
-                      to="/search"
-                      search={{ q, type: "videos" }}
-                      className="text-link hover:underline"
-                    >
-                      Search any time
+                    <Link to="/search" search={{ q, time }} className="text-link hover:underline">
+                      Search Web
                     </Link>
                   </p>
-                )}
-                <p className="mt-3">
-                  <Link to="/search" search={{ q, time }} className="text-link hover:underline">
-                    Search Web
-                  </Link>
-                </p>
+                </div>
+              )
+            ) : (
+              <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
+                {items
+                  .slice(0, limit)
+                  .map((r) =>
+                    r.kind === "video" && r.video ? (
+                      <VideoRow key={r.id} result={r} newTab={newTab} favicons={favicons} />
+                    ) : (
+                      <ResultItem
+                        key={r.id}
+                        result={r}
+                        query={q}
+                        newTab={newTab}
+                        favicons={favicons}
+                      />
+                    ),
+                  )}
               </div>
-            )
-          ) : (
-            <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
-              {items
-                .slice(0, limit)
-                .map((r) =>
-                  r.kind === "video" && r.video ? (
-                    <VideoRow key={r.id} result={r} newTab={newTab} favicons={favicons} />
-                  ) : (
-                    <ResultItem
-                      key={r.id}
-                      result={r}
-                      query={q}
-                      newTab={newTab}
-                      favicons={favicons}
-                    />
-                  ),
+            )}
+            {(items.length > 0 || hidden > 0) && more && (
+              <div>
+                {query.isFetchNextPageError && (
+                  <p role="alert" className="mb-2 text-sm text-muted">
+                    Couldn't load more videos.
+                  </p>
                 )}
-            </div>
-          )}
-          {(items.length > 0 || hidden > 0) && more && (
-            <div>
-              {query.isFetchNextPageError && (
-                <p role="alert" className="mb-2 text-sm text-muted">
-                  Couldn't load more videos.
-                </p>
-              )}
-              <button
-                type="button"
-                disabled={query.isFetchingNextPage}
-                onClick={onMore}
-                className="min-h-11 rounded-lg border border-line-strong px-4 py-2 text-sm text-fg-soft hover:bg-raised disabled:opacity-60"
-              >
-                {query.isFetchingNextPage
-                  ? "Loading…"
-                  : query.isFetchNextPageError
-                    ? "Try again"
-                    : "Show more"}
-              </button>
-            </div>
-          )}
-          {(items.length > 0 || hidden > 0) && <DegradedNote items={degraded} />}
-          <HiddenResultsNote hidden={hidden} />
-        </div>
-      )}
-    </main>
+                <button
+                  type="button"
+                  disabled={query.isFetching || siteRules.saving}
+                  onClick={onMore}
+                  className="min-h-11 rounded-lg border border-line-strong px-4 py-2 text-sm text-fg-soft hover:bg-raised disabled:opacity-60"
+                >
+                  {query.isFetchingNextPage
+                    ? "Loading…"
+                    : query.isFetchNextPageError
+                      ? "Try again"
+                      : "Show more"}
+                </button>
+              </div>
+            )}
+            {(items.length > 0 || hidden > 0) && <DegradedNote items={degraded} />}
+            <HiddenResultsNote hidden={hidden} />
+          </div>
+        )}
+      </main>
+    </SiteMenuProvider>
   );
 }
 
@@ -199,6 +216,8 @@ function VideoRow({
   const [broken, setBroken] = useState(false);
   const video = result.video!;
   const age = result.published ? formatPublished(result.published) : "";
+  const author =
+    video.author?.toLowerCase() === result.host.toLowerCase() ? undefined : video.author;
   return (
     <article
       data-result
@@ -238,12 +257,18 @@ function VideoRow({
             {result.title}
           </a>
         </h2>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.8125rem] leading-[1.125rem] text-muted">
-          <Favicon host={result.host} enabled={favicons} size="sm" />
-          <span className="break-all text-fg-soft">{result.host}</span>
-          {video.author && <span className="min-w-0 break-words">· {video.author}</span>}
-          {age && <span>· {age}</span>}
-          <SiteTags tags={result.tags} />
+        <div className="mt-1">
+          <ResultMetadata
+            result={result}
+            favicons={favicons}
+            video
+            details={
+              <>
+                {author && <MetadataDetail>{author}</MetadataDetail>}
+                {age && <MetadataDetail>{age}</MetadataDetail>}
+              </>
+            }
+          />
         </div>
       </div>
     </article>

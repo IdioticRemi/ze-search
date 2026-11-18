@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -263,20 +264,29 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 				t.Fatal("cached hidden count changed")
 			}
 			for _, r := range cached.Results {
-				if r.Rule != "" || r.OriginalIndex != nil {
+				if r.Rule != "" || r.Effect != "" || r.EffectTag != "" || r.EffectSource != "" || r.OriginalIndex != nil {
 					t.Fatal("cached result metadata changed")
 				}
 			}
 			for _, r := range got.Results {
-				if r.ID == tt.marked && r.Rule == "" {
-					t.Error("missing rule mark")
+				if r.Effect != r.Rule || r.EffectTag != "" || (r.ID == tt.marked && r.Rule == "") {
+					t.Errorf("wrong rule mark: %+v", r)
+				}
+				if r.ID == "2" && r.Rule != "" {
+					domain := "c.com"
+					if tt.name == "longest" {
+						domain = "sub.c.com"
+					}
+					if r.EffectSource != domain {
+						t.Errorf("rule origin = %q, want %q", r.EffectSource, domain)
+					}
 				}
 			}
 			if ids(first.Results) != "0,1,2,3,4,5,6" || p.calls.Load() != 1 {
 				t.Fatal("cache changed or refetched")
 			}
 			for _, r := range first.Results {
-				if r.Rule != "" {
+				if r.Rule != "" || r.Effect != "" || r.EffectTag != "" {
 					t.Fatal("cached rule mutated")
 				}
 			}
@@ -294,6 +304,15 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 		}
 		if ids(got.Results) != want {
 			t.Errorf("%s: %s", vertical, ids(got.Results))
+		}
+		for _, r := range got.Results {
+			var effect api.DomainAction
+			if r.ID == "0" && (vertical == "news" || vertical == "videos") {
+				effect = api.DomainActionLower
+			}
+			if r.Effect != effect || r.EffectTag != "" {
+				t.Errorf("%s: metadata=%+v", vertical, r)
+			}
 		}
 	}
 	for _, tag := range []api.DomainTag{api.DomainTagPaywall, api.DomainTagConsentWall, api.DomainTagUnreliable, api.DomainTagTrusted} {
@@ -331,7 +350,21 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 						t.Fatalf("got=%+v err=%v want=%s", got, err, want)
 					}
 					for _, r := range got.Results {
-						if r.ID == "2" && (len(r.Tags) != 1 || r.Tags[0] != tag || r.Rule != rule) {
+						if r.ID != "2" {
+							if r.Effect != "" || r.EffectTag != "" {
+								t.Errorf("ordinary row annotated: %+v", r)
+							}
+							continue
+						}
+						var cause api.DomainTag
+						if rule == "" && action != "" {
+							cause = tag
+						}
+						var source string
+						if rule != "" {
+							source = "c.com"
+						}
+						if len(r.Tags) != 1 || r.Tags[0] != tag || r.Rule != rule || r.Effect != action || r.EffectTag != cause || r.EffectSource != source {
 							t.Fatalf("metadata=%+v", r)
 						}
 					}
@@ -340,7 +373,7 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 						t.Fatal("cached hidden mutated")
 					}
 					for _, r := range cached.Results {
-						if len(r.Tags) != 0 || r.Rule != "" || r.OriginalIndex != nil {
+						if len(r.Tags) != 0 || r.Rule != "" || r.Effect != "" || r.EffectTag != "" || r.OriginalIndex != nil {
 							t.Fatal("cached metadata mutated")
 						}
 					}
@@ -356,23 +389,32 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 		effect   api.TagEffect
 		want     string
 		tags     int
+		cause    api.DomainTag
 	}{
-		{provider.VerticalWeb, api.TagEffectLower, "0,1,3,4,5,6,2", 3},
-		{provider.VerticalWeb, api.TagEffectHide, "0,1,3,4,5,6", 0},
-		{provider.VerticalImages, api.TagEffectLower, "0,1,2,3,4,5,6", 0},
-		{provider.VerticalImages, api.TagEffectHide, "0,1,3,4,5,6", 0},
-		{"maps", api.TagEffectHide, "0,1,2,3,4,5,6", 0},
-		{"news", api.TagEffectLower, "0,1,3,4,5,6,2", 3},
-		{"videos", api.TagEffectLower, "0,1,3,4,5,6,2", 3},
+		{provider.VerticalWeb, api.TagEffectLower, "0,1,3,4,5,6,2", 3, api.DomainTagPaywall},
+		{provider.VerticalWeb, api.TagEffectHide, "0,1,3,4,5,6", 0, ""},
+		{provider.VerticalImages, api.TagEffectLower, "0,1,2,3,4,5,6", 0, ""},
+		{provider.VerticalImages, api.TagEffectHide, "0,1,3,4,5,6", 0, ""},
+		{"maps", api.TagEffectHide, "0,1,2,3,4,5,6", 0, ""},
+		{"news", api.TagEffectLower, "0,1,3,4,5,6,2", 3, api.DomainTagPaywall},
+		{"videos", api.TagEffectLower, "0,1,3,4,5,6,2", 3, api.DomainTagPaywall},
 	} {
-		req := Request{Vertical: tt.vertical, Tags: []api.DomainTags{{Domain: "c.com", Tags: []api.DomainTag{api.DomainTagPaywall, api.DomainTagTrusted}}, {Domain: "sub.c.com", Tags: []api.DomainTag{api.DomainTagPaywall, api.DomainTagConsentWall}}}, TagEffects: map[api.DomainTag]api.TagEffect{api.DomainTagPaywall: tt.effect, api.DomainTagTrusted: api.TagEffectRaise}}
+		// Paywall wins a tie with Cookie wall even when the subdomain supplies Cookie wall.
+		req := Request{Vertical: tt.vertical, Tags: []api.DomainTags{{Domain: "c.com", Tags: []api.DomainTag{api.DomainTagPaywall, api.DomainTagTrusted}}, {Domain: "sub.c.com", Tags: []api.DomainTag{api.DomainTagConsentWall}}}, TagEffects: map[api.DomainTag]api.TagEffect{api.DomainTagPaywall: tt.effect, api.DomainTagConsentWall: api.TagEffectLower, api.DomainTagTrusted: api.TagEffectRaise}}
 		got := applyDomainRules(first, req)
 		if ids(got.Results) != tt.want || got.Hidden != 7-len(got.Results) {
 			t.Fatalf("%s %s: %+v", tt.vertical, tt.effect, got)
 		}
 		for _, r := range got.Results {
-			if r.ID == "2" && len(r.Tags) != tt.tags {
-				t.Fatalf("tags=%+v", r.Tags)
+			if r.ID != "2" {
+				continue
+			}
+			var effect api.DomainAction
+			if tt.cause != "" {
+				effect = api.DomainActionLower
+			}
+			if len(r.Tags) != tt.tags || r.Effect != effect || r.EffectTag != tt.cause {
+				t.Fatalf("%s: metadata=%+v", tt.vertical, r)
 			}
 		}
 	}
@@ -396,6 +438,7 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 		{"one list", []*reputation.List{bpc}, nil, "0,1,2,4,5,6,3", "paywall", "paywall@bpc:c.com"},
 		{"longest match per list", []*reputation.List{nested}, nil, "0,1,3,4,5,6,2", "unreliable", "unreliable@nested:sub.c.com"},
 		{"owner tag kept", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "sub.c.com", Tags: []api.DomainTag{api.DomainTagPaywall}}}, "1,0,4,5,6,2,3", "paywall,unreliable", all},
+		{"owner supplies same winning tag", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "b.com", Tags: []api.DomainTag{api.DomainTagTrusted}}}, "1,0,4,5,6,2,3", "paywall,unreliable", all},
 		{"dismissal covers subdomains", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "c.com", Dismissed: []api.DomainTag{api.DomainTagUnreliable}}}, "1,0,2,4,5,6,3", "paywall", all},
 		{"dismissal skips parents", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "x.d.com", Dismissed: []api.DomainTag{api.DomainTagUnreliable}}}, "1,0,4,5,6,2,3", "paywall,unreliable", all},
 		{"owner opposite wins", []*reputation.List{bpc, rsp}, []api.DomainTags{{Domain: "c.com", Tags: []api.DomainTag{api.DomainTagTrusted}}}, "1,2,0,4,5,6,3", "paywall,trusted", all},
@@ -404,6 +447,21 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 		got := applyDomainRules(first, req)
 		var tags2, listed []string
 		for _, r := range got.Results {
+			if r.ID == "1" {
+				var effect api.DomainAction
+				var cause api.DomainTag
+				var source string
+				if slices.Contains(tt.lists, rsp) {
+					effect, cause = api.DomainActionRaise, api.DomainTagTrusted
+					source = rsp.Meta.ID
+					if tt.name == "owner supplies same winning tag" {
+						source = ""
+					}
+				}
+				if r.Effect != effect || r.EffectTag != cause || r.EffectSource != source || r.Rule != "" {
+					t.Errorf("%s: wrong Trusted list effect: %+v", tt.name, r)
+				}
+			}
 			if r.ID != "2" {
 				continue
 			}
@@ -413,13 +471,43 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 			for _, l := range r.ListTags {
 				listed = append(listed, string(l.Tag)+"@"+l.List+":"+l.Domain)
 			}
+			var effect api.DomainAction
+			var cause api.DomainTag
+			var source string
+			switch {
+			case slices.Contains(r.Tags, api.DomainTagUnreliable):
+				effect, cause = api.DomainActionLower, api.DomainTagUnreliable
+				source = rsp.Meta.ID
+				if slices.Contains(tt.lists, nested) {
+					source = nested.Meta.ID
+				}
+			case slices.Contains(r.Tags, api.DomainTagTrusted):
+				effect, cause = api.DomainActionRaise, api.DomainTagTrusted
+			}
+			if r.Effect != effect || r.EffectTag != cause || r.EffectSource != source || r.Rule != "" {
+				t.Errorf("%s: wrong list effect: %+v", tt.name, r)
+			}
 		}
-		if ids(got.Results) != tt.want || strings.Join(tags2, ",") != tt.tags2 || strings.Join(listed, ",") != tt.listed {
+		if ids(got.Results) != tt.want || got.Hidden != 0 || strings.Join(tags2, ",") != tt.tags2 || strings.Join(listed, ",") != tt.listed {
 			t.Errorf("%s: results=%s tags=%v listed=%v", tt.name, ids(got.Results), tags2, listed)
 		}
 	}
+	label := web("q")
+	label.Lists = []*reputation.List{rsp}
+	label.TagEffects = map[api.DomainTag]api.TagEffect{api.DomainTagTrusted: api.TagEffectLabel}
+	labeled, err := s.Search(ctx, label)
+	if err != nil || ids(labeled.Results) != "0,1,2,3,4,5,6" || labeled.Hidden != 0 {
+		t.Fatalf("label-only list changed ranking: %+v, %v", labeled, err)
+	}
+	if r := labeled.Results[1]; !slices.Equal(r.Tags, []api.DomainTag{api.DomainTagTrusted}) || r.Effect != "" || r.EffectTag != "" {
+		t.Errorf("label-only metadata: %+v", r)
+	}
+	cached, _ := s.results.Get(strings.Join([]string{"web", "q", "", "", "0", ""}, "\x00"))
+	if r := cached.Results[1]; p.calls.Load() != 1 || len(r.Tags) != 0 || len(r.ListTags) != 0 || r.Effect != "" || r.EffectTag != "" {
+		t.Errorf("list ranking changed the shared cache: %+v", r)
+	}
 	for _, r := range applyDomainRules(first, Request{Vertical: provider.VerticalImages, Lists: []*reputation.List{bpc}}).Results {
-		if len(r.Tags) != 0 || len(r.ListTags) != 0 {
+		if len(r.Tags) != 0 || len(r.ListTags) != 0 || r.Effect != "" || r.EffectTag != "" {
 			t.Fatalf("images annotated: %+v", r)
 		}
 	}
@@ -437,7 +525,7 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 		if err != nil || len(places.Results) != 1 {
 			t.Fatalf("site rules or tags filtered places: %+v, %v", places, err)
 		}
-		if places.Hidden != 0 || places.Results[0].Rule != "" || len(places.Results[0].Tags) != 0 {
+		if r := places.Results[0]; places.Hidden != 0 || r.Rule != "" || r.Effect != "" || r.EffectTag != "" || len(r.Tags) != 0 {
 			t.Fatalf("site rules or tags annotated places: %+v", places)
 		}
 	}

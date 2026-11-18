@@ -324,3 +324,10 @@ domain and its subdomains. Dismissals live in their own table,
 `domain_tag_dismissals`: a binary from before lists reads every `domain_tags`
 row as an owner tag, so a rollback would otherwise turn "not trusted" into
 "trusted".
+
+## 2026-11-18: Result metadata reserves touch targets
+
+Result menus and source disclosures use 44px targets on phones and coarse
+pointers. The controls borrow space from the row padding and stay clear of
+the title link, so compact rows keep their density and taps on the title open
+the result.

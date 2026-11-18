@@ -95,7 +95,14 @@ type Result struct {
 	Sources    []Source   `json:"sources"`
 
 	Rule DomainAction `json:"rule,omitempty"`
-	Tags []DomainTag  `json:"tags,omitempty"`
+	// Effect is the effective ranking action on a visible result (pin, raise, or lower).
+	Effect DomainAction `json:"effect,omitempty"`
+	// EffectTag is set only when a tag supplied the ranking action.
+	EffectTag DomainTag `json:"effectTag,omitempty"`
+	// EffectSource is the matched rule domain, or the winning list ID when
+	// EffectTag came from a list. An owner-supplied tag has no EffectSource.
+	EffectSource string      `json:"effectSource,omitempty"`
+	Tags         []DomainTag `json:"tags,omitempty"`
 	// ListTags are the enabled bundled lists' matches for this site (each
 	// list's longest match, one per tag), before the owner's tags and
 	// dismissals are applied. Tags holds the outcome.

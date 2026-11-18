@@ -329,6 +329,7 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 	for i, r := range resp.Results {
 		r.OriginalIndex = &i
 		var action api.DomainAction
+		var ruleDomain string
 		collected := map[api.DomainTag]bool{}
 		dismissed := map[api.DomainTag]bool{}
 		var listed []api.ListTag
@@ -337,6 +338,7 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 		for host := r.Host; host != ""; {
 			if a, ok := rules[host]; ok && action == "" {
 				action = a
+				ruleDomain = host
 			}
 			for _, tag := range tags[host].Tags {
 				collected[tag] = true
@@ -368,12 +370,18 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 		// The owner wins: their own tag, a dismissal on this domain or a
 		// parent, or the opposite tag (trusted vs unreliable) all drop a
 		// list's tag.
+		var listedSources map[api.DomainTag]string
+		if len(listed) != 0 {
+			listedSources = make(map[api.DomainTag]string, len(listed))
+		}
 		for _, t := range listed {
 			if !collected[t.Tag] && !dismissed[t.Tag] && !collected[oppositeTag[t.Tag]] {
 				collected[t.Tag] = true
+				listedSources[t.Tag] = t.List
 			}
 		}
 		strongest := 0
+		var strongestTag api.DomainTag
 		for _, tag := range []api.DomainTag{api.DomainTagPaywall, api.DomainTagConsentWall, api.DomainTagUnreliable, api.DomainTagTrusted} {
 			if !collected[tag] {
 				continue
@@ -383,6 +391,7 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 			strength := map[api.TagEffect]int{api.TagEffectHide: 3, api.TagEffectLower: 2, api.TagEffectRaise: 1}[effect]
 			if strength > strongest {
 				strongest = strength
+				strongestTag = tag
 			}
 		}
 		if action == "" {
@@ -410,6 +419,17 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 			r.Rule = ""
 			r.Tags = nil
 			r.ListTags = nil
+		}
+		r.Effect = action
+		r.EffectTag = ""
+		r.EffectSource = ""
+		if action != "" {
+			if r.Rule != "" {
+				r.EffectSource = ruleDomain
+			} else {
+				r.EffectTag = strongestTag
+				r.EffectSource = listedSources[strongestTag]
+			}
 		}
 		item := ranked{result: r, tier: 1, key: float64(i)}
 		switch action {

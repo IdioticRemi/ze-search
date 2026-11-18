@@ -35,10 +35,17 @@ import { SearchBox } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
-import { lensesQuery, prefsQuery, ratesQuery, searchQuery, usePrefs } from "../lib/queries";
+import {
+  lensesQuery,
+  prefsQuery,
+  ratesQuery,
+  searchQuery,
+  usePrefs,
+  videoSearchQuery,
+} from "../lib/queries";
 import { searchRoute } from "../router";
 import { useSiteRules } from "../lib/site-rules";
-import { SiteMenuProvider } from "../components/site-menu";
+import { SiteMenuProvider, SiteRuleNotice } from "../components/site-menu";
 
 const TIME_OPTIONS = [
   { value: "any", label: "Any time" },
@@ -124,7 +131,12 @@ export function SearchPage() {
   const { data: cachedData, error, isPending, isFetching, isPlaceholderData, refetch } = query;
   const invalidLens = error instanceof ApiError && error.code === "invalid_lens";
   const data = invalidLens ? undefined : cachedData;
-  const siteRules = useSiteRules(searchQuery({ q, page, time, type, lens }).queryKey, decisionKey);
+  const siteRules = useSiteRules(
+    videos
+      ? videoSearchQuery({ q, time }).queryKey
+      : searchQuery({ q, page, time, type, lens }).queryKey,
+    decisionKey,
+  );
   // Keep the displayed infobox and its disclosure stable during background refreshes.
   const hasData = !!data && !isPlaceholderData;
   const [info, setInfo] = useState({
@@ -184,17 +196,8 @@ export function SearchPage() {
       : error
         ? "Something went wrong while searching."
         : "";
-
-  return (
-    <SiteMenuProvider
-      key={decisionKey}
-      query={q}
-      rules={siteRules.rules}
-      sites={siteRules.sites}
-      disabled={siteRules.pending}
-      onChange={siteRules.change}
-      onToggleTag={siteRules.toggleTag}
-    >
+  const contents = (
+    <div className="min-h-dvh">
       <h1 className="sr-only">Search results for &quot;{q}&quot;</h1>
       <header className="sticky top-0 z-20 border-b border-line bg-bg">
         <div className="safe-area-x group/header mx-auto flex max-w-[80rem] items-center gap-3 py-2.5 [--page-gutter:0.75rem] sm:[--page-gutter:1.5rem] md:gap-8">
@@ -297,6 +300,8 @@ export function SearchPage() {
               time={time}
               newTab={prefs.openInNewTab}
               favicons={prefs.favicons}
+              siteRules={siteRules}
+              editsDisabled={!prefsQ.data}
             />
           ) : (
             <>
@@ -347,30 +352,7 @@ export function SearchPage() {
               )}
 
               <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
-                {siteRules.notice && (
-                  <p
-                    role="status"
-                    data-rule-status
-                    tabIndex={-1}
-                    className="mb-3 text-sm text-muted"
-                  >
-                    {siteRules.notice.text}
-                    {siteRules.notice.change && (
-                      <>
-                        {" "}
-                        ·{" "}
-                        <button
-                          type="button"
-                          disabled={siteRules.pending}
-                          onClick={siteRules.undo}
-                          className="text-link hover:underline pointer-coarse:min-h-11"
-                        >
-                          Undo
-                        </button>
-                      </>
-                    )}
-                  </p>
-                )}
+                <SiteRuleNotice siteRules={siteRules} />
                 {(isPending || !aiDecided) && <ResultSkeleton />}
 
                 {error && !data && aiDecided && (
@@ -496,6 +478,28 @@ export function SearchPage() {
           </aside>
         )}
       </div>
+    </div>
+  );
+  return videos ? (
+    contents
+  ) : (
+    <SiteMenuProvider
+      key={decisionKey}
+      query={q}
+      siteRules={siteRules}
+      disabled={stale || !prefsQ.data}
+      findResult={(id) => {
+        const index = data?.results.findIndex((row) => row.id === id) ?? -1;
+        if (!data || index < 0) return;
+        const result = data.results[index];
+        const original = result.originalIndex;
+        // Hidden rows can explain a move up by at most their count.
+        const moved =
+          original !== undefined && (index > original || original - index > data.hidden);
+        return { result, index: moved ? index : undefined };
+      }}
+    >
+      {contents}
     </SiteMenuProvider>
   );
 }
