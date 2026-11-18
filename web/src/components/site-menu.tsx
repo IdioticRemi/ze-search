@@ -74,7 +74,7 @@ export function SiteRuleNotice({
             type="button"
             disabled={siteRules.pending || disabled}
             onClick={siteRules.undo}
-            className="text-link hover:underline pointer-coarse:min-h-11"
+            className="text-link hover:underline max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           >
             Undo
           </button>

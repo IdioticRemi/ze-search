@@ -490,9 +490,13 @@ export function SearchPage() {
       disabled={stale || !prefsQ.data}
       findResult={(id) => {
         const index = data?.results.findIndex((row) => row.id === id) ?? -1;
-        // A hidden row above the result makes its rank change ambiguous.
-        if (data && index >= 0)
-          return { result: data.results[index], index: data.hidden ? undefined : index };
+        if (!data || index < 0) return;
+        const result = data.results[index];
+        const original = result.originalIndex;
+        // Hidden rows can explain a move up by at most their count.
+        const moved =
+          original !== undefined && (index > original || original - index > data.hidden);
+        return { result, index: moved ? index : undefined };
       }}
     >
       {contents}

@@ -1344,6 +1344,10 @@ test.each([undefined, "news"] as const)(
       );
       qc.setQueryData(key, { ...page, hidden: 1, results: [pin, raised, ordinary, lowered] });
     });
+    expect(menuExplanation()).toBe("Raised by Trusted (Wikipedia) · Originally #4 on this page");
+    await act(async () => {
+      qc.setQueryData(key, { ...page, hidden: 2, results: [pin, raised, ordinary, lowered] });
+    });
     expect(menuExplanation()).toBe("Raised by Trusted (Wikipedia)");
     const labeled = { ...raised, effect: undefined, effectTag: undefined, effectSource: undefined };
     vi.mocked(fetchSearch).mockResolvedValueOnce({
