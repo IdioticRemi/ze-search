@@ -1,24 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import {
-  AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
-  Check,
-  Copy,
-  RotateCw,
-  Pin,
-  ChevronUp,
-  ChevronDown,
-} from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, RotateCw } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { Answer, Degraded, Infobox, Rates, Result } from "../gen/api";
-import { SiteMenu } from "./site-menu";
-import { SiteTags } from "./site-tags";
+import { MetadataDetail, ResultMetadata } from "./result-metadata";
 import { formatPublished, highlight } from "../lib/format";
 import type { InstantAnswer, InstantContext } from "../lib/instant";
 import { convert, describeQuery, type CurrencyQuery } from "../lib/instant/currency";
 import { linkProps } from "../lib/links";
-import { Favicon } from "./favicon";
 import type { VerticalId } from "../lib/verticals";
 
 /** Upstream engines that returned this result, across all providers. */
@@ -52,6 +40,7 @@ export function ResultItem({
       data-result
       className={[
         "group/result relative -mx-3 rounded-xl px-3 py-2.5 transition-colors",
+        "max-sm:pt-3.5 max-sm:pb-1.5 pointer-coarse:pt-3.5 pointer-coarse:pb-1.5",
         "hover:bg-hover has-[[data-result-link]:focus-visible]:bg-hover",
         // Keyboard selection rail (j/k or Tab).
         "before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-accent before:opacity-0",
@@ -60,45 +49,34 @@ export function ResultItem({
     >
       {/* Metadata + title form the click target; the snippet stays selectable. */}
       <div className="relative">
-        <div className="mb-1 flex min-w-0 items-center gap-2 text-[0.8125rem] leading-[1.125rem]">
-          <Favicon host={result.host} enabled={favicons} size="sm" />
-          <span className="min-w-0 truncate font-medium text-fg-soft">
-            {news ? result.publisher || result.host : result.host}
-          </span>
-          {news && published && (
-            <span className="shrink-0 text-muted">
-              {"\u00b7"} {published}
-            </span>
-          )}
-          <SiteTags tags={result.tags} />
-          {result.rule &&
-            result.rule !== "block" &&
-            (() => {
-              const Icon =
-                result.rule === "pin" ? Pin : result.rule === "raise" ? ChevronUp : ChevronDown;
-              return (
-                <span
-                  role="img"
-                  aria-label={`${result.rule === "pin" ? "Pinned" : result.rule === "raise" ? "Raised" : "Lowered"} site`}
-                  className="shrink-0 text-muted"
+        <div className="mb-1">
+          <ResultMetadata
+            result={result}
+            favicons={favicons}
+            publisher={news ? result.publisher : undefined}
+            details={
+              news
+                ? published && <MetadataDetail>{published}</MetadataDetail>
+                : path && (
+                    <span className="min-w-[min(4rem,100%)] flex-1 truncate text-muted">
+                      {path}
+                    </span>
+                  )
+            }
+            actions={
+              src.length > 1 && (
+                <button
+                  type="button"
+                  aria-expanded={showSources}
+                  aria-controls={sourcesId}
+                  onClick={() => setShowSources((v) => !v)}
+                  className="relative z-10 min-h-6 shrink-0 rounded-md px-1.5 py-0.5 text-[0.75rem] text-muted hover:bg-raised hover:text-fg max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 >
-                  <Icon aria-hidden className="size-3.5" />
-                </span>
-              );
-            })()}
-          {!news && path && <span className="min-w-0 flex-1 truncate text-muted">{path}</span>}
-          {src.length > 1 && (
-            <button
-              type="button"
-              aria-expanded={showSources}
-              aria-controls={sourcesId}
-              onClick={() => setShowSources((v) => !v)}
-              className="relative z-10 ml-auto min-h-6 shrink-0 rounded-md px-1.5 py-0.5 text-[0.75rem] text-muted hover:bg-raised hover:text-fg pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:-translate-y-1/2"
-            >
-              {`${src.length} sources`}
-            </button>
-          )}
-          <SiteMenu result={result} />
+                  {`${src.length} sources`}
+                </button>
+              )
+            }
+          />
         </div>
         <h2 className="text-[1.125rem] leading-[1.5625rem] font-medium text-pretty sm:text-[1.25rem] sm:leading-[1.6875rem]">
           <a

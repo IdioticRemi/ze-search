@@ -239,6 +239,9 @@ func TestSearchAPIAppliesDomainRulesAndCaches(t *testing.T) {
 	if len(resp.Results) != 1 || resp.Results[0].Host != "a.example.com" {
 		t.Fatalf("results = %+v", resp.Results)
 	}
+	if strings.Contains(w.Body.String(), `"effect"`) || strings.Contains(w.Body.String(), `"effectTag"`) || strings.Contains(w.Body.String(), `"effectSource"`) {
+		t.Fatalf("ordinary result includes ranking metadata: %s", w.Body)
+	}
 	if resp.Next == "" {
 		t.Error("expected next cursor")
 	}
@@ -264,8 +267,8 @@ func TestSearchAPIAppliesDomainRulesAndCaches(t *testing.T) {
 				t.Fatalf("results=%+v", got.Results)
 			}
 			for _, r := range got.Results {
-				if r.Host == "blocked.org" && string(r.Rule) != tt.action {
-					t.Errorf("rule=%s", r.Rule)
+				if r.Host == "blocked.org" && (string(r.Rule) != tt.action || r.Effect != r.Rule || r.EffectTag != "" || r.EffectSource != r.Host) {
+					t.Errorf("ranking metadata=%+v", r)
 				}
 			}
 			if fp.calls != 1 {
@@ -454,6 +457,16 @@ func TestReputationLists(t *testing.T) {
 		}
 		if strings.Join(got, ",") != tt.want || len(r.ListTags) != tt.listed {
 			t.Errorf("%s: tags=%v listed=%+v", tt.name, r.Tags, r.ListTags)
+		}
+		var effect api.DomainAction
+		var cause api.DomainTag
+		var source string
+		if strings.Contains(tt.want, "trusted") {
+			effect, cause = api.DomainActionRaise, api.DomainTagTrusted
+			source = "wikipedia-rsp"
+		}
+		if r.Effect != effect || r.EffectTag != cause || r.EffectSource != source || r.Rule != "" {
+			t.Errorf("%s: ranking metadata=%+v", tt.name, r)
 		}
 	}
 	if fp.calls != 1 {

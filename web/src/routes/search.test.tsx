@@ -95,6 +95,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     listTagLists: vi.fn(() =>
       Promise.resolve([
         { id: "bpc-paywalls", name: "Bypass Paywalls Clean", shortName: "Bypass Paywalls" },
+        { id: "wikipedia-rsp", name: "Wikipedia perennial sources", shortName: "Wikipedia" },
       ]),
     ),
     listLenses: vi.fn(() => Promise.resolve([])),
@@ -138,7 +139,7 @@ beforeEach(() => {
   localStorage.clear();
   mocks.params = { q: "A question?", ai: undefined };
   mocks.navigate.mockClear();
-  vi.mocked(fetchSearch).mockClear();
+  vi.mocked(fetchSearch).mockReset();
   vi.mocked(getRates)
     .mockReset()
     .mockReturnValue(new Promise(() => {}));
@@ -279,15 +280,22 @@ test("videos reveal twenty at a time and fetch only after exhausting the loaded 
     title: `Video ${i}`,
     url: `https://youtube.com/watch?v=${i}`,
     host: "youtube.com",
+    originalIndex: i,
     displayUrl: "youtube.com/watch",
     snippet: "Never show this snippet",
     sources: [],
-    video: {
-      thumbnail: i === 0 ? undefined : `/img?m=t&u=${i}&s=signed`,
-      durationSec: 3723,
-      author: "Channel",
-      views: 123,
-    },
+    effect: i === 0 ? "pin" : i === 45 ? "raise" : i === 46 ? "lower" : undefined,
+    effectTag: i === 45 ? "trusted" : undefined,
+    tags: i === 45 ? ["trusted"] : [],
+    video:
+      i === 46
+        ? undefined
+        : {
+            thumbnail: i === 0 ? undefined : `/img?m=t&u=${i}&s=signed`,
+            durationSec: 3723,
+            author: i === 0 ? "YouTube.com" : "Channel",
+            views: 123,
+          },
   });
   const page = (start: number, count: number, next?: string): SearchResponse => ({
     query: "space?",
@@ -314,6 +322,10 @@ test("videos reveal twenty at a time and fetch only after exhausting the loaded 
   expect(failingThumbnail.isConnected).toBe(false);
   expect(container.querySelectorAll("article")).toHaveLength(20);
   expect(container.textContent).toContain("Video 0");
+  expect(container.querySelector("[data-result]")?.textContent).toContain("Pinned");
+  expect(
+    container.querySelector("[data-result]")?.textContent?.match(/youtube\.com/gi),
+  ).toHaveLength(1);
   expect(container.textContent).toContain("1:02:03");
   expect(container.textContent).not.toContain("Never show this snippet");
   expect(container.querySelector("iframe")).toBeNull();
@@ -338,14 +350,35 @@ test("videos reveal twenty at a time and fetch only after exhausting the loaded 
   await act(async () => more().click());
   expect(container.querySelectorAll("article")).toHaveLength(45);
   expect(fetchSearch).not.toHaveBeenCalled();
-  vi.mocked(fetchSearch).mockResolvedValueOnce(page(40, 35));
+  let finishPage!: (page: SearchResponse) => void;
+  vi.mocked(fetchSearch).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishPage = resolve;
+      }),
+  );
   await act(async () => more().click());
   expect(fetchSearch).toHaveBeenCalledOnce();
   expect(fetchSearch).toHaveBeenLastCalledWith(
     { q: "space?", time: undefined, type: "videos", page: "next" },
     expect.anything(),
   );
+  await openSiteMenu(0);
+  const edit = document.querySelector<HTMLElement>('[role="menuitemradio"]')!;
+  expect(edit.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => edit.click());
+  expect(fetchSearch).toHaveBeenCalledOnce();
+  await closeSiteMenu();
+  await act(async () => finishPage(page(40, 35)));
   expect(container.querySelectorAll("article")).toHaveLength(65);
+  expect(container.querySelectorAll("article")[45].textContent).toMatch(
+    /Video 45.*Raised.*Trusted/,
+  );
+  expect(container.querySelectorAll("article")[46].textContent).toMatch(/Lowered.*Video 46/);
+  expect(container.querySelectorAll("article")[46].querySelector("img[src^='/img']")).toBeNull();
+  await openSiteMenu(45);
+  expect(menuExplanation()).toBe("Raised by your Trusted tag");
+  await closeSiteMenu();
   await act(async () => more().click());
   expect(container.querySelectorAll("article")).toHaveLength(75);
   expect(fetchSearch).toHaveBeenCalledOnce();
@@ -425,6 +458,120 @@ test.each(["empty", "degraded", "hidden", "later degraded", "later HTTP error"])
   },
 );
 
+test("video menu edits the source page and restores order and marks on Undo and failed saves", async () => {
+  mocks.params = { q: "space", type: "videos" };
+  ruleResults();
+  const fixture = qc.getQueryData<SearchResponse>(searchQuery(mocks.params).queryKey)!;
+  const page = (start: number, end: number, next?: string) => ({
+    ...fixture,
+    next,
+    results: fixture.results.slice(start, end).map((r, i) => ({
+      ...r,
+      kind: "video",
+      video: {},
+      originalIndex: i,
+    })),
+  });
+  const first = page(0, 2, "second");
+  const second = page(2, 5);
+  const key = videoSearchQuery(mocks.params).queryKey;
+  qc.setQueryData(key, { pages: [first, second], pageParams: ["", "second"] });
+  let save!: (value: Awaited<ReturnType<typeof createDomainRule>>) => void;
+  let fail!: (reason: Error) => void;
+  vi.mocked(createDomainRule).mockImplementation(
+    () =>
+      new Promise((resolve, reject) => {
+        save = resolve;
+        fail = reject;
+      }),
+  );
+  const titles = () =>
+    [...container.querySelectorAll("[data-result-link]")].map((r) => r.textContent);
+  const choose = (label: string) =>
+    act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+        .find((item) => item.textContent === label)!
+        .click(),
+    );
+  const original = ["Result 0", "Result 1", "Result 2", "Result 3", "Result 4"];
+  await render();
+  await openSiteMenu(2);
+  await choose("Lower");
+  expect(titles()).toEqual(["Result 0", "Result 1", "Result 3", "Result 4", "Result 2"]);
+  await openSiteMenu(4);
+  expect(menuExplanation()).toBe("Lowered by your rule on site2.com");
+  await closeSiteMenu();
+  await act(async () => save({ id: 10, domain: "site2.com", action: "lower", createdAt: "" }));
+  await act(async () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click(),
+  );
+  expect(titles()).toEqual(original);
+  await openSiteMenu(2);
+  expect(menuExplanation()).toBeUndefined();
+  await choose("Block");
+  expect(titles()).toEqual(original.filter((title) => title !== "Result 2"));
+  expect(container.textContent).toContain("1 results hidden");
+  await act(async () => fail(new Error("offline")));
+  expect(titles()).toEqual(original);
+  expect(container.textContent).not.toContain("results hidden");
+  expect(container.textContent).toContain("Couldn't save the rule for site2.com");
+  await openSiteMenu(2);
+  expect(menuExplanation()).toBeUndefined();
+});
+
+test("leaving Videos aborts a pending provider page", async () => {
+  mocks.params = { q: "space", type: "videos" };
+  ruleResults();
+  const page = qc.getQueryData<SearchResponse>(searchQuery(mocks.params).queryKey)!;
+  const options = videoSearchQuery(mocks.params);
+  qc.setQueryData(options.queryKey, { pages: [{ ...page, next: "second" }], pageParams: [""] });
+  let nextPageSignal: AbortSignal | undefined;
+  vi.mocked(fetchSearch).mockImplementationOnce((_params, signal) => {
+    nextPageSignal = signal;
+    return new Promise(() => {});
+  });
+  await render();
+  await act(async () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === "Show more")!.click(),
+  );
+  expect(nextPageSignal?.aborted).toBe(false);
+  mocks.params = { ...mocks.params, type: "news" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, page);
+  await render();
+  expect(nextPageSignal?.aborted).toBe(true);
+});
+
+test("lowering a video beyond the visible batch restores focus to the next result", async () => {
+  mocks.params = { q: "space", type: "videos" };
+  ruleResults();
+  const page = qc.getQueryData<SearchResponse>(searchQuery(mocks.params).queryKey)!;
+  const results = Array.from({ length: 25 }, (_, i) => ({
+    ...page.results[0],
+    id: String(i),
+    kind: "video",
+    video: {},
+    title: `Video ${i}`,
+    host: `video${i}.example`,
+    originalIndex: i,
+  }));
+  qc.setQueryData(videoSearchQuery(mocks.params).queryKey, {
+    pages: [{ ...page, results }],
+    pageParams: [""],
+  });
+  vi.mocked(createDomainRule).mockImplementation(() => new Promise(() => {}));
+  await render();
+  await openSiteMenu(0);
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      .find((item) => item.textContent === "Lower")!
+      .click(),
+  );
+  expect(container.querySelectorAll("[data-result]")).toHaveLength(20);
+  expect(container.querySelector('[data-site-menu="video0.example"]')).toBeNull();
+  expect(document.activeElement).toBe(container.querySelector("[data-result-link]"));
+  expect(document.activeElement?.textContent).toBe("Video 1");
+});
+
 test("a video returned in a web list renders as a plain link", async () => {
   mocks.params = { q: "cats" };
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
@@ -440,6 +587,8 @@ test("a video returned in a web list renders as a plain link", async () => {
         displayUrl: "example.com/video",
         snippet: "Cat description",
         sources: [],
+        effect: "lower",
+        rule: "lower",
         video: { thumbnail: "/img?m=t" },
       },
     ],
@@ -453,6 +602,7 @@ test("a video returned in a web list renders as a plain link", async () => {
   await render();
   expect(container.querySelector("[data-result-link]")?.textContent).toBe("A cat video");
   expect(container.textContent).toContain("Cat description");
+  expect(container.querySelector("[data-result]")?.textContent).toContain("Lowered");
   expect(container.querySelector('img[src^="/img"]')).toBeNull();
 });
 
@@ -1091,6 +1241,7 @@ test("five tabs scroll as one row and drop time for a target without a time filt
 
 function ruleResults() {
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
   qc.setQueryData(["domain-rules"], []);
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
     query: mocks.params.q,
@@ -1114,16 +1265,104 @@ function ruleResults() {
   });
   vi.mocked(fetchSearch).mockImplementation(() => new Promise(() => {}));
 }
-async function openSiteMenu(index = 5) {
+async function openSiteMenu(index = 5, key = "ArrowDown") {
   const trigger = container.querySelectorAll<HTMLButtonElement>('[aria-label^="Site rules for"]')[
     index
   ];
   await act(async () => {
     trigger.focus();
-    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
   });
   return trigger;
 }
+function menuExplanation() {
+  const id = document.querySelector('[role="menu"]')?.getAttribute("aria-describedby");
+  return id ? document.getElementById(id)?.textContent : undefined;
+}
+function closeSiteMenu() {
+  return act(async () =>
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
+  );
+}
+test.each([undefined, "news"] as const)(
+  "%s renders effective rank on first paint and clears it when refreshed as label only",
+  async (type) => {
+    mocks.params = { q: "test ranking", type };
+    ruleResults();
+    const key = searchQuery(mocks.params).queryKey;
+    const page = qc.getQueryData<SearchResponse>(key)!;
+    const [ordinary, lower, pinned, original] = page.results;
+    const raised = {
+      ...original,
+      publisher: "Astronomy journal",
+      tags: ["trusted"],
+      listTags: [{ tag: "trusted", list: "wikipedia-rsp", domain: original.host }],
+      effect: "raise",
+      effectTag: "trusted",
+      effectSource: "wikipedia-rsp",
+    };
+    const pin = {
+      ...pinned,
+      host: "sub.site2.com",
+      tags: ["unreliable"],
+      effect: "pin",
+      rule: "pin",
+      effectSource: "site2.com",
+    };
+    const lowered = { ...lower, effect: "lower", rule: "lower", effectSource: lower.host };
+    qc.setQueryData(key, { ...page, results: [pin, raised, ordinary, lowered] });
+    qc.setQueryData(
+      ["domain-rules"],
+      [
+        { id: 1, domain: "site2.com", action: "pin" },
+        { id: 2, domain: "site1.com", action: "lower" },
+      ],
+    );
+    qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, tagLists: ["wikipedia-rsp"] });
+
+    function rows() {
+      return [...container.querySelectorAll("[data-result]")];
+    }
+    await render();
+    expect(rows()[0].textContent).toMatch(/sub.site2.com.*Pinned.*Unreliable/);
+    expect(rows()[1].textContent).toMatch(
+      type ? /Astronomy journal.*Raised.*Trusted/ : /site3.com.*Raised.*Trusted/,
+    );
+    expect(rows()[2].textContent).not.toMatch(/Raised|Pinned|Lowered|Trusted|Unreliable/);
+    expect(rows()[3].textContent).toMatch(/site1.com.*Lowered/);
+    await openSiteMenu(0);
+    expect(menuExplanation()).toBe("Pinned by your rule on site2.com · Originally #3 on this page");
+    await closeSiteMenu();
+    await openSiteMenu(1);
+    expect(menuExplanation()).toBe("Raised by Trusted (Wikipedia) · Originally #4 on this page");
+    await act(async () => {
+      qc.setQueryData(
+        ["domain-tags"],
+        [{ domain: original.host, tags: ["trusted"], dismissed: [] }],
+      );
+      qc.setQueryData(key, { ...page, hidden: 1, results: [pin, raised, ordinary, lowered] });
+    });
+    expect(menuExplanation()).toBe("Raised by Trusted (Wikipedia)");
+    const labeled = { ...raised, effect: undefined, effectTag: undefined, effectSource: undefined };
+    vi.mocked(fetchSearch).mockResolvedValueOnce({
+      ...page,
+      results: [pin, ordinary, labeled, lowered],
+    });
+    await act(async () => {
+      qc.setQueryData(prefsQuery.queryKey, {
+        ...DEFAULT_PREFS,
+        tagEffects: { ...DEFAULT_PREFS.tagEffects, trusted: "label" },
+        tagLists: ["wikipedia-rsp"],
+      });
+      await qc.invalidateQueries({ queryKey: key });
+    });
+    expect(rows()[2].textContent).toContain("Trusted");
+    expect(rows()[2].textContent).not.toContain("Raised");
+    expect(menuExplanation()).toBeUndefined();
+  },
+);
 test.each(["pin", "raise", "lower", "block"])(
   "site menu applies %s optimistically and Undo restores the page",
   async (action) => {
@@ -1150,6 +1389,16 @@ test.each(["pin", "raise", "lower", "block"])(
     else if (action === "lower") expect(titles.at(-1)).toBe("Result 5");
     else expect(titles[action === "pin" ? 0 : 1]).toBe("Result 5");
     expect(qc.getQueryData<unknown[]>(["domain-rules"])).toHaveLength(1);
+    if (action !== "block") {
+      const label = action === "pin" ? "Pinned" : action === "raise" ? "Raised" : "Lowered";
+      const index = titles.indexOf("Result 5");
+      expect(container.querySelectorAll("[data-result]")[index].textContent).toContain(label);
+      await openSiteMenu(index);
+      expect(menuExplanation()).toBe(
+        `${label} by your rule on site5.com · Originally #6 on this page`,
+      );
+      await closeSiteMenu();
+    }
     await act(async () => resolve({ id: 10, domain: "site5.com", action, createdAt: "" }));
     const undo = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.textContent === "Undo",
@@ -1158,6 +1407,11 @@ test.each(["pin", "raise", "lower", "block"])(
     expect(deleteDomainRule).toHaveBeenCalledWith(10);
     expect([...container.querySelectorAll("[data-result-link]")].map((e) => e.textContent)).toEqual(
       Array.from({ length: 7 }, (_, i) => "Result " + i),
+    );
+    await openSiteMenu();
+    expect(menuExplanation()).toBeUndefined();
+    expect(container.querySelectorAll("[data-result]")[5].textContent).not.toMatch(
+      /Pinned|Raised|Lowered/,
     );
   },
 );
@@ -1184,6 +1438,9 @@ test("site menu ignores j/k, traps Tab and Escape restores trigger focus", async
   );
   expect(document.querySelector('[role="menu"]')).toBeNull();
   expect(document.activeElement).toBe(trigger);
+  const other = await openSiteMenu(4, "ArrowUp");
+  await closeSiteMenu();
+  expect(document.activeElement).toBe(other);
 });
 test("failed site rule rolls back results and rule list", async () => {
   ruleResults();
@@ -1245,6 +1502,10 @@ test("an unrelated change does not raise an already raised result twice", async 
     ...r,
     originalIndex: i,
     rule: i === 5 ? "raise" : undefined,
+    effect: i === 5 ? "raise" : undefined,
+    effectSource: i === 5 ? r.host : undefined,
+    // The response used Label only, while this tab still has the old prefs.
+    tags: i === 4 ? ["trusted"] : undefined,
   }));
   qc.setQueryData(key, {
     ...page,
@@ -1257,6 +1518,11 @@ test("an unrelated change does not raise an already raised result twice", async 
   expect(
     [...container.querySelectorAll("[data-result-link]")].slice(0, 3).map((e) => e.textContent),
   ).toEqual(["Result 6", "Result 0", "Result 5"]);
+  const labelOnly = [...container.querySelectorAll("[data-result]")].find((r) =>
+    r.textContent?.includes("Result 4"),
+  );
+  expect(labelOnly?.textContent).toContain("Trusted");
+  expect(labelOnly?.textContent).not.toContain("Raised");
 });
 
 test("all-blocked pages explain site rules instead of suggesting new words", async () => {
@@ -1316,12 +1582,18 @@ test.each(["paywall", "consent-wall", "unreliable", "trusted"])(
     expect(container.textContent).toContain(
       "Tagged site5.com as " + labels[tag as keyof typeof labels],
     );
-    if (tag === "unreliable")
+    if (tag === "unreliable") {
       expect([...container.querySelectorAll("[data-result-link]")].at(-1)?.textContent).toBe(
         "Result 5",
       );
-    if (tag === "trusted")
+      expect(result.textContent).toContain("Lowered");
+      expect(menuExplanation()).toBe("Lowered by your Unreliable tag · Originally #6 on this page");
+    }
+    if (tag === "trusted") {
       expect([...container.querySelectorAll("[data-result-link]")][1].textContent).toBe("Result 5");
+      expect(result.textContent).toContain("Raised");
+      expect(menuExplanation()).toBe("Raised by your Trusted tag · Originally #6 on this page");
+    }
     await act(async () =>
       checkbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
     );
@@ -1338,27 +1610,83 @@ test.each(["paywall", "consent-wall", "unreliable", "trusted"])(
     expect(qc.getQueryData(["domain-tags"])).toEqual([]);
   },
 );
-test("tag hide keeps the menu open, counts removals and can be toggled back", async () => {
+test("hidden results stay available for repeated tag edits while the search refreshes", async () => {
   ruleResults();
+  const key = searchQuery(mocks.params).queryKey;
+  const page = qc.getQueryData<SearchResponse>(key)!;
+  qc.setQueryData(key, {
+    ...page,
+    results: page.results.map((r, i) => (i === 4 ? { ...r, host: "site5.com" } : r)),
+  });
   qc.setQueryData(prefsQuery.queryKey, {
     ...DEFAULT_PREFS,
     tagEffects: { ...DEFAULT_PREFS.tagEffects, paywall: "hide" },
   });
   vi.mocked(putDomainTags).mockImplementation(async (tags) => tags);
+  const refreshes: AbortSignal[] = [];
+  vi.mocked(fetchSearch).mockImplementation((_params, signal) => {
+    if (signal) refreshes.push(signal);
+    return new Promise(() => {});
+  });
   await render();
   await openSiteMenu();
-  const checkbox = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')!;
-  await act(async () => checkbox.click());
-  expect(container.querySelectorAll("[data-result-link]")).toHaveLength(6);
-  expect(container.textContent).toContain("1 results hidden by your site rules.");
+  const [paywall, cookieWall] = document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]');
+  await act(async () => paywall.click());
+  expect(container.querySelectorAll("[data-result-link]")).toHaveLength(5);
+  expect(container.textContent).toContain("2 results hidden by your site rules.");
   expect(document.querySelector('[role="menu"]')).not.toBeNull();
-  await act(async () => checkbox.click());
+  await act(async () => cookieWall.click());
+  expect(refreshes[0]?.aborted).toBe(true);
+  expect(container.querySelectorAll("[data-result-link]")).toHaveLength(5);
+  await act(async () => paywall.click());
   expect(container.querySelectorAll("[data-result-link]")).toHaveLength(7);
   expect(container.textContent).not.toContain("results hidden by your site rules.");
+});
+
+test("Undo leaves a replaced hidden result to the refreshed response", async () => {
+  ruleResults();
+  const key = searchQuery(mocks.params).queryKey;
+  const page = qc.getQueryData<SearchResponse>(key)!;
+  // The server has replaced the blocked result with a different hidden row.
+  // The visible IDs and hidden count happen to match the optimistic page.
+  vi.mocked(fetchSearch).mockResolvedValueOnce({
+    ...page,
+    results: page.results.filter((r) => r.host !== "site5.com"),
+    hidden: 1,
+  });
+  vi.mocked(createDomainRule).mockResolvedValue({
+    id: 10,
+    domain: "site5.com",
+    action: "block",
+    createdAt: "",
+  });
+  await render();
+  await openSiteMenu();
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      .find((item) => item.textContent === "Block")!
+      .click(),
+  );
+  expect(qc.getQueryState(key)?.fetchStatus).toBe("idle");
+  expect(container.textContent).not.toContain("Result 5");
+  await act(async () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click(),
+  );
+  expect(container.textContent).not.toContain("Result 5");
+  expect(container.textContent).toContain("1 results hidden by your site rules.");
 });
 test("contradictory tags clear each other and failed tag saves roll back", async () => {
   ruleResults();
   qc.setQueryData(["domain-tags"], [{ domain: "site5.com", tags: ["unreliable"], dismissed: [] }]);
+  const key = searchQuery(mocks.params).queryKey;
+  const page = qc.getQueryData<SearchResponse>(key)!;
+  const last = {
+    ...page.results[5],
+    tags: ["unreliable"],
+    effect: "lower",
+    effectTag: "unreliable",
+  };
+  qc.setQueryData(key, { ...page, results: [...page.results.slice(0, 5), page.results[6], last] });
   let reject!: (reason: Error) => void;
   vi.mocked(putDomainTags).mockImplementation(
     () =>
@@ -1367,7 +1695,8 @@ test("contradictory tags clear each other and failed tag saves roll back", async
       }),
   );
   await render();
-  await openSiteMenu();
+  await openSiteMenu(6);
+  expect(menuExplanation()).toBe("Lowered by your Unreliable tag · Originally #6 on this page");
   await act(async () =>
     [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')]
       .find((e) => e.textContent === "Trusted")!
@@ -1376,11 +1705,16 @@ test("contradictory tags clear each other and failed tag saves roll back", async
   expect(qc.getQueryData(["domain-tags"])).toEqual([
     { domain: "site5.com", tags: ["trusted"], dismissed: [] },
   ]);
+  const rows = () => [...container.querySelectorAll("[data-result]")];
+  expect(rows()[1].textContent).toMatch(/Raised.*Trusted.*Result 5/);
+  expect(menuExplanation()).toBe("Raised by your Trusted tag · Originally #6 on this page");
   await act(async () => reject(new Error("offline")));
   expect(qc.getQueryData(["domain-tags"])).toEqual([
     { domain: "site5.com", tags: ["unreliable"], dismissed: [] },
   ]);
   expect(container.textContent).toContain("Couldn't save tags for site5.com");
+  expect(rows().at(-1)?.textContent).toMatch(/Lowered.*Unreliable.*Result 5/);
+  expect(menuExplanation()).toBe("Lowered by your Unreliable tag · Originally #6 on this page");
 });
 test("a list tag shows its list, and unchecking it dismisses where the list matched", async () => {
   ruleResults();
@@ -1510,34 +1844,51 @@ test("removing an own tag that a parent also sets doesn't blame a list", async (
 });
 test("removing an own tag that a list also gives keeps the list's tag in the preview", async () => {
   ruleResults();
-  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, tagLists: ["bpc-paywalls"] });
-  qc.setQueryData(["domain-tags"], [{ domain: "site5.com", tags: ["paywall"], dismissed: [] }]);
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    tagEffects: { ...DEFAULT_PREFS.tagEffects, paywall: "lower", "consent-wall": "lower" },
+    tagLists: ["bpc-paywalls"],
+  });
+  qc.setQueryData(
+    ["domain-tags"],
+    [{ domain: "site5.com", tags: ["consent-wall", "paywall"], dismissed: [] }],
+  );
   const key = searchQuery(mocks.params).queryKey;
   const page = qc.getQueryData<SearchResponse>(key)!;
+  const original = page.results[5];
   qc.setQueryData(key, {
     ...page,
-    results: page.results.map((r) =>
-      r.host === "site5.com"
-        ? {
-            ...r,
-            tags: ["paywall"],
-            listTags: [{ tag: "paywall", list: "bpc-paywalls", domain: "site5.com" }],
-          }
-        : r,
-    ),
+    results: [
+      ...page.results.filter((r) => r !== original),
+      {
+        ...original,
+        effect: "lower",
+        effectTag: "paywall",
+        tags: ["paywall", "consent-wall"],
+        listTags: [{ tag: "paywall", list: "bpc-paywalls", domain: "site5.com" }],
+      },
+    ],
   });
   vi.mocked(putDomainTags).mockImplementation(async (tags) => tags);
   await render();
-  await openSiteMenu();
+  await openSiteMenu(6);
   const checkbox = () =>
     [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((e) =>
       e.textContent?.startsWith("Paywall"),
     )!;
   expect(checkbox().textContent).toBe("Paywall");
+  expect(menuExplanation()).toBe("Lowered by your Paywall tag · Originally #6 on this page");
   await act(async () => checkbox().click());
-  expect(putDomainTags).toHaveBeenCalledWith({ domain: "site5.com", tags: [], dismissed: [] });
+  expect(putDomainTags).toHaveBeenCalledWith({
+    domain: "site5.com",
+    tags: ["consent-wall"],
+    dismissed: [],
+  });
   expect(checkbox().getAttribute("aria-checked")).toBe("true");
   expect(checkbox().textContent).toContain("Bypass Paywalls");
+  expect(menuExplanation()).toBe(
+    "Lowered by Paywall (Bypass Paywalls) · Originally #6 on this page",
+  );
   expect(container.textContent).toContain(
     "Removed your Paywall tag, but a list still tags site5.com",
   );
@@ -1580,19 +1931,35 @@ test.each([
     );
   }
 });
-test("metadata shows at most two tags, with remaining tags available to screen readers", async () => {
+test("metadata prioritizes reputation and keeps remaining tags accessible", async () => {
   ruleResults();
   const key = searchQuery(mocks.params).queryKey;
   const page = qc.getQueryData<SearchResponse>(key)!;
   qc.setQueryData(key, {
     ...page,
-    results: [{ ...page.results[0], tags: ["paywall", "consent-wall", "trusted"] }],
+    results: [
+      {
+        ...page.results[0],
+        tags: ["paywall", "consent-wall", "trusted"],
+        effect: "raise",
+        effectTag: "trusted",
+      },
+    ],
   });
   await render();
   expect(container.textContent).toContain("Paywall");
   expect(container.textContent).toContain("Cookie wall");
   expect(container.textContent).toContain("+1");
-  expect(container.querySelector("[data-result] .sr-only")?.textContent).toBe("Trusted");
+  const row = container.querySelector("[data-result]")!;
+  expect(row.textContent).toMatch(/site0.com.*Raised.*Trusted.*Paywall.*\+1/);
+  expect(row.querySelector(".sr-only")?.textContent).toBe("Cookie wall");
+  expect(row.querySelector("[data-result-link]")?.textContent).toBe("Result 0");
+  expect(row.querySelectorAll("svg:not([aria-hidden=true])")).toHaveLength(0);
+  expect(row.textContent?.match(/Raised|Trusted/g)).toEqual(["Raised", "Trusted"]);
+  await openSiteMenu(0);
+  expect(
+    [...document.querySelectorAll('[role="menuitemcheckbox"]')].map((e) => e.textContent),
+  ).toEqual(["Paywall", "Cookie wall", "Unreliable", "Trusted"]);
 });
 
 test("blocking adjacent results from one site focuses the next surviving title", async () => {
@@ -1604,11 +1971,6 @@ test("blocking adjacent results from one site focuses the next surviving title",
     results: page.results.map((r, i) => (i < 2 ? { ...r, host: "same.com" } : r)),
   });
   vi.mocked(createDomainRule).mockImplementation(() => new Promise(() => {}));
-  let frame!: FrameRequestCallback;
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    frame = callback;
-    return 1;
-  });
   await render();
   await openSiteMenu(0);
   await act(async () =>
@@ -1616,8 +1978,14 @@ test("blocking adjacent results from one site focuses the next surviving title",
       .find((e) => e.textContent === "Block")!
       .click(),
   );
-  await act(async () => frame(0));
+  expect(container.querySelectorAll("[data-result]")).toHaveLength(5);
   expect(document.activeElement?.textContent).toBe("Result 2");
+  await act(async () => {
+    (document.activeElement as HTMLElement).blur();
+    const current = qc.getQueryData<SearchResponse>(key)!;
+    qc.setQueryData(key, { ...current, tookMs: 20 });
+  });
+  expect(document.activeElement).toBe(document.body);
 });
 
 test.each(["bakery ghent", "1+2", "100 USD to EUR"])(

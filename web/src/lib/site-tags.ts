@@ -86,14 +86,15 @@ export function matchingTags(
 }
 
 export function tagAction(tags: DomainTag[], effects: Record<DomainTag, TagEffect>) {
-  const values = tags.map((t) => effects[t]);
-  return values.includes("hide")
-    ? "block"
-    : values.includes("lower")
-      ? "lower"
-      : values.includes("raise")
-        ? "raise"
-        : undefined;
+  // SITE_TAGS uses the server's tie-breaking order, independent of display order.
+  for (const [effect, action] of [
+    ["hide", "block"],
+    ["lower", "lower"],
+    ["raise", "raise"],
+  ] as const) {
+    const winner = SITE_TAGS.find(({ value }) => tags.includes(value) && effects[value] === effect);
+    if (winner) return { tag: winner.value, action };
+  }
 }
 
 /**
