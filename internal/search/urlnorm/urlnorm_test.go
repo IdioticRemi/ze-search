@@ -19,6 +19,14 @@ func TestKeyIgnoresNoiseButKeepsMeaningfulParams(t *testing.T) {
 	if a.Host != "example.com" {
 		t.Errorf("host = %q", a.Host)
 	}
+	d, err := Parse("https://www。www.example.com/watch")
+	if err != nil || d.Host != "www.example.com" {
+		t.Fatalf("repeated www host: %q, err=%v", d.Host, err)
+	}
+	e, err := Parse("https://ｗｗｗ。Example.com./watch?v=abc")
+	if err != nil || e.Host != b.Host || e.Key != b.Key {
+		t.Fatalf("fullwidth www host: %q, key=%q, err=%v", e.Host, e.Key, err)
+	}
 }
 
 func TestRejectsUnsafeSchemes(t *testing.T) {

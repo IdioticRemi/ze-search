@@ -7,7 +7,11 @@ import (
 )
 
 func (s *Store) DomainTags(ctx context.Context, userID int64) ([]api.DomainTags, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return readDomainTags(ctx, s.db, userID)
+}
+
+func readDomainTags(ctx context.Context, db policyReader, userID int64) ([]api.DomainTags, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT domain, tag, 0 FROM domain_tags WHERE user_id = ?
 		UNION ALL
 		SELECT domain, tag, 1 FROM domain_tag_dismissals WHERE user_id = ?

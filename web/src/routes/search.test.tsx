@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
 import {
   ApiError,
+  checkPaywalls,
   createDomainRule,
   deleteDomainRule,
   fetchSearch,
@@ -107,6 +108,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     getPrefs: () => new Promise(() => {}),
     getVerticals: () => new Promise(() => {}),
     getRates: vi.fn(() => new Promise(() => {})),
+    checkPaywalls: vi.fn(() => Promise.resolve({ restricted: [] })),
   };
 });
 
@@ -143,6 +145,7 @@ beforeEach(() => {
   vi.mocked(getRates)
     .mockReset()
     .mockReturnValue(new Promise(() => {}));
+  vi.mocked(checkPaywalls).mockReset().mockResolvedValue({ restricted: [] });
   mocks.historyState = {};
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
@@ -2228,4 +2231,506 @@ test.each([1, 3])("distance metadata appears in the %s-place card", async (count
   });
   await render();
   expect(container.querySelector('[aria-label="Places"]')?.textContent).toContain("850 m");
+});
+
+test("article paywall checks never block results, label only matching rows, and explain on activation", async () => {
+  mocks.params = { q: "investigation", type: "news" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, articlePaywallCheck: "news" });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "investigation",
+    results: [
+      {
+        id: "r1",
+        kind: "web",
+        title: "Subscriber investigation",
+        url: "https://news.example/investigation",
+        host: "news.example",
+        displayUrl: "news.example/investigation",
+        snippet: "Deep dive",
+        sources: [{ provider: "searxng" }],
+        paywallCheck: "handle-restricted",
+      },
+      {
+        id: "r2",
+        kind: "web",
+        title: "Free weather report",
+        url: "https://news.example/weather",
+        host: "news.example",
+        displayUrl: "news.example/weather",
+        snippet: "Sunny",
+        sources: [{ provider: "searxng" }],
+        paywallCheck: "handle-free",
+      },
+      {
+        id: "r3",
+        kind: "web",
+        title: "Already tagged paywall",
+        url: "https://ft.example/story",
+        host: "ft.example",
+        displayUrl: "ft.example/story",
+        snippet: "Markets",
+        sources: [{ provider: "searxng" }],
+        tags: ["paywall"],
+        paywallCheck: "handle-restricted",
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 5,
+  } satisfies SearchResponse);
+
+  let finish!: (res: { restricted: string[] }) => void;
+  vi.mocked(checkPaywalls).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+
+  await render();
+  // Results are usable immediately while the check is pending, with no label.
+  const rows = () => [...container.querySelectorAll("article[data-result]")];
+  expect(rows()).toHaveLength(3);
+  expect(rows()[0].querySelector("a[data-result-link]")?.textContent).toBe(
+    "Subscriber investigation",
+  );
+  expect(container.textContent).not.toContain("Restricted access");
+  expect(checkPaywalls).toHaveBeenCalledWith(
+    ["handle-restricted", "handle-free"],
+    expect.any(AbortSignal),
+  );
+
+  await act(async () => finish({ restricted: ["handle-restricted"] }));
+  expect(rows()[0].textContent).toContain("Restricted access");
+  expect(rows()[1].textContent).not.toContain("Restricted access");
+  // Never duplicate alongside an existing Paywall tag.
+  expect(rows()[2].textContent).toContain("Paywall");
+  expect(rows()[2].textContent).not.toContain("Restricted access");
+
+  // Activating the label opens its keyboard/touch accessible explanation dialog.
+  const trigger = [...rows()[0].querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent === "Restricted access",
+  )!;
+  expect(trigger.className).not.toContain("focus-visible:outline-none");
+  expect(trigger.className).toContain("pointer-coarse:before:h-11");
+  expect(rows()[0].querySelector(".flex-nowrap")).not.toBeNull();
+  await act(async () => trigger.click());
+  const popup = document.querySelector('[aria-label="Restricted access"]');
+  expect(popup).not.toBeNull();
+  expect(popup?.getAttribute("aria-describedby")).toBeTruthy();
+  expect(popup?.textContent).toContain(
+    "The publisher marks all or part of this article as restricted.",
+  );
+
+  // Back/remount with the same handles reuses browser cache without a second POST.
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await render();
+  expect(checkPaywalls).toHaveBeenCalledTimes(1);
+  expect(rows()[0].textContent).toContain("Restricted access");
+});
+
+test("site rule edits cancel in-flight paywall checks and wait for refreshed handles", async () => {
+  mocks.params = { q: "policy edit", type: "news" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, articlePaywallCheck: "news" });
+  qc.setQueryData(["domain-rules"], []);
+  qc.setQueryData(["domain-tags"], []);
+  const initialPage: SearchResponse = {
+    query: "policy edit",
+    results: [
+      {
+        id: "e1",
+        kind: "web",
+        title: "Edited paper",
+        url: "https://paper.example/story",
+        host: "paper.example",
+        displayUrl: "paper.example/story",
+        snippet: "",
+        sources: [{ provider: "searxng" }],
+        paywallCheck: "h-old",
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 1,
+  };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, initialPage);
+
+  let oldSignal!: AbortSignal;
+  vi.mocked(checkPaywalls).mockImplementationOnce(
+    (_handles, signal) =>
+      new Promise(() => {
+        oldSignal = signal!;
+      }),
+  );
+  let resolveSearch!: (r: SearchResponse) => void;
+  vi.mocked(fetchSearch).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveSearch = resolve;
+      }),
+  );
+  vi.mocked(putDomainTags).mockResolvedValueOnce({
+    domain: "paper.example",
+    tags: ["trusted"],
+    dismissed: [],
+  });
+
+  await render();
+  expect(checkPaywalls).toHaveBeenCalledTimes(1);
+
+  // Open site menu and toggle Trusted tag: must abort in-flight check and NOT
+  // fire a second check with stale "h-old" while /api/search is refreshing.
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('[data-site-menu="paper.example"]')!.click();
+  });
+  const trustedItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
+    (el) => el.textContent?.includes("Trusted"),
+  )!;
+  await act(async () => trustedItem.click());
+  expect(oldSignal.aborted).toBe(true);
+  expect(checkPaywalls).toHaveBeenCalledTimes(1);
+
+  // Once refreshed search arrives with new handle, check runs once with the fresh handle.
+  vi.mocked(checkPaywalls).mockResolvedValueOnce({ restricted: ["h-new"] });
+  await act(async () =>
+    resolveSearch({
+      ...initialPage,
+      results: [{ ...initialPage.results[0], tags: ["trusted"], paywallCheck: "h-new" }],
+    }),
+  );
+  expect(checkPaywalls).toHaveBeenCalledTimes(2);
+  expect(checkPaywalls).toHaveBeenLastCalledWith(["h-new"], expect.any(AbortSignal));
+  expect(container.textContent).toContain("Restricted access");
+
+  // A subsequent site-rule edit whose background search refresh FAILS must not
+  // replay the stale "h-new" handle.
+  vi.mocked(putDomainTags).mockResolvedValueOnce({
+    domain: "paper.example",
+    tags: [],
+    dismissed: [],
+  });
+  vi.mocked(fetchSearch).mockRejectedValueOnce(new ApiError(502, "upstream_unavailable", "down"));
+  const trustedAgain = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+  ].find((el) => el.textContent?.includes("Trusted"))!;
+  await act(async () => trustedAgain.click());
+  expect(fetchSearch).toHaveBeenCalledTimes(2);
+  expect(checkPaywalls).toHaveBeenCalledTimes(2);
+});
+
+test("crowded rows fold extra tags into +N so Restricted access stays unclipped", async () => {
+  mocks.params = { q: "crowded", type: "news" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, articlePaywallCheck: "news" });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "crowded",
+    results: [
+      {
+        id: "c1",
+        kind: "web",
+        title: "Ranked crowded story",
+        url: "https://crowded.example/1",
+        host: "crowded.example",
+        displayUrl: "crowded.example/1",
+        snippet: "",
+        published: "2026-10-12T10:00:00Z",
+        effect: "lower",
+        tags: ["unreliable", "consent-wall"],
+        sources: [{ provider: "searxng", engines: ["a", "b"] }],
+        paywallCheck: "h-c1",
+      },
+      {
+        id: "c2",
+        kind: "web",
+        title: "Unranked two-tag story",
+        url: "https://crowded2.example/2",
+        host: "crowded2.example",
+        displayUrl: "crowded2.example/2",
+        snippet: "",
+        published: "2026-10-12T10:00:00Z",
+        tags: ["unreliable", "consent-wall"],
+        sources: [{ provider: "searxng", engines: ["a", "b"] }],
+        paywallCheck: "h-c2",
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 1,
+  });
+  vi.mocked(checkPaywalls).mockResolvedValueOnce({ restricted: ["h-c1", "h-c2"] });
+  await render();
+
+  const rows = [...container.querySelectorAll("article[data-result]")];
+  // Ranked row keeps its icon while hiding the rank word on <640px and folding both tags into +2.
+  expect(rows[0].textContent).toContain("Lowered");
+  expect(rows[0].querySelector(".max-sm\\:sr-only")?.textContent).toBe("Lowered");
+  expect(rows[0].textContent).toContain("+2");
+  expect(rows[0].querySelector(".sr-only:not(.max-sm\\:sr-only)")?.textContent).toBe(
+    "Unreliable, Cookie wall",
+  );
+  expect(rows[0].textContent).toContain("2026");
+  expect(rows[0].textContent).toContain("2 sources");
+  expect(rows[0].textContent).toContain("Restricted access");
+
+  // Unranked crowded News row with date & 2 sources keeps 1 tag on desktop, folds all tags into +2 on <640px.
+  expect(rows[1].textContent).toContain("Unreliable");
+  expect(rows[1].querySelector(".max-sm\\:hidden")?.textContent).toContain("Unreliable");
+  expect(rows[1].querySelector(".sm\\:hidden")?.textContent).toContain("+2");
+  expect(rows[1].querySelector(".sm\\:hidden .sr-only")?.textContent).toBe(
+    "Unreliable, Cookie wall",
+  );
+  expect(rows[1].textContent).toContain("2026");
+  expect(rows[1].textContent).toContain("2 sources");
+  expect(rows[1].textContent).toContain("Restricted access");
+});
+
+test("navigating away or disabling paywall checks cancels work and ignores late responses", async () => {
+  mocks.params = { q: "first story" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, articlePaywallCheck: "web_and_news" });
+  const makePage = (id: string, title: string, handle: string): SearchResponse => ({
+    query: title,
+    results: [
+      {
+        id,
+        kind: "web",
+        title,
+        url: `https://news.example/${id}`,
+        host: "news.example",
+        displayUrl: `news.example/${id}`,
+        snippet: "",
+        sources: [{ provider: "searxng" }],
+        paywallCheck: handle,
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 1,
+  });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, makePage("a", "First", "h-first"));
+
+  let firstSignal!: AbortSignal;
+  let resolveFirst!: (res: { restricted: string[] }) => void;
+  vi.mocked(checkPaywalls)
+    .mockImplementationOnce(
+      (_handles, signal) =>
+        new Promise((resolve) => {
+          firstSignal = signal!;
+          resolveFirst = resolve;
+        }),
+    )
+    .mockImplementationOnce(() => new Promise(() => {}));
+
+  await render();
+  expect(checkPaywalls).toHaveBeenCalledTimes(1);
+
+  // Navigate to a new search before the first check resolves.
+  mocks.params = { q: "second story" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, makePage("b", "Second", "h-second"));
+  await render();
+  expect(firstSignal.aborted).toBe(true);
+
+  await act(async () => resolveFirst({ restricted: ["h-first"] }));
+  expect(container.textContent).not.toContain("Restricted access");
+
+  // Switching the pref off clears findings and prevents new checks.
+  await act(async () => {
+    qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, articlePaywallCheck: "off" });
+  });
+  await render();
+  expect(container.textContent).not.toContain("Restricted access");
+  const callsBeforeOff = vi.mocked(checkPaywalls).mock.calls.length;
+  mocks.params = { q: "third story" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, makePage("c", "Third", "h-third"));
+  await render();
+  expect(checkPaywalls).toHaveBeenCalledTimes(callsBeforeOff);
+});
+
+test("failed paywall check keeps search usable and news-only skips Web", async () => {
+  mocks.params = { q: "web query" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, articlePaywallCheck: "news" });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "web query",
+    results: [
+      {
+        id: "w1",
+        kind: "web",
+        title: "Web link",
+        url: "https://news.example/web",
+        host: "news.example",
+        displayUrl: "news.example/web",
+        snippet: "",
+        sources: [{ provider: "searxng" }],
+        paywallCheck: "h-web",
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 1,
+  });
+  await render();
+  expect(checkPaywalls).not.toHaveBeenCalled();
+
+  // Failure on News leaves the page usable with no error alert.
+  mocks.params = { q: "news query", type: "news" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "news query",
+    results: [
+      {
+        id: "n1",
+        kind: "web",
+        title: "News link",
+        url: "https://news.example/news",
+        host: "news.example",
+        displayUrl: "news.example/news",
+        snippet: "",
+        sources: [{ provider: "searxng" }],
+        paywallCheck: "h-news",
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 1,
+  });
+  vi.mocked(checkPaywalls).mockRejectedValueOnce(new ApiError(500, "internal", "boom"));
+  await render();
+  expect(checkPaywalls).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).toContain("News link");
+  expect(container.textContent).not.toContain("Restricted access");
+
+  // A failed background search refresh must not replay the failed paywall check.
+  vi.mocked(fetchSearch).mockRejectedValueOnce(new ApiError(502, "upstream_unavailable", "down"));
+  await act(async () => {
+    await qc.refetchQueries({ queryKey: searchQuery(mocks.params).queryKey });
+  });
+  expect(checkPaywalls).toHaveBeenCalledTimes(1);
+});
+
+test("site menu matches canonical rules and tags for trailing-dot and IDNA hosts", async () => {
+  mocks.params = { q: "canonical host" };
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(
+    ["domain-rules"],
+    [
+      { id: 11, domain: "paper.example", action: "raise", createdAt: "" },
+      { id: 12, domain: "xn--bcher-kva.example", action: "lower", createdAt: "" },
+    ],
+  );
+  qc.setQueryData(
+    ["domain-tags"],
+    [
+      { domain: "paper.example", tags: ["paywall"], dismissed: [] },
+      { domain: "xn--bcher-kva.example", tags: ["trusted"], dismissed: [] },
+    ],
+  );
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "canonical host",
+    results: [
+      {
+        id: "dot1",
+        kind: "web",
+        title: "Trailing dot story",
+        url: "https://paper.example./story",
+        host: "paper.example.",
+        displayUrl: "paper.example./story",
+        snippet: "",
+        effect: "raise",
+        rule: "raise",
+        tags: ["paywall"],
+        sources: [{ provider: "searxng" }],
+      },
+      {
+        id: "idn1",
+        kind: "web",
+        title: "Unicode host story",
+        url: "https://bücher.example/story",
+        host: "bücher.example",
+        displayUrl: "bücher.example/story",
+        snippet: "",
+        effect: "lower",
+        rule: "lower",
+        tags: ["trusted"],
+        sources: [{ provider: "searxng" }],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 1,
+  });
+  await render();
+
+  // Trailing-dot host: menu shows Raise checked, Remove rule present (and deletes ID 11),
+  // and Paywall checked as its own tag rather than Inherited.
+  const dotTrigger = container.querySelector<HTMLButtonElement>(
+    '[data-site-menu="paper.example."]',
+  )!;
+  await act(async () => dotTrigger.click());
+  const raiseItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+    (el) => el.textContent?.includes("Raise"),
+  )!;
+  expect(raiseItem.getAttribute("aria-checked")).toBe("true");
+  const paywallBox = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
+    (el) => el.textContent?.includes("Paywall"),
+  )!;
+  expect(paywallBox.getAttribute("aria-checked")).toBe("true");
+  expect(document.body.textContent).not.toContain("Inherited:");
+  const removeBtn = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (el) => el.textContent === "Remove rule",
+  )!;
+  expect(removeBtn).toBeDefined();
+
+  vi.mocked(deleteDomainRule).mockResolvedValueOnce(undefined);
+  await act(async () => removeBtn.click());
+  expect(deleteDomainRule).toHaveBeenCalledWith(11);
+
+  // IDNA host: menu shows Lower checked, Remove rule present (and deletes ID 12),
+  // Trusted checked as own tag.
+  const idnTrigger = container.querySelector<HTMLButtonElement>(
+    '[data-site-menu="bücher.example"]',
+  )!;
+  await act(async () => idnTrigger.click());
+  const lowerItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+    (el) => el.textContent?.includes("Lower"),
+  )!;
+  expect(lowerItem.getAttribute("aria-checked")).toBe("true");
+  const trustedBox = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
+    (el) => el.textContent?.includes("Trusted"),
+  )!;
+  expect(trustedBox.getAttribute("aria-checked")).toBe("true");
+  expect(document.body.textContent).not.toContain("Inherited:");
+  const removeIdnBtn = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (el) => el.textContent === "Remove rule",
+  )!;
+  expect(removeIdnBtn).toBeDefined();
+
+  vi.mocked(deleteDomainRule).mockResolvedValueOnce(undefined);
+  await act(async () => removeIdnBtn.click());
+  expect(deleteDomainRule).toHaveBeenCalledWith(12);
 });

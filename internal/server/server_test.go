@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -27,8 +29,10 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/fetch"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/pages"
+	"github.com/IdioticRemi/ze-search/internal/paywall"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"
@@ -144,7 +148,42 @@ func (f *fakeRates) Get(context.Context, string) ([]byte, http.Header, error) {
 	return b, nil, err
 }
 
+type fakePaywallFetcher struct {
+	calls          atomic.Int32
+	pages          map[string]string
+	redirectTo     *url.URL
+	beforeRedirect func(context.Context) error
+}
+
+func (f *fakePaywallFetcher) GetPrefix(ctx context.Context, rawURL string, _ func(string) bool, checkRedirect fetch.RedirectCheck) (fetch.PrefixResponse, error) {
+	f.calls.Add(1)
+	if f.redirectTo != nil {
+		if err := f.beforeRedirect(ctx); err != nil {
+			return fetch.PrefixResponse{}, err
+		}
+		if err := checkRedirect(f.redirectTo); err != nil {
+			return fetch.PrefixResponse{}, err
+		}
+		f.calls.Add(1)
+		rawURL = f.redirectTo.String()
+	}
+	if body, ok := f.pages[rawURL]; ok {
+		return fetch.PrefixResponse{
+			Body:     []byte(body),
+			Header:   http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+			FinalURL: rawURL,
+		}, nil
+	}
+	return fetch.PrefixResponse{}, &fetch.StatusError{StatusCode: http.StatusNotFound}
+}
+
 func newTestServerWithRates(t *testing.T, rg rates.Getter) (http.Handler, *fakeProvider, *store.Store) {
+	t.Helper()
+	h, fp, st, _ := newTestServerFull(t, rg, &fakePaywallFetcher{})
+	return h, fp, st
+}
+
+func newTestServerFull(t *testing.T, rg rates.Getter, pg paywall.Getter) (http.Handler, *fakeProvider, *store.Store, *paywall.Service) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, t.TempDir())
@@ -165,11 +204,12 @@ func newTestServerWithRates(t *testing.T, rg rates.Getter) (http.Handler, *fakeP
 		t.Fatal(err)
 	}
 	images := imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{})
-	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), pages.New(fakePages{}), assets)
+	pw := paywall.New(pg, time.Now)
+	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), pages.New(fakePages{}), pw, assets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return srv.Handler(), fp, st
+	return srv.Handler(), fp, st, pw
 }
 
 func do(h http.Handler, method, target string, body string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -359,6 +399,16 @@ func TestDomainTagsAndEffectsAPI(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &tags)
 	if len(tags) != 2 {
 		t.Fatal(tags)
+	}
+	for _, tt := range []struct{ input, want string }{
+		{"https://www。пример.рф./article", "xn--e1afmkfd.xn--p1ai"},
+		{"www.www.publisher.example", "www.publisher.example"},
+	} {
+		w := do(h, "PUT", "/api/domain-tags", fmt.Sprintf(`{"domain":%q,"tags":[],"dismissed":["paywall"]}`, tt.input), sameOriginHdr)
+		var site api.DomainTags
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &site) != nil || site.Domain != tt.want || !slices.Equal(site.Dismissed, []api.DomainTag{api.DomainTagPaywall}) {
+			t.Fatalf("%s: %d %s", tt.input, w.Code, w.Body)
+		}
 	}
 	// Setting a dismissed tag without sending dismissed replaces the dismissal.
 	if w := do(h, "PUT", "/api/domain-tags", `{"domain":"d.example","tags":["paywall"]}`, sameOriginHdr); w.Code != 200 || !strings.Contains(w.Body.String(), `"dismissed":[]`) {
@@ -1242,5 +1292,168 @@ func TestLensesAPI(t *testing.T) {
 	}
 	if w := do(h, "PUT", path, `{"name":"Gone","domains":["a.com"]}`, sameOriginHdr); w.Code != 404 {
 		t.Fatal(w.Body)
+	}
+}
+
+func TestArticlePaywallChecksEndToEnd(t *testing.T) {
+	restrictedHTML := `<html><head><script type="application/ld+json">{"@type":"NewsArticle","url":"https://a.example.com/","isAccessibleForFree":false}</script></head></html>`
+	freeHTML := `<html><head><script type="application/ld+json">{"@type":"NewsArticle","url":"https://blocked.org/x","isAccessibleForFree":true}</script></head></html>`
+	pf := &fakePaywallFetcher{pages: map[string]string{
+		"https://a.example.com/": restrictedHTML,
+		"https://blocked.org/x":  freeHTML,
+	}}
+	h, _, st, _ := newTestServerFull(t, &fakeRates{}, pf)
+	sameOriginHdr := map[string]string{"Sec-Fetch-Site": "same-origin"}
+
+	// Default is off: search attaches no handles, POST does zero fetches.
+	w := do(h, "GET", "/api/search?q=story", "", nil)
+	var offResp api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &offResp)
+	for _, r := range offResp.Results {
+		if r.PaywallCheck != "" {
+			t.Fatalf("expected no handle while off, got %q", r.PaywallCheck)
+		}
+	}
+	w = do(h, "POST", "/api/paywall-checks", `{"handles":["forged"]}`, sameOriginHdr)
+	if w.Code != 200 || w.Body.String() != "{\"restricted\":[]}\n" {
+		t.Fatalf("off POST = %d %q", w.Code, w.Body.String())
+	}
+	if pf.calls.Load() != 0 {
+		t.Fatalf("expected 0 fetches while off, got %d", pf.calls.Load())
+	}
+
+	// Cross-origin POST is rejected before any work.
+	if w := do(h, "POST", "/api/paywall-checks", `{"handles":["x"]}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
+		t.Fatalf("cross-origin code = %d, want 403", w.Code)
+	}
+
+	// Malformed inputs return 400 (including trailing JSON data and >3 raw handles).
+	for _, bad := range []string{`{}`, `{"handles":[""]}`, `{"handles":["a","a","a","a"]}`, `{"handles":["a","b","c","d"]}`, `{"handles":["a"],"url":"https://a.example.com/"}`, `{"handles":["a"]} trailing`, `{bad`} {
+		if w := do(h, "POST", "/api/paywall-checks", bad, sameOriginHdr); w.Code != 400 {
+			t.Fatalf("bad body %s -> %d, want 400", bad, w.Code)
+		}
+	}
+
+	// Prefs validation rejects invalid enum values and preserves omitted field from stale tabs.
+	if w := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto","articlePaywallCheck":"always"}`, sameOriginHdr); w.Code != 400 {
+		t.Fatalf("invalid pref code = %d, want 400", w.Code)
+	}
+	if w := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto","articlePaywallCheck":"news"}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("enable news pref = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "PUT", "/api/prefs", `{"safeSearch":1,"language":"auto"}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("stale tab PUT prefs = %d %s", w.Code, w.Body.String())
+	}
+	p, _ := st.Prefs(context.Background(), store.OwnerID)
+	if p.ArticlePaywallCheck != api.ArticlePaywallCheckNews {
+		t.Fatalf("stale tab reset articlePaywallCheck to %q", p.ArticlePaywallCheck)
+	}
+
+	// In news-only mode: Web gets no handles, News gets handles and detects restricted vs free.
+	w = do(h, "GET", "/api/search?q=story", "", nil)
+	var webResp api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &webResp)
+	for _, r := range webResp.Results {
+		if r.PaywallCheck != "" {
+			t.Fatalf("web should not get handles in news-only mode")
+		}
+	}
+
+	w = do(h, "GET", "/api/search?q=story&type=news", "", nil)
+	var newsResp api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &newsResp)
+	if len(newsResp.Results) != 2 || newsResp.Results[0].PaywallCheck == "" || newsResp.Results[1].PaywallCheck == "" {
+		t.Fatalf("expected handles on news results: %+v", newsResp.Results)
+	}
+	hRestricted := newsResp.Results[0].PaywallCheck
+	hFree := newsResp.Results[1].PaywallCheck
+
+	// Images/videos/maps never attach handles even in web_and_news mode.
+	do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto","articlePaywallCheck":"web_and_news"}`, sameOriginHdr)
+	for _, vertical := range []string{"images", "videos"} {
+		w := do(h, "GET", "/api/search?q=story&type="+vertical, "", nil)
+		var vResp api.SearchResponse
+		json.Unmarshal(w.Body.Bytes(), &vResp)
+		for _, r := range vResp.Results {
+			if r.PaywallCheck != "" {
+				t.Fatalf("%s should never attach paywall handles", vertical)
+			}
+		}
+	}
+
+	// POST resolves handles and returns only the restricted one.
+	body, _ := json.Marshal(api.PaywallChecksRequest{Handles: []string{hRestricted, hFree}})
+	w = do(h, "POST", "/api/paywall-checks", string(body), sameOriginHdr)
+	var checkResp api.PaywallChecksResponse
+	json.Unmarshal(w.Body.Bytes(), &checkResp)
+	if w.Code != 200 || len(checkResp.Restricted) != 1 || checkResp.Restricted[0] != hRestricted {
+		t.Fatalf("check = %d %+v, want [%s]", w.Code, checkResp, hRestricted)
+	}
+	if pf.calls.Load() != 2 {
+		t.Fatalf("expected 2 fetches, got %d", pf.calls.Load())
+	}
+
+	// Turning preference off immediately returns empty without fetching even for valid handles.
+	do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto","articlePaywallCheck":"off"}`, sameOriginHdr)
+	w = do(h, "POST", "/api/paywall-checks", string(body), sameOriginHdr)
+	json.Unmarshal(w.Body.Bytes(), &checkResp)
+	if w.Code != 200 || len(checkResp.Restricted) != 0 {
+		t.Fatalf("stale client after disabling got %+v, want empty", checkResp)
+	}
+	if pf.calls.Load() != 2 {
+		t.Fatalf("expected no extra fetch after disabling, got %d", pf.calls.Load())
+	}
+	for _, name := range []string{"block before first request", "dismissal before redirect"} {
+		t.Run(name, func(t *testing.T) {
+			pf := &fakePaywallFetcher{pages: map[string]string{"https://a.example.com/": restrictedHTML}}
+			_, _, st, svc := newTestServerFull(t, &fakeRates{}, pf)
+			ctx := t.Context()
+			uid := store.OwnerID
+			prefs := store.DefaultPrefs()
+			prefs.ArticlePaywallCheck = api.ArticlePaywallCheckNews
+			if err := st.SetPrefs(ctx, uid, prefs); err != nil {
+				t.Fatal(err)
+			}
+			srv := &Server{store: st}
+			reload := func(ctx context.Context) (paywall.Policy, error) {
+				return srv.loadPaywallPolicy(ctx, uid)
+			}
+			policy, err := reload(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			results := svc.AttachHandles(uid, provider.VerticalNews, &api.SearchResponse{
+				Results: []api.Result{{Kind: api.ResultKindWeb, URL: "https://a.example.com/"}},
+			}, policy)
+			handle := results.Results[0].PaywallCheck
+			if handle == "" {
+				t.Fatal("expected a handle before the live policy edit")
+			}
+
+			var wantCalls int32
+			if name == "dismissal before redirect" {
+				wantCalls = 1
+				pf.redirectTo, err = url.Parse("https://www.a.example.com/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				pf.pages[pf.redirectTo.String()] = restrictedHTML
+				pf.beforeRedirect = func(ctx context.Context) error {
+					return st.SetDomainTags(ctx, uid, api.DomainTags{
+						Domain: "example.com", Dismissed: []api.DomainTag{api.DomainTagPaywall},
+					})
+				}
+			} else if _, err := st.UpsertDomainRule(ctx, uid, "example.com", api.DomainActionBlock); err != nil {
+				t.Fatal(err)
+			}
+			got := svc.Check(ctx, uid, []string{handle}, policy, reload)
+			if len(got) != 0 || pf.calls.Load() != wantCalls {
+				t.Fatalf("restricted=%v, publisher requests=%d, want %d", got, pf.calls.Load(), wantCalls)
+			}
+			current, err := reload(ctx)
+			if err != nil || current.AllowsHost("a.example.com") {
+				t.Fatalf("expected live policy to suppress host, err=%v", err)
+			}
+		})
 	}
 }

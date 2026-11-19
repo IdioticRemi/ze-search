@@ -248,6 +248,7 @@ func TestDomainRulesApplyAfterCache(t *testing.T) {
 		{"longest", []api.DomainRule{{Domain: "c.com", Action: api.DomainActionBlock}, {Domain: "sub.c.com", Action: api.DomainActionPin}}, "2,0,1,3,4,5,6", "2"},
 		{"mixed", []api.DomainRule{{Domain: "f.com", Action: api.DomainActionPin}, {Domain: "g.com", Action: api.DomainActionPin}, {Domain: "a.com", Action: api.DomainActionLower}, {Domain: "c.com", Action: api.DomainActionRaise}, {Domain: "d.com", Action: api.DomainActionBlock}}, "5,6,2,1,4,0", "5"},
 		{"no match", []api.DomainRule{{Domain: "com.invalid", Action: api.DomainActionPin}}, "0,1,2,3,4,5,6", ""},
+		{"stored www label is significant", []api.DomainRule{{Domain: "www.c.com", Action: api.DomainActionBlock}}, "0,1,2,3,4,5,6", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			req := web("q")

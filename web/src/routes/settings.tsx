@@ -24,7 +24,7 @@ import { BangsSection } from "../components/bangs-section";
 import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
-import type { DomainAction, Prefs } from "../gen/api";
+import type { DomainAction } from "../gen/api";
 import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
 import {
   setDensity,
@@ -36,8 +36,9 @@ import {
 } from "../lib/device";
 import { Select } from "../components/select";
 import { RULE_ACTIONS } from "../lib/site-rules";
+import { domainInput } from "../lib/site-tags";
 import { SiteTagsSettings } from "../components/site-tags-settings";
-import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
+import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs, type PrefsPatch } from "../lib/queries";
 
 const SECTIONS = [
   { id: "appearance", label: "Appearance" },
@@ -319,7 +320,11 @@ function SearchSection() {
   const { data, isError } = useQuery(prefsQuery);
   const prefs = data ?? DEFAULT_PREFS;
   const mutation = useUpdatePrefs();
-  const update = (patch: Partial<Prefs>) => mutation.mutate({ ...prefs, ...patch });
+  const [lastPatch, setLastPatch] = useState<PrefsPatch | null>(null);
+  const update = (patch: PrefsPatch) => {
+    setLastPatch(patch);
+    mutation.mutate(patch);
+  };
 
   // Never let edits made before the real values load overwrite them with defaults.
   if (!data) {
@@ -344,7 +349,7 @@ function SearchSection() {
           <SaveStatus
             state={mutation.status}
             savedAt={mutation.submittedAt}
-            onRetry={() => mutation.variables && mutation.mutate(mutation.variables)}
+            onRetry={() => lastPatch && mutation.mutate(lastPatch)}
           />
         )
       }
@@ -512,7 +517,7 @@ function DomainsSection() {
             <Select
               label={`Action for ${r.domain}`}
               value={r.action}
-              onChange={(action) => change.mutate({ domain: r.domain, action })}
+              onChange={(action) => change.mutate({ domain: domainInput(r.domain), action })}
               items={RULE_ACTIONS}
             />
             <button

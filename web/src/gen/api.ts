@@ -124,6 +124,12 @@ export interface Result {
    */
   originalIndex?: number /* int */;
   /**
+   * PaywallCheck is a short-lived opaque handle issued by the search handler
+   * for eligible Web/News rows when per-article paywall checking is enabled.
+   * Never stored in the shared search cache.
+   */
+  paywallCheck?: string;
+  /**
    * Image is set when Kind is "image".
    */
   image?: ImageInfo;
@@ -227,6 +233,30 @@ export interface Prefs {
    * on. Every list is off by default.
    */
   tagLists: string[];
+  /**
+   * ArticlePaywallCheck controls opt-in per-article paywall metadata checks
+   * ("off", "news", or "web_and_news"). Off by default.
+   */
+  articlePaywallCheck: ArticlePaywallCheck;
+}
+/**
+ * ArticlePaywallCheck controls which verticals run opt-in per-article paywall checks.
+ */
+export type ArticlePaywallCheck = string;
+export const ArticlePaywallCheckOff: ArticlePaywallCheck = "off";
+export const ArticlePaywallCheckNews: ArticlePaywallCheck = "news";
+export const ArticlePaywallCheckWebAndNews: ArticlePaywallCheck = "web_and_news";
+/**
+ * PaywallChecksRequest is the body of POST /api/paywall-checks.
+ */
+export interface PaywallChecksRequest {
+  handles: string[];
+}
+/**
+ * PaywallChecksResponse lists submitted handles whose articles declare restricted access.
+ */
+export interface PaywallChecksResponse {
+  restricted: string[];
 }
 export type DomainTag = string;
 export const DomainTagPaywall: DomainTag = "paywall";

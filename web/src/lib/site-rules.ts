@@ -18,6 +18,8 @@ import type {
 import { createDomainRule, deleteDomainRule, listDomainRules, putDomainTags } from "./api";
 import { invalidateResults } from "./ai";
 import {
+  canonicalHost,
+  domainInput,
   dismissalDomain,
   domainTagsQuery,
   resultTags,
@@ -43,9 +45,12 @@ export const domainRulesQuery = queryOptions({
 });
 
 export function matchingRule(host: string, rules: DomainRule[] | Map<string, DomainRule>) {
-  const byDomain = rules instanceof Map ? rules : new Map(rules.map((r) => [r.domain, r]));
+  const byDomain =
+    rules instanceof Map
+      ? new Map([...rules].map(([d, r]) => [canonicalHost(d), r]))
+      : new Map(rules.map((r) => [canonicalHost(r.domain), r]));
   for (
-    let domain = host;
+    let domain = canonicalHost(host);
     domain;
     domain = domain.includes(".") ? domain.slice(domain.indexOf(".") + 1) : ""
   ) {
@@ -55,7 +60,14 @@ export function matchingRule(host: string, rules: DomainRule[] | Map<string, Dom
 }
 
 function affected(result: Result, domain: string) {
-  return result.kind !== "place" && (result.host === domain || result.host.endsWith(`.${domain}`));
+  const host = canonicalHost(result.host);
+  const target = canonicalHost(domain);
+  return (
+    result.kind !== "place" &&
+    host !== "" &&
+    target !== "" &&
+    (host === target || host.endsWith(`.${target}`))
+  );
 }
 
 /** Use the provider page positions, even when the visible page is already ranked. */
@@ -66,7 +78,7 @@ function preview(
   sites: DomainTags[],
   effects: Record<DomainTag, TagEffect>,
 ): Result[] {
-  const byDomain = new Map(rules.map((r) => [r.domain, r]));
+  const byDomain = new Map(rules.map((r) => [canonicalHost(r.domain), r]));
   return results
     .map((result) => {
       if (!affected(result, domain)) return result;
@@ -177,15 +189,17 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
     mutationFn: async (change: Change) => {
       if (change.tags !== undefined)
         return putDomainTags({
-          domain: change.domain,
+          domain: domainInput(change.domain),
           tags: change.tags,
           dismissed: change.dismissed ?? [],
         });
-      if (change.action) return createDomainRule({ domain: change.domain, action: change.action });
+      if (change.action)
+        return createDomainRule({ domain: domainInput(change.domain), action: change.action });
       if (change.previous) await deleteDomainRule(change.previous.id);
     },
     onMutate: async (change) => {
       await qc.cancelQueries({ queryKey: ["search"] });
+      await qc.cancelQueries({ queryKey: ["paywall-checks"] });
       await qc.cancelQueries({ queryKey: domainRulesQuery.queryKey });
       await qc.cancelQueries({ queryKey: domainTagsQuery.queryKey });
       const previousRules = qc.getQueryData(domainRulesQuery.queryKey) ?? [];
@@ -197,14 +211,15 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
         activeVisit.current === change.visit && knownHidden.current?.revision === revision
           ? knownHidden.current?.pages
           : undefined;
+      const changeDomain = canonicalHost(change.domain);
       const next =
         change.tags !== undefined
           ? previousRules
-          : previousRules.filter((r) => r.domain !== change.domain);
+          : previousRules.filter((r) => canonicalHost(r.domain) !== changeDomain);
       if (change.tags === undefined && change.action)
         next.push({
           id: change.previous?.id ?? -1,
-          domain: change.domain,
+          domain: changeDomain,
           action: change.action,
           createdAt: "",
         });
@@ -212,10 +227,10 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
       const nextSites =
         change.tags === undefined
           ? previousSites
-          : previousSites.filter((s) => s.domain !== change.domain);
+          : previousSites.filter((s) => canonicalHost(s.domain) !== changeDomain);
       if (change.tags?.length || change.dismissed?.length)
         nextSites.push({
-          domain: change.domain,
+          domain: changeDomain,
           tags: change.tags ?? [],
           dismissed: change.dismissed ?? [],
         });
@@ -289,17 +304,20 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
     },
     onSuccess: (saved, change) => {
       if (saved && "tags" in saved) {
+        const savedDomain = canonicalHost(saved.domain);
         qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) => [
-          ...current.filter((s) => s.domain !== saved.domain),
+          ...current.filter((s) => canonicalHost(s.domain) !== savedDomain),
           ...(saved.tags.length || saved.dismissed.length ? [saved] : []),
         ]);
         invalidateResults(qc);
         return;
       }
+      const changeDomain = canonicalHost(change.domain);
+      const savedDomain = saved ? canonicalHost(saved.domain) : "";
       qc.setQueryData<DomainRule[]>(domainRulesQuery.queryKey, (current = []) =>
         saved
-          ? [...current.filter((r) => r.domain !== saved.domain), saved]
-          : current.filter((r) => r.domain !== change.domain),
+          ? [...current.filter((r) => canonicalHost(r.domain) !== savedDomain), saved]
+          : current.filter((r) => canonicalHost(r.domain) !== changeDomain),
       );
       invalidateResults(qc);
     },
@@ -316,29 +334,49 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
       // dismissed one removes the dismissal when that is enough to bring it
       // back; otherwise (another dismissal, or the owner's opposite tag) the
       // owner's own tag on this host is set, which beats both.
-      const at = (domain: string, from = sites) =>
-        from.find((s) => s.domain === domain) ?? { domain, tags: [], dismissed: [] };
+      const hostKey = canonicalHost(result.host);
+      const at = (domain: string, from = sites) => {
+        const key = canonicalHost(domain);
+        return (
+          from.find((s) => canonicalHost(s.domain) === key) ?? {
+            domain: key,
+            tags: [],
+            dismissed: [],
+          }
+        );
+      };
       const shown = (from: DomainTags[]) =>
-        at(result.host, from).tags.includes(tag) ||
+        at(hostKey, from).tags.includes(tag) ||
         resultTags(result, from).listTags.some((t) => t.tag === tag);
-      const own = at(result.host).tags.includes(tag);
+      const own = at(hostKey).tags.includes(tag);
       const listed = own
         ? undefined
         : resultTags(result, sites).listTags.find((t) => t.tag === tag);
-      const restored = dismissalDomain(result.host, tag, sites);
+      const restored = dismissalDomain(hostKey, tag, sites);
       let next: DomainTags;
       if (listed) {
         const site = at(listed.domain);
-        next = { ...site, dismissed: [...site.dismissed, tag] };
+        next = {
+          ...site,
+          domain: canonicalHost(site.domain),
+          dismissed: [...site.dismissed, tag],
+        };
       } else {
         const site = restored && !own ? at(restored) : undefined;
-        const restore = site && { ...site, dismissed: site.dismissed.filter((t) => t !== tag) };
-        if (restore && shown([...sites.filter((s) => s.domain !== restore.domain), restore])) {
+        const restore = site && {
+          ...site,
+          domain: canonicalHost(site.domain),
+          dismissed: site.dismissed.filter((t) => t !== tag),
+        };
+        if (
+          restore &&
+          shown([...sites.filter((s) => canonicalHost(s.domain) !== restore.domain), restore])
+        ) {
           next = restore;
         } else {
-          const host = at(result.host);
+          const host = at(hostKey);
           next = {
-            domain: result.host,
+            domain: hostKey,
             tags: toggleTag(host.tags, tag),
             dismissed: host.dismissed.filter((t) => t !== tag),
           };
@@ -351,7 +389,7 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
       // Removing the owner's tag can leave a list's tag showing.
       const label = SITE_TAGS.find((t) => t.value === tag)?.label;
       const outcome =
-        own && shown([...sites.filter((s) => s.domain !== domain), next])
+        own && shown([...sites.filter((s) => canonicalHost(s.domain) !== domain), next])
           ? `Removed your ${label} tag, but a list still tags ${result.host}`
           : undefined;
       if (rulesQuery.data && tagsQuery.data)
@@ -369,12 +407,14 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
         });
     },
     change: (host: string, action?: DomainAction) => {
-      const domain = action ? host : (matchingRule(host, rules)?.domain ?? host);
+      const norm = canonicalHost(host);
+      const domain = action ? norm : (matchingRule(norm, rules)?.domain ?? norm);
+      const domainKey = canonicalHost(domain);
       if (rulesQuery.data)
         mutation.mutate({
-          domain,
+          domain: domainKey,
           action,
-          previous: rules.find((r) => r.domain === domain),
+          previous: rules.find((r) => canonicalHost(r.domain) === domainKey),
           searchKey,
           identity: searchIdentity,
           visit: visit.number,
@@ -385,9 +425,9 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
       const change = notice?.change;
       if (change)
         mutation.mutate({
-          domain: change.domain,
+          domain: canonicalHost(change.domain),
           action: change.previous?.action,
-          previous: rules.find((r) => r.domain === change.domain),
+          previous: rules.find((r) => canonicalHost(r.domain) === canonicalHost(change.domain)),
           undo: true,
           searchKey: change.searchKey,
           identity: change.identity,

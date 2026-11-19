@@ -56,7 +56,10 @@ vi.mock("../lib/api", async (importOriginal) => ({
   ),
   putDomainTags: vi.fn(),
   listDomainRules: () => new Promise(() => {}),
-  putPrefs: vi.fn(async (prefs: import("../gen/api").Prefs) => prefs),
+  putPrefs: vi.fn(async (prefs: import("../lib/api").PrefsUpdate) => ({
+    articlePaywallCheck: "off",
+    ...prefs,
+  })),
   fetchSearch: vi.fn(),
   deleteDomainRule: vi.fn(() => Promise.reject(new Error("offline"))),
   deleteCustomBang: vi.fn(() => Promise.reject(new Error("offline"))),
@@ -70,7 +73,7 @@ beforeEach(() => {
   vi.mocked(fetchSearch).mockReset();
   vi.mocked(putPrefs)
     .mockReset()
-    .mockImplementation(async (p) => p);
+    .mockImplementation(async (p) => ({ ...DEFAULT_PREFS, ...p }));
   localStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -396,6 +399,13 @@ test("search tabs show locked Web and save the hidden set", async () => {
 });
 
 test("site rules can be added with an action, changed and removed", async () => {
+  qc.setQueryData(
+    ["domain-rules"],
+    [
+      { id: 1, domain: "example.com", action: "block" },
+      { id: 3, domain: "www.publisher.example", action: "block" },
+    ],
+  );
   vi.mocked(createDomainRule).mockImplementation(async (r) => ({ ...r, id: 2, createdAt: "" }));
   vi.mocked(deleteDomainRule).mockResolvedValue();
   await render();
@@ -437,6 +447,11 @@ test("site rules can be added with an action, changed and removed", async () => 
     { domain: "example.com", action: "pin" },
     expect.anything(),
   );
+  await select("Action for www.publisher.example", "Pin");
+  expect(createDomainRule).toHaveBeenCalledWith(
+    { domain: "www.www.publisher.example", action: "pin" },
+    expect.anything(),
+  );
   await act(async () =>
     container
       .querySelector<HTMLButtonElement>('[aria-label="Remove rule for example.com"]')!
@@ -453,10 +468,7 @@ test("places preference saves and turns off through the normal prefs mutation", 
       .querySelector<HTMLButtonElement>('button[aria-label="Show places for local searches"]')!
       .click(),
   );
-  expect(vi.mocked(putPrefs)).toHaveBeenCalledWith(
-    expect.objectContaining({ placesInWeb: false }),
-    expect.anything(),
-  );
+  expect(vi.mocked(putPrefs)).toHaveBeenCalledWith(expect.objectContaining({ placesInWeb: false }));
   expect(qc.getQueryData(prefsQuery.queryKey)).toMatchObject({ placesInWeb: false });
 });
 
@@ -603,14 +615,10 @@ test("reputation lists are off by default and switch individually", async () => 
   await act(async () => toggle().click());
   expect(putPrefs).toHaveBeenLastCalledWith(
     expect.objectContaining({ tagLists: ["wikipedia-rsp"] }),
-    expect.anything(),
   );
   expect(toggle().getAttribute("aria-checked")).toBe("true");
   await act(async () => toggle().click());
-  expect(putPrefs).toHaveBeenLastCalledWith(
-    expect.objectContaining({ tagLists: [] }),
-    expect.anything(),
-  );
+  expect(putPrefs).toHaveBeenLastCalledWith(expect.objectContaining({ tagLists: [] }));
   vi.mocked(putPrefs).mockRejectedValueOnce(new Error("offline"));
   await act(async () => toggle().click());
   expect(container.textContent).toContain("Couldn't save lists.");
@@ -703,7 +711,7 @@ test("home area searches only on Find, limits matches, saves and clears with res
     countryCode: "be",
     country: "Belgium",
   });
-  await act(async () => finish(saved));
+  await act(async () => finish({ ...DEFAULT_PREFS, ...saved }));
   expect(container.textContent).toContain("Saved");
   expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.homeArea?.label).toBe("Ghent");
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["search"], type: "inactive" });
@@ -789,3 +797,364 @@ test.each(["street", "city"])(
     expect(fetchSearch).toHaveBeenCalledOnce();
   },
 );
+
+test("article paywall checks setting saves, enables paywall dismissal, and rolls back on failure", async () => {
+  qc.setQueryData(["domain-tags"], []);
+  qc.setQueryData(["paywall-checks", "h1"], { restricted: ["h1"] });
+  await render();
+
+  const trigger = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Check articles for paywalls"]',
+  )!;
+  expect(trigger.textContent).toContain("Off");
+  expect(container.textContent).toContain("up to three eligible result links per page");
+
+  let finishSave!: (p: Prefs) => void;
+  vi.mocked(putPrefs).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+
+  await act(async () => trigger.click());
+  const newsOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (o) => o.textContent === "News only",
+  )!;
+  await act(async () => newsOpt.click());
+  expect(container.textContent).toContain("Saving…");
+
+  await act(async () =>
+    finishSave({ ...DEFAULT_PREFS, favicons: false, articlePaywallCheck: "news" }),
+  );
+  expect(putPrefs).toHaveBeenLastCalledWith(
+    expect.objectContaining({ articlePaywallCheck: "news" }),
+  );
+  expect(qc.getQueryData(["paywall-checks", "h1"])).toBeUndefined();
+  expect(container.textContent).toContain("Saved");
+
+  // Turning paywall checks on exposes "No paywall" dismissal even without BPC enabled.
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Tag for new site"]')!.click(),
+  );
+  expect([...document.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toContain(
+    "No paywall",
+  );
+  // Close the tag dropdown before opening the paywall check dropdown.
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Tag for new site"]')!.click(),
+  );
+
+  // Failed save restores the persisted value and reports an error.
+  vi.mocked(putPrefs).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => trigger.click());
+  const bothOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (o) => o.textContent === "Web and News",
+  )!;
+  await act(async () => bothOpt.click());
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("news");
+  expect(trigger.textContent).toContain("News only");
+  expect(container.textContent).toContain("Couldn't save article paywall checks.");
+});
+
+test("overlapping paywall preference saves serialize and cannot undo a later opt-out", async () => {
+  qc.setQueryData(["domain-tags"], []);
+  await render();
+
+  const trigger = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Check articles for paywalls"]',
+  )!;
+  let resolveFirst!: (p: Prefs) => void;
+  let resolveSecond!: (p: Prefs) => void;
+  vi.mocked(putPrefs)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+    );
+
+  // Rapidly switch Off -> News only -> Off while the first save is pending.
+  await act(async () => trigger.click());
+  const pick = (label: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (o) => o.textContent === label,
+    )!;
+  await act(async () => pick("News only").click());
+  await act(async () => trigger.click());
+  await act(async () => pick("Off").click());
+
+  // Second save waits behind the first (serialized scope), and optimistic state is Off.
+  expect(putPrefs).toHaveBeenCalledTimes(1);
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("off");
+
+  // Even when the first save resolves with "news", it must not overwrite "off".
+  await act(async () =>
+    resolveFirst({ ...DEFAULT_PREFS, favicons: false, articlePaywallCheck: "news" }),
+  );
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("off");
+  expect(putPrefs).toHaveBeenCalledTimes(2);
+  expect(putPrefs).toHaveBeenLastCalledWith(
+    expect.objectContaining({ articlePaywallCheck: "off" }),
+  );
+
+  await act(async () =>
+    resolveSecond({ ...DEFAULT_PREFS, favicons: false, articlePaywallCheck: "off" }),
+  );
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("off");
+  expect(trigger.textContent).toContain("Off");
+});
+
+test("an unrelated queued save immediately reflects a pending and confirmed opt-out", async () => {
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, articlePaywallCheck: "news" });
+  qc.setQueryData(["domain-tags"], []);
+  await render();
+  const trigger = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Check articles for paywalls"]',
+  )!;
+  const favicons = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Show site icons"]',
+  )!;
+  let resolveOptOut!: (p: Prefs) => void;
+  let resolveFavicons!: (p: Prefs) => void;
+  vi.mocked(putPrefs)
+    .mockImplementationOnce(() => new Promise((resolve) => (resolveOptOut = resolve)))
+    .mockImplementationOnce(() => new Promise((resolve) => (resolveFavicons = resolve)));
+
+  await act(async () => trigger.click());
+  const off = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (o) => o.textContent === "Off",
+  )!;
+  await act(async () => {
+    off.click();
+    favicons.click();
+  });
+  expect(trigger.textContent).toContain("Off");
+  expect(putPrefs).toHaveBeenCalledTimes(1);
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.favicons).toBe(false);
+
+  await act(async () => resolveOptOut({ ...DEFAULT_PREFS, articlePaywallCheck: "off" }));
+  expect(trigger.textContent).toContain("Off");
+  expect(putPrefs).toHaveBeenCalledTimes(2);
+  const faviconPayload = vi.mocked(putPrefs).mock.calls[1][0];
+  expect(faviconPayload).not.toHaveProperty("articlePaywallCheck");
+  expect(faviconPayload.favicons).toBe(false);
+  await act(async () =>
+    resolveFavicons({ ...DEFAULT_PREFS, ...faviconPayload, articlePaywallCheck: "off" }),
+  );
+  expect(trigger.textContent).toContain("Off");
+});
+
+test("two consecutive failed paywall saves restore the server-confirmed value and unrelated saves omit paywall pref", async () => {
+  qc.setQueryData(["domain-tags"], []);
+  await render();
+
+  const trigger = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Check articles for paywalls"]',
+  )!;
+  let rejectFirst!: (err: Error) => void;
+  let rejectSecond!: (err: Error) => void;
+  vi.mocked(putPrefs)
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectFirst = reject;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSecond = reject;
+        }),
+    );
+
+  const pick = (label: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (o) => o.textContent === label,
+    )!;
+  await act(async () => trigger.click());
+  await act(async () => pick("News only").click());
+  await act(async () => trigger.click());
+  await act(async () => pick("Web and News").click());
+
+  await act(async () => rejectFirst(new Error("offline")));
+  await act(async () => rejectSecond(new Error("offline")));
+  // Must roll back to the server-confirmed "off", not the first failed optimistic "news".
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("off");
+  expect(trigger.textContent).toContain("Off");
+
+  // Unrelated preference save (e.g. toggling Places in Web) must omit articlePaywallCheck
+  // so a stale device cannot re-enable checks turned off on another device.
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    favicons: false,
+    articlePaywallCheck: "news",
+  });
+  await render();
+  vi.mocked(putPrefs).mockImplementationOnce(async (p) => ({
+    ...DEFAULT_PREFS,
+    ...p,
+    articlePaywallCheck: "off", // server reports opt-out from another device
+  }));
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Show places for local searches"]')!
+      .click(),
+  );
+  const sentPayload = vi.mocked(putPrefs).mock.calls.at(-1)![0];
+  expect("articlePaywallCheck" in sentPayload).toBe(false);
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("off");
+
+  // Retrying a failed Search preference save after opting out of paywall checks
+  // must merge only the edited Search field over current prefs, never re-sending "news".
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    favicons: false,
+    articlePaywallCheck: "news",
+  });
+  await render();
+  vi.mocked(putPrefs).mockRejectedValueOnce(new Error("offline"));
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Show places for local searches"]')!
+      .click(),
+  );
+  // Now opt out in Site Tags before clicking Retry in Search.
+  vi.mocked(putPrefs).mockImplementationOnce(async (p) => ({ ...DEFAULT_PREFS, ...p }));
+  await act(async () => trigger.click());
+  await act(async () => pick("Off").click());
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("off");
+
+  vi.mocked(putPrefs).mockImplementationOnce(async (p) => ({
+    ...DEFAULT_PREFS,
+    ...p,
+    articlePaywallCheck: "off",
+  }));
+  const searchRetry = [...container.querySelectorAll<HTMLButtonElement>("#search button")].find(
+    (b) => b.textContent === "Retry",
+  )!;
+  await act(async () => searchRetry.click());
+  const retryPayload = vi.mocked(putPrefs).mock.calls.at(-1)![0];
+  expect(retryPayload.placesInWeb).toBe(false);
+  expect("articlePaywallCheck" in retryPayload).toBe(false);
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("off");
+});
+
+test("back-to-back unrelated saves and overlapping failed opt-out preserve server paywall policy and error state", async () => {
+  qc.setQueryData(["domain-tags"], []);
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    favicons: true,
+    placesInWeb: true,
+    articlePaywallCheck: "news",
+  });
+  await render();
+
+  // Sol R4 P2 repro: two unrelated saves queued back-to-back before re-render where the
+  // first gets "off" from another device must never include articlePaywallCheck in either PUT.
+  let resolveFirst!: (p: Prefs) => void;
+  let resolveSecond!: (p: Prefs) => void;
+  vi.mocked(putPrefs)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+    );
+
+  const faviconsSwitch = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Show site icons"]',
+  )!;
+  const placesSwitch = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Show places for local searches"]',
+  )!;
+  await act(async () => {
+    faviconsSwitch.click();
+    placesSwitch.click();
+  });
+
+  const firstPayload = vi.mocked(putPrefs).mock.calls.at(-1)![0];
+  expect("articlePaywallCheck" in firstPayload).toBe(false);
+  expect(firstPayload.favicons).toBe(false);
+
+  await act(async () =>
+    resolveFirst({
+      ...DEFAULT_PREFS,
+      ...firstPayload,
+      articlePaywallCheck: "off",
+    }),
+  );
+
+  const secondPayload = vi.mocked(putPrefs).mock.calls.at(-1)![0];
+  expect("articlePaywallCheck" in secondPayload).toBe(false);
+  expect(secondPayload.favicons).toBe(false);
+  expect(secondPayload.placesInWeb).toBe(false);
+
+  await act(async () =>
+    resolveSecond({
+      ...DEFAULT_PREFS,
+      ...secondPayload,
+      articlePaywallCheck: "off",
+    }),
+  );
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("off");
+
+  // Opus R4 minor: failed paywall opt-out overlapping a succeeding tag-effect save keeps
+  // the paywall error visible and restores server-confirmed "news".
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    favicons: true,
+    placesInWeb: true,
+    articlePaywallCheck: "news",
+  });
+  await render();
+
+  let rejectPaywall!: (err: Error) => void;
+  vi.mocked(putPrefs)
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectPaywall = reject;
+        }),
+    )
+    .mockImplementationOnce(async (p) => ({
+      ...DEFAULT_PREFS,
+      ...p,
+      articlePaywallCheck: "news",
+    }));
+
+  const paywallTrigger = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Check articles for paywalls"]',
+  )!;
+  const effectTrigger = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Paywall effect"]',
+  )!;
+  const pick = (label: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (o) => o.textContent === label,
+    )!;
+
+  await act(async () => paywallTrigger.click());
+  await act(async () => pick("Off").click());
+  await act(async () => effectTrigger.click());
+  await act(async () => pick("Lower").click());
+
+  await act(async () => rejectPaywall(new Error("offline")));
+
+  expect(qc.getQueryData<Prefs>(prefsQuery.queryKey)?.articlePaywallCheck).toBe("news");
+  expect(paywallTrigger.textContent).toContain("News only");
+  expect(container.textContent).toContain("Couldn't save article paywall checks.");
+  expect(container.textContent).toContain("Saved");
+});

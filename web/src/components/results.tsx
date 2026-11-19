@@ -20,12 +20,14 @@ export function ResultItem({
   favicons,
   newTab,
   news = false,
+  restricted = false,
 }: {
   result: Result;
   query: string;
   favicons: boolean;
   newTab: boolean;
   news?: boolean;
+  restricted?: boolean;
 }) {
   const [showSources, setShowSources] = useState(false);
   const sourcesId = useId();
@@ -54,11 +56,15 @@ export function ResultItem({
             result={result}
             favicons={favicons}
             publisher={news ? result.publisher : undefined}
+            restricted={restricted}
+            restrictedAfterDetails={news}
             details={
               news
                 ? published && <MetadataDetail>{published}</MetadataDetail>
                 : path && (
-                    <span className="min-w-[min(4rem,100%)] flex-1 truncate text-muted">
+                    <span
+                      className={`${result.paywallCheck || restricted ? "min-w-0" : "min-w-[min(4rem,100%)]"} flex-1 truncate text-muted`}
+                    >
                       {path}
                     </span>
                   )

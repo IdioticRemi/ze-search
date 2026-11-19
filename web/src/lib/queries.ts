@@ -6,15 +6,19 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from "@tanstack/react-query";
-import type { Prefs, SearchResponse } from "../gen/api";
+import type { ArticlePaywallCheck, Prefs, SearchResponse } from "../gen/api";
+import type { VerticalId } from "./verticals";
 import {
   ApiError,
+  checkPaywalls,
   fetchSearch,
   getPrefs,
   getRates,
   listLenses,
   putPrefs,
+  type PrefsUpdate,
   type SearchParams,
 } from "./api";
 
@@ -33,6 +37,7 @@ export const DEFAULT_PREFS: Prefs = {
   aiOnQuestion: true,
   tagEffects: DEFAULT_TAG_EFFECTS,
   tagLists: [],
+  articlePaywallCheck: "off",
   currencyRates: true,
   placesInWeb: true,
 };
@@ -125,24 +130,86 @@ export function usePrefs(): Prefs {
   return useQuery(prefsQuery).data ?? DEFAULT_PREFS;
 }
 
-/** Optimistic preference update with rollback on failure. */
+export type PrefsPatch = Partial<Prefs>;
+
+function applyPrefsPatch(base: Prefs, patch: PrefsPatch): Prefs {
+  return {
+    ...base,
+    ...patch,
+    tagEffects: patch.tagEffects ? { ...base.tagEffects, ...patch.tagEffects } : base.tagEffects,
+  };
+}
+
+type PrefsWriteState = {
+  confirmed: Prefs;
+  pending: Map<symbol, PrefsPatch>;
+};
+
+const prefsWrites = new WeakMap<QueryClient, PrefsWriteState>();
+
+function getPrefsWriteState(qc: QueryClient): PrefsWriteState {
+  let st = prefsWrites.get(qc);
+  if (!st) {
+    st = { confirmed: DEFAULT_PREFS, pending: new Map() };
+    prefsWrites.set(qc, st);
+  }
+  return st;
+}
+
+function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
+  let visible = st.confirmed;
+  for (const patch of st.pending.values()) visible = applyPrefsPatch(visible, patch);
+  qc.setQueryData(prefsQuery.queryKey, visible);
+}
+
+/**
+ * Serialized optimistic preference update with server-confirmed rollback and
+ * cross-device opt-out preservation (articlePaywallCheck is only included when
+ * explicitly patched, so unrelated saves on another device cannot re-enable checks).
+ */
 export function useUpdatePrefs() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: putPrefs,
-    onMutate: async (next) => {
-      await qc.cancelQueries({ queryKey: prefsQuery.queryKey });
-      const prev = qc.getQueryData(prefsQuery.queryKey);
-      qc.setQueryData(prefsQuery.queryKey, next);
-      return { prev };
+    scope: { id: "prefs" },
+    mutationFn: (patch: PrefsPatch) => {
+      const st = getPrefsWriteState(qc);
+      const next = applyPrefsPatch(st.confirmed, patch);
+      if (patch.articlePaywallCheck !== undefined) {
+        return putPrefs(next);
+      }
+      const { articlePaywallCheck: _, ...withoutPaywall } = next;
+      const payload: PrefsUpdate = withoutPaywall;
+      return putPrefs(payload);
     },
-    onError: (_err, _next, ctx) => {
-      if (ctx?.prev) qc.setQueryData(prefsQuery.queryKey, ctx.prev);
+    onMutate: async (patch) => {
+      const st = getPrefsWriteState(qc);
+      const cancelPrefs = qc.cancelQueries({ queryKey: prefsQuery.queryKey });
+      if (st.pending.size === 0) {
+        st.confirmed = qc.getQueryData(prefsQuery.queryKey) ?? DEFAULT_PREFS;
+      }
+      const key = Symbol();
+      st.pending.set(key, patch);
+      showPendingPrefs(qc, st);
+      if (patch.articlePaywallCheck !== undefined) {
+        await qc.cancelQueries({ queryKey: ["paywall-checks"] });
+      }
+      await cancelPrefs;
+      return key;
     },
-    onSuccess: (saved) => {
-      qc.setQueryData(prefsQuery.queryKey, saved);
-      // Safe search / language change results.
-      invalidateResults(qc);
+    onSettled: (saved, _err, patch, key) => {
+      const st = getPrefsWriteState(qc);
+      if (key !== undefined) st.pending.delete(key);
+      if (saved) {
+        st.confirmed = {
+          ...saved,
+          articlePaywallCheck:
+            saved.articlePaywallCheck ??
+            patch.articlePaywallCheck ??
+            st.confirmed.articlePaywallCheck,
+        };
+      }
+      showPendingPrefs(qc, st);
+      if (saved) invalidateResults(qc);
     },
   });
 }
@@ -154,3 +221,41 @@ export const ratesQuery = queryOptions({
   staleTime: 60 * 60_000,
   retry: false,
 });
+
+export function paywallCheckAllows(
+  mode: ArticlePaywallCheck | undefined,
+  vertical: VerticalId,
+): boolean {
+  if (mode === "news") return vertical === "news";
+  if (mode === "web_and_news") return vertical === "web" || vertical === "news";
+  return false;
+}
+
+/**
+ * Post-render per-article paywall check. Cached in browser memory for Back
+ * navigation (matching searchQuery's 30m gcTime), never auto-retried, and
+ * never refetched on focus, reconnect, remount, or failed search refreshes.
+ * Non-abort failures resolve cleanly to an empty verdict list so toggling
+ * `enabled` during a failed background refresh cannot replay a failed POST.
+ */
+export const paywallChecksQuery = (handles: string[]) =>
+  queryOptions({
+    queryKey: ["paywall-checks", ...handles],
+    queryFn: async ({ signal }) => {
+      try {
+        return await checkPaywalls(handles, signal);
+      } catch (err) {
+        if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          throw err;
+        }
+        return { restricted: [] };
+      }
+    },
+    staleTime: Infinity,
+    gcTime: 30 * 60_000,
+    retry: false,
+    retryOnMount: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: false,
+  });
