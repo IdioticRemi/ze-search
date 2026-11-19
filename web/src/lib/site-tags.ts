@@ -69,14 +69,39 @@ export function toggleTag(tags: DomainTag[], tag: DomainTag): DomainTag[] {
   return [...tags.filter((t) => t !== oppositeTag(tag)), tag];
 }
 
+/**
+ * Policy keys already have their first "www." removed by the server.
+ * Preserve any remaining label while normalizing IDNA and trailing dots.
+ */
+export function canonicalHost(host: string): string {
+  const trimmed = host.trim();
+  if (!trimmed) return "";
+  let normalized = trimmed.toLowerCase();
+  try {
+    // WHATWG URL applies UTS #46 IDNA (punycode + fullwidth dot mapping).
+    normalized = new URL(`https://${trimmed}`).hostname.toLowerCase();
+  } catch {
+    /* Fall back to basic normalization for invalid host strings. */
+  }
+  return normalized.replace(/\.$/, "");
+}
+
+/** Supply a stored key to an API that removes the first "www." from input. */
+export function domainInput(key: string): string {
+  return key.startsWith("www.") ? `www.${key}` : key;
+}
+
 export function matchingTags(
   host: string,
   sites: DomainTags[] | Map<string, DomainTag[]>,
 ): DomainTag[] {
-  const byDomain = sites instanceof Map ? sites : new Map(sites.map((s) => [s.domain, s.tags]));
+  const byDomain =
+    sites instanceof Map
+      ? new Map([...sites].map(([d, tags]) => [canonicalHost(d), tags]))
+      : new Map(sites.map((s) => [canonicalHost(s.domain), s.tags]));
   const tags = new Set<DomainTag>();
   for (
-    let domain = host;
+    let domain = canonicalHost(host);
     domain;
     domain = domain.includes(".") ? domain.slice(domain.indexOf(".") + 1) : ""
   ) {
@@ -107,10 +132,13 @@ export function resultTags(
   result: Pick<Result, "host" | "listTags">,
   sites: DomainTags[],
 ): { tags: DomainTag[]; listTags: ListTag[]; dismissed: ListTag[] } {
-  const owner = matchingTags(result.host, new Map(sites.map((s) => [s.domain, s.tags])));
+  const owner = matchingTags(
+    result.host,
+    new Map(sites.map((s) => [canonicalHost(s.domain), s.tags])),
+  );
   const dismissedTags = matchingTags(
     result.host,
-    new Map(sites.map((s) => [s.domain, s.dismissed])),
+    new Map(sites.map((s) => [canonicalHost(s.domain), s.dismissed])),
   );
   const all = new Set(owner);
   const listTags: ListTag[] = [];
@@ -133,10 +161,11 @@ export function resultTags(
 /** The domain (the host or a parent) whose dismissal suppresses this tag. */
 export function dismissalDomain(host: string, tag: DomainTag, sites: DomainTags[]) {
   for (
-    let domain = host;
+    let domain = canonicalHost(host);
     domain;
     domain = domain.includes(".") ? domain.slice(domain.indexOf(".") + 1) : ""
   ) {
-    if (sites.find((s) => s.domain === domain)?.dismissed.includes(tag)) return domain;
+    const site = sites.find((s) => canonicalHost(s.domain) === domain);
+    if (site?.dismissed.includes(tag)) return site.domain;
   }
 }

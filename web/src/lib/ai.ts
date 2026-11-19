@@ -62,10 +62,11 @@ export const aiEvidence = (results: Result[]) =>
 const answerKey = (url: string, model: string, evidence: string | undefined) =>
   ["ai", "answer", url, model, evidence] as const;
 
-/** Drops cached search results and AI answers (prefs, rules, providers or AI config changed). */
+/** Drops cached search results, paywall checks and AI answers (prefs, rules, providers or AI config changed). */
 export function invalidateResults(qc: QueryClient) {
   qc.removeQueries({ queryKey: ["search"], type: "inactive" });
   void qc.invalidateQueries({ queryKey: ["search"], type: "active" });
+  qc.removeQueries({ queryKey: ["paywall-checks"] });
   qc.removeQueries({ queryKey: ["ai", "answer"] });
 }
 

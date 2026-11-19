@@ -17,6 +17,7 @@ import type {
   DomainRuleInput,
   DomainTags,
   ErrorResponse,
+  PaywallChecksResponse,
   Prefs,
   Rates,
   SearchResponse,
@@ -115,6 +116,13 @@ export async function fetchSearch(p: SearchParams, signal?: AbortSignal): Promis
   return request<SearchResponse>(`/api/search?${searchQueryString(p)}`, { signal });
 }
 
+export const checkPaywalls = (handles: string[], signal?: AbortSignal) =>
+  request<PaywallChecksResponse>("/api/paywall-checks", {
+    method: "POST",
+    body: JSON.stringify({ handles }),
+    signal,
+  });
+
 export async function fetchSuggestions(q: string, signal?: AbortSignal): Promise<string[]> {
   const res = await request<[string, string[]]>(`/suggest?q=${encodeURIComponent(q)}`, { signal });
   return Array.isArray(res?.[1]) ? res[1] : [];
@@ -129,8 +137,12 @@ export const updateLens = (id: number, lens: LensInput) =>
   request<Lens>(`/api/lenses/${id}`, { method: "PUT", body: JSON.stringify(lens) });
 export const deleteLens = (id: number) => request<void>(`/api/lenses/${id}`, { method: "DELETE" });
 
+export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck"> & {
+  articlePaywallCheck?: Prefs["articlePaywallCheck"];
+};
+
 export const getPrefs = () => request<Prefs>("/api/prefs");
-export const putPrefs = (p: Prefs) =>
+export const putPrefs = (p: PrefsUpdate) =>
   request<Prefs>("/api/prefs", {
     method: "PUT",
     body: JSON.stringify({ ...p, homeArea: p.homeArea ?? null }),

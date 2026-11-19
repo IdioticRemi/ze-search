@@ -65,12 +65,12 @@ func TestPrefsFromOlderVersionsGetDefaults(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, t.TempDir())
 	defer s.Close()
-	for _, body := range []string{`{"safeSearch":1}`, `{"safeSearch":1,"tagEffects":{}}`, `{"safeSearch":1,"tagEffects":null}`, `{"safeSearch":1,"tagEffects":{"paywall":"hide"}}`, `{"safeSearch":1,"tagLists":null}`} {
+	for _, body := range []string{`{"safeSearch":1}`, `{"safeSearch":1,"tagEffects":{}}`, `{"safeSearch":1,"tagEffects":null}`, `{"safeSearch":1,"tagEffects":{"paywall":"hide"}}`, `{"safeSearch":1,"tagLists":null}`, `{"safeSearch":1,"articlePaywallCheck":""}`} {
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO prefs (user_id, data) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET data=excluded.data`, OwnerID, body); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := s.Prefs(ctx, OwnerID)
-		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || got.HomeArea != nil || got.TagLists == nil || len(got.TagLists) != 0 {
+		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || got.HomeArea != nil || got.TagLists == nil || len(got.TagLists) != 0 || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff {
 			t.Errorf("prefs = %+v", got)
 		}
 		wantPaywall := api.TagEffectLabel
@@ -227,5 +227,34 @@ func TestSettingsRoundTrip(t *testing.T) {
 	}
 	if err := s.Setting(ctx, "x", &v); err != nil || v.A != 7 {
 		t.Fatalf("got %+v %v", v, err)
+	}
+}
+
+func TestUpdatePrefsPreservesOmittedFieldsAtomically(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	defer s.Close()
+
+	initial := DefaultPrefs()
+	initial.TagLists = []string{"bpc-paywalls"}
+	initial.ArticlePaywallCheck = api.ArticlePaywallCheckOff
+	if err := s.SetPrefs(ctx, OwnerID, initial); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := DefaultPrefs()
+	stale.Favicons = false
+	stale.TagLists = []string{}
+	stale.ArticlePaywallCheck = api.ArticlePaywallCheckNews
+	saved, err := s.UpdatePrefs(ctx, OwnerID, stale, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Favicons || saved.ArticlePaywallCheck != api.ArticlePaywallCheckOff || !slices.Equal(saved.TagLists, []string{"bpc-paywalls"}) {
+		t.Fatalf("saved = %+v, want preserved tagLists and off paywall check", saved)
+	}
+	got, err := s.Prefs(ctx, OwnerID)
+	if err != nil || got.Favicons || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff {
+		t.Fatalf("stored prefs = %+v err=%v", got, err)
 	}
 }

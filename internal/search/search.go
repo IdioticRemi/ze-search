@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -300,23 +299,11 @@ func merge(lists [][]api.Result) []api.Result {
 	}
 }
 
-var oppositeTag = map[api.DomainTag]api.DomainTag{
-	api.DomainTagTrusted:    api.DomainTagUnreliable,
-	api.DomainTagUnreliable: api.DomainTagTrusted,
-}
-
 func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse {
 	if req.Vertical == "maps" {
 		return resp
 	}
-	rules := make(map[string]api.DomainAction, len(req.Rules))
-	for _, rule := range req.Rules {
-		rules[rule.Domain] = rule.Action
-	}
-	tags := make(map[string]api.DomainTags, len(req.Tags))
-	for _, site := range req.Tags {
-		tags[site.Domain] = site
-	}
+	policy := NewHostPolicy(req.Rules, req.Tags, req.TagEffects, req.Lists)
 	cp := *resp
 	cp.Hidden = 0
 	cp.Results = make([]api.Result, 0, len(resp.Results))
@@ -328,82 +315,13 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 	items := make([]ranked, 0, len(resp.Results))
 	for i, r := range resp.Results {
 		r.OriginalIndex = &i
-		var action api.DomainAction
-		var ruleDomain string
-		collected := map[api.DomainTag]bool{}
-		dismissed := map[api.DomainTag]bool{}
-		var listed []api.ListTag
-		matched := map[string]bool{} // per list: the longest match wins
-		// Walk from the host towards its parents: the longest match wins.
-		for host := r.Host; host != ""; {
-			if a, ok := rules[host]; ok && action == "" {
-				action = a
-				ruleDomain = host
-			}
-			for _, tag := range tags[host].Tags {
-				collected[tag] = true
-			}
-			for _, tag := range tags[host].Dismissed {
-				dismissed[tag] = true
-			}
-			for _, l := range req.Lists {
-				tag, ok := l.Tag(host)
-				if !ok || matched[l.Meta.ID] {
-					continue
-				}
-				matched[l.Meta.ID] = true
-				if !slices.ContainsFunc(listed, func(t api.ListTag) bool { return t.Tag == tag }) {
-					listed = append(listed, api.ListTag{Tag: tag, List: l.Meta.ID, Domain: host})
-				}
-			}
-			_, rest, ok := strings.Cut(host, ".")
-			if !ok {
-				break
-			}
-			host = rest
-		}
-		r.Rule = action
-		r.Tags = nil
+		res := policy.Resolve(r.Host)
+		r.Rule = res.Rule
+		r.Tags = res.Tags
 		// Every match is sent so the UI can re-apply the owner's rules when
 		// they change; web/src/lib/site-tags.ts resultTags mirrors this.
-		r.ListTags = listed
-		// The owner wins: their own tag, a dismissal on this domain or a
-		// parent, or the opposite tag (trusted vs unreliable) all drop a
-		// list's tag.
-		var listedSources map[api.DomainTag]string
-		if len(listed) != 0 {
-			listedSources = make(map[api.DomainTag]string, len(listed))
-		}
-		for _, t := range listed {
-			if !collected[t.Tag] && !dismissed[t.Tag] && !collected[oppositeTag[t.Tag]] {
-				collected[t.Tag] = true
-				listedSources[t.Tag] = t.List
-			}
-		}
-		strongest := 0
-		var strongestTag api.DomainTag
-		for _, tag := range []api.DomainTag{api.DomainTagPaywall, api.DomainTagConsentWall, api.DomainTagUnreliable, api.DomainTagTrusted} {
-			if !collected[tag] {
-				continue
-			}
-			r.Tags = append(r.Tags, tag)
-			effect := req.TagEffects[tag]
-			strength := map[api.TagEffect]int{api.TagEffectHide: 3, api.TagEffectLower: 2, api.TagEffectRaise: 1}[effect]
-			if strength > strongest {
-				strongest = strength
-				strongestTag = tag
-			}
-		}
-		if action == "" {
-			switch strongest {
-			case 3:
-				action = api.DomainActionBlock
-			case 2:
-				action = api.DomainActionLower
-			case 1:
-				action = api.DomainActionRaise
-			}
-		}
+		r.ListTags = res.ListTags
+		action := res.Effect
 		if r.Kind == api.ResultKindPlace {
 			action = ""
 			r.Rule = ""
@@ -424,12 +342,8 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 		r.EffectTag = ""
 		r.EffectSource = ""
 		if action != "" {
-			if r.Rule != "" {
-				r.EffectSource = ruleDomain
-			} else {
-				r.EffectTag = strongestTag
-				r.EffectSource = listedSources[strongestTag]
-			}
+			r.EffectTag = res.EffectTag
+			r.EffectSource = res.EffectSource
 		}
 		item := ranked{result: r, tier: 1, key: float64(i)}
 		switch action {

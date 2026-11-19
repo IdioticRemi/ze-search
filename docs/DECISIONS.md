@@ -331,3 +331,42 @@ Result menus and source disclosures use 44px targets on phones and coarse
 pointers. The controls borrow space from the row padding and stay clear of
 the title link, so compact rows keep their density and taps on the title open
 the result.
+
+## 2026-11-19: Opt-in per-article paywall checks via Schema.org JSON-LD
+
+This narrows the 2026-11-17 rule against fetching result pages for detection.
+Domain-level `Paywall` tags and bundled lists describe whole sites, whereas a
+newspaper often publishes subscriber investigations alongside free stories on
+the same domain.
+
+- **Opt-in with vertical scope:** `articlePaywallCheck` defaults to `off` for
+  new and upgraded profiles, with `news` and `web_and_news` options so News
+  checks do not force automatic outbound fetches on everyday Web searches.
+- **Per-article only, never feeds site rules:** Findings belong solely to the
+  checked URL and show a muted **Restricted access** label with a keyboard- and
+  touch-accessible explanation. They never write domain tags, mutate lists,
+  change ranking or hidden counts, or alter AI evidence. Existing `Paywall`
+  tags and `Paywall` dismissals skip checking and suppress the label.
+- **Server-issued opaque handles:** `/api/search` attaches short-lived random
+  handles (max 1,024 live, 5-minute TTL, bound to user, vertical, URL and
+  display rank) to at most the first three eligible HTTPS results on a copied
+  response, never in the shared search cache. `POST /api/paywall-checks`
+  accepts only handles, rechecks live scope, tags, dismissals and blocks, and
+  returns positives without ever accepting caller-supplied URLs.
+- **Hardened, bounded fetches:** Uses `internal/fetch` (public HTTPS port 443,
+  `Referer` stripped on redirects, at most one same-host/`www.` HTTPS redirect
+  with destination policy rechecked before following, 3-second timeout, 1 MiB
+  decoded HTML prefix read, `text/html` only, no cookies or search terms).
+- **Strict JSON-LD only:** Parses inline `script[type="application/ld+json"]`
+  blocks for `Article`, `NewsArticle` and `BlogPosting` matched to the checked
+  or final URL and checks `isAccessibleForFree` (`false` / `"false"`) directly
+  or on a direct `hasPart` `WebPageElement`. Truncated prefixes require a
+  closed `</script>` and an explicit URL match (no identifier-less fallback).
+  No keyword matching, banner heuristics or JavaScript execution.
+- **Kind to publishers and the home IP:** Process-wide non-blocking concurrency
+  caps (4 global, 1 per normalized host), in-flight URL coalescing on a
+  server-owned timeout, deterministic highest-ranked admission per host, and
+  in-memory LRU caching (1,024 URL digests: 1 hour for completed/deterministic
+  outcomes, 1 minute for transient 5xx/timeout/network errors, 10-minute host
+  cooldown on `403`/`429` honoring `Retry-After` up to 1 hour). Raw HTML is
+  discarded immediately; nothing is written to SQLite except the preference.

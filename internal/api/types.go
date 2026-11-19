@@ -109,6 +109,10 @@ type Result struct {
 	ListTags []ListTag `json:"listTags,omitempty"`
 	// OriginalIndex lets optimistic rule changes use the same page positions as the server.
 	OriginalIndex *int `json:"originalIndex,omitempty"`
+	// PaywallCheck is a short-lived opaque handle issued by the search handler
+	// for eligible Web/News rows when per-article paywall checking is enabled.
+	// Never stored in the shared search cache.
+	PaywallCheck string `json:"paywallCheck,omitempty"`
 	// Image is set when Kind is "image".
 	Image *ImageInfo `json:"image,omitempty"`
 	Place *PlaceInfo `json:"place,omitempty"`
@@ -199,6 +203,28 @@ type Prefs struct {
 	// TagLists are the ids of the bundled reputation lists the owner turned
 	// on. Every list is off by default.
 	TagLists []string `json:"tagLists"`
+	// ArticlePaywallCheck controls opt-in per-article paywall metadata checks
+	// ("off", "news", or "web_and_news"). Off by default.
+	ArticlePaywallCheck ArticlePaywallCheck `json:"articlePaywallCheck"`
+}
+
+// ArticlePaywallCheck controls which verticals run opt-in per-article paywall checks.
+type ArticlePaywallCheck string
+
+const (
+	ArticlePaywallCheckOff        ArticlePaywallCheck = "off"
+	ArticlePaywallCheckNews       ArticlePaywallCheck = "news"
+	ArticlePaywallCheckWebAndNews ArticlePaywallCheck = "web_and_news"
+)
+
+// PaywallChecksRequest is the body of POST /api/paywall-checks.
+type PaywallChecksRequest struct {
+	Handles []string `json:"handles"`
+}
+
+// PaywallChecksResponse lists submitted handles whose articles declare restricted access.
+type PaywallChecksResponse struct {
+	Restricted []string `json:"restricted"`
 }
 
 type DomainTag string

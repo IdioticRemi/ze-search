@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -30,7 +31,13 @@ const OwnerID int64 = 1
 var ErrNotFound = errors.New("not found")
 
 type Store struct {
-	db *sql.DB
+	db      *sql.DB
+	prefsMu sync.Mutex
+}
+
+type policyReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func Open(ctx context.Context, dataDir string) (*Store, error) {
@@ -183,14 +190,19 @@ func DefaultPrefs() api.Prefs {
 			api.DomainTagUnreliable: api.TagEffectLower, api.DomainTagTrusted: api.TagEffectRaise,
 		},
 		// Reputation lists are other people's judgements: all off until chosen.
-		TagLists: []string{},
+		TagLists:            []string{},
+		ArticlePaywallCheck: api.ArticlePaywallCheckOff,
 	}
 }
 
 func (s *Store) Prefs(ctx context.Context, userID int64) (api.Prefs, error) {
+	return readPrefs(ctx, s.db, userID)
+}
+
+func readPrefs(ctx context.Context, db policyReader, userID int64) (api.Prefs, error) {
 	p := DefaultPrefs()
 	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM prefs WHERE user_id = ?`, userID).Scan(&data)
+	err := db.QueryRowContext(ctx, `SELECT data FROM prefs WHERE user_id = ?`, userID).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -207,24 +219,69 @@ func (s *Store) Prefs(ctx context.Context, userID int64) (api.Prefs, error) {
 	if p.TagLists == nil {
 		p.TagLists = []string{}
 	}
+	switch p.ArticlePaywallCheck {
+	case api.ArticlePaywallCheckOff, api.ArticlePaywallCheckNews, api.ArticlePaywallCheckWebAndNews:
+	default:
+		p.ArticlePaywallCheck = api.ArticlePaywallCheckOff
+	}
 	return p, nil
 }
 
 func (s *Store) SetPrefs(ctx context.Context, userID int64, p api.Prefs) error {
+	_, err := s.UpdatePrefs(ctx, userID, p, false, false)
+	return err
+}
+
+// UpdatePrefs persists p atomically. When preserveTagLists or
+// preservePaywallCheck is true, those omitted fields are copied from the
+// latest stored row inside the same write transaction so concurrent or
+// cross-device updates cannot overwrite an opt-out.
+func (s *Store) UpdatePrefs(ctx context.Context, userID int64, p api.Prefs, preserveTagLists, preservePaywallCheck bool) (api.Prefs, error) {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return p, err
+	}
+	defer tx.Rollback()
+
+	if preserveTagLists || preservePaywallCheck {
+		current, err := readPrefs(ctx, tx, userID)
+		if err != nil {
+			return p, err
+		}
+		if preserveTagLists {
+			p.TagLists = current.TagLists
+		}
+		if preservePaywallCheck {
+			p.ArticlePaywallCheck = current.ArticlePaywallCheck
+		}
+	}
+
 	b, err := json.Marshal(p)
 	if err != nil {
-		return err
+		return p, err
 	}
-	_, err = s.db.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO prefs (user_id, data) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET data = excluded.data`,
-		userID, string(b))
-	return err
+		userID, string(b)); err != nil {
+		return p, err
+	}
+	if err := tx.Commit(); err != nil {
+		return p, err
+	}
+	return p, nil
 }
 
 // ---- domain rules ----
 
 func (s *Store) DomainRules(ctx context.Context, userID int64) ([]api.DomainRule, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return readDomainRules(ctx, s.db, userID)
+}
+
+func readDomainRules(ctx context.Context, db policyReader, userID int64) ([]api.DomainRule, error) {
+	rows, err := db.QueryContext(ctx,
 		`SELECT id, domain, action, created_at FROM domain_rules WHERE user_id = ? ORDER BY domain`, userID)
 	if err != nil {
 		return nil, err

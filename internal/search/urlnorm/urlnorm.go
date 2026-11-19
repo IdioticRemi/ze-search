@@ -9,7 +9,25 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"golang.org/x/net/idna"
 )
+
+// ASCIIHost normalizes IDNA and the trailing root dot while preserving the
+// exact hostname for fetches and any leading labels in stored policy keys.
+func ASCIIHost(host string) string {
+	host = strings.TrimSpace(host)
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii
+	}
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+// HostKey applies IDNA before removing the first www. label so equivalent
+// result hosts share deduplication, site policy and publisher fetch limits.
+func HostKey(host string) string {
+	return strings.TrimPrefix(ASCIIHost(host), "www.")
+}
 
 type Normalized struct {
 	// URL is the safe destination (http/https only), otherwise unchanged.
@@ -33,7 +51,7 @@ func Parse(raw string) (Normalized, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return Normalized{}, ErrUnsafe
 	}
-	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	host := HostKey(u.Hostname())
 
 	q := u.Query()
 	for k := range q {

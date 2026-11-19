@@ -8,7 +8,7 @@ import { useHiddenTabs } from "../lib/device";
 import { VERTICALS, supportsLens, type VerticalId } from "../lib/verticals";
 import { LensEmpty, SearchAllSites } from "../components/lens-state";
 import { VerticalTabs } from "../components/vertical-tabs";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Clock, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -37,6 +37,8 @@ import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
 import {
   lensesQuery,
+  paywallCheckAllows,
+  paywallChecksQuery,
   prefsQuery,
   ratesQuery,
   searchQuery,
@@ -45,6 +47,7 @@ import {
 } from "../lib/queries";
 import { searchRoute } from "../router";
 import { useSiteRules } from "../lib/site-rules";
+import { dismissalDomain } from "../lib/site-tags";
 import { SiteMenuProvider, SiteRuleNotice } from "../components/site-menu";
 
 const TIME_OPTIONS = [
@@ -62,7 +65,7 @@ function useResultKeys() {
       if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== "j" && e.key !== "k")) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
-      if (document.querySelector('dialog[open], [role="menu"]')) return;
+      if (document.querySelector('dialog[open], [role="menu"], [data-popup-open]')) return;
       const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-result-link]")];
       if (links.length === 0) return;
       e.preventDefault();
@@ -77,6 +80,7 @@ function useResultKeys() {
 }
 
 export function SearchPage() {
+  const qc = useQueryClient();
   const params = searchRoute.useSearch();
   const navigate = useNavigate();
   const prefs = usePrefs();
@@ -149,6 +153,33 @@ export function SearchPage() {
   }
   const infobox = web && info.key === decisionKey ? info.box : undefined;
   const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
+  const paywallAllowed =
+    (web || type === "news") && paywallCheckAllows(prefsQ.data?.articlePaywallCheck, type ?? "web");
+  const paywallHandles = useMemo(() => {
+    if (!paywallAllowed || !hasData || !aiDecided || !data) return [];
+    const seen = new Set<string>();
+    for (const r of data.results) {
+      if (r.paywallCheck && !seen.has(r.paywallCheck)) {
+        seen.add(r.paywallCheck);
+        if (seen.size >= 3) break;
+      }
+    }
+    return [...seen];
+  }, [paywallAllowed, hasData, aiDecided, data]);
+  const paywallChecksQ = useQuery({
+    ...paywallChecksQuery(paywallHandles),
+    enabled:
+      paywallAllowed && paywallHandles.length > 0 && !isFetching && !error && !siteRules.saving,
+  });
+  useEffect(() => {
+    if (!paywallAllowed) {
+      void qc.cancelQueries({ queryKey: ["paywall-checks"] });
+    }
+  }, [paywallAllowed, qc]);
+  const restrictedHandles = useMemo(
+    () => new Set(paywallAllowed ? (paywallChecksQ.data?.restricted ?? []) : []),
+    [paywallAllowed, paywallChecksQ.data],
+  );
   // Computed during render, so the card is in the first paint above the skeletons.
   const local = useMemo(() => {
     if (!web || page || lens || hasBang(q)) return null;
@@ -421,6 +452,11 @@ export function SearchPage() {
                             result={r}
                             query={q}
                             news={type === "news"}
+                            restricted={
+                              !!r.paywallCheck &&
+                              restrictedHandles.has(r.paywallCheck) &&
+                              !dismissalDomain(r.host, "paywall", siteRules.sites)
+                            }
                             favicons={prefs.favicons}
                             newTab={prefs.openInNewTab}
                           />

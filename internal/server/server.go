@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -22,32 +23,34 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/pages"
+	"github.com/IdioticRemi/ze-search/internal/paywall"
 	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 type Server struct {
-	cfg     *config.Config
-	store   *store.Store
-	search  *search.Service
-	favicon *favicon.Service
-	assets  fs.FS
-	bangs   *bangs.Index
-	ai      *ai.Service
-	images  *imgproxy.Service
-	rates   *rates.Service
-	pages   *pages.Reader
-	shell   []byte // index.html, nil when the frontend is not built
-	csp     string
+	cfg      *config.Config
+	store    *store.Store
+	search   *search.Service
+	favicon  *favicon.Service
+	assets   fs.FS
+	bangs    *bangs.Index
+	ai       *ai.Service
+	images   *imgproxy.Service
+	rates    *rates.Service
+	pages    *pages.Reader
+	paywalls *paywall.Service
+	shell    []byte // index.html, nil when the frontend is not built
+	csp      string
 }
 
-func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, rs *rates.Service, pg *pages.Reader, assets fs.FS) (*Server, error) {
+func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, rs *rates.Service, pg *pages.Reader, pw *paywall.Service, assets fs.FS) (*Server, error) {
 	bx, err := bangs.Builtin()
 	if err != nil {
 		return nil, fmt.Errorf("load bangs: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, rates: rs, pages: pg}
+	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, rates: rs, pages: pg, paywalls: pw}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use the Vite dev server")
@@ -69,6 +72,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+imgproxy.Path, s.handleImage)
 
 	mux.HandleFunc("GET /api/search", s.handleSearchAPI)
+	mux.HandleFunc("POST /api/paywall-checks", s.handlePaywallChecks)
 	mux.HandleFunc("GET /api/verticals", s.handleVerticals)
 	mux.HandleFunc("GET /api/rates", s.handleRates)
 	mux.HandleFunc("GET /api/prefs", s.handleGetPrefs)
@@ -282,5 +286,11 @@ func decodeJSONMax(r *http.Request, dst any, maxBytes int64) error {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBytes))
 	dec.DisallowUnknownFields()
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing data")
+	}
+	return nil
 }

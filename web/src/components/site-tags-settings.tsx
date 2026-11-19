@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import type { DomainTag, DomainTags } from "../gen/api";
+import type { ArticlePaywallCheck, DomainTag, DomainTags } from "../gen/api";
 import { putDomainTags } from "../lib/api";
 import { invalidateResults } from "../lib/ai";
 import { prefsQuery, useUpdatePrefs } from "../lib/queries";
 import {
+  domainInput,
   domainTagsQuery,
   EFFECT_LABELS,
   oppositeTag,
@@ -14,29 +15,38 @@ import {
 import { SwitchButton } from "./controls";
 import { Select } from "./select";
 
+const PAYWALL_CHECK_OPTIONS: { value: ArticlePaywallCheck; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "news", label: "News only" },
+  { value: "web_and_news", label: "Web and News" },
+];
+
 export function SiteTagsSettings() {
   const qc = useQueryClient();
   const query = useQuery(domainTagsQuery);
   const sites = query.data ?? [];
-  // Saving sends every pref, so effects wait for the real ones rather than
-  // writing the defaults (lists off included) over them.
   const prefsResult = useQuery(prefsQuery);
   const prefs = prefsResult.data;
-  const updatePrefs = useUpdatePrefs();
+  const updateEffects = useUpdatePrefs();
+  const updatePaywalls = useUpdatePrefs();
   const [domain, setDomain] = useState("");
   const [picked, setNote] = useState<Note>("paywall");
-  // Dismissals only make sense for tags an enabled list can give.
-  const listed = new Set(
+  // Dismissals apply to tags an enabled list can give, plus Paywall when
+  // per-article paywall checks are turned on.
+  const dismissable = new Set(
     useQuery(tagListsQuery)
       .data?.filter((l) => prefs?.tagLists.includes(l.id))
       .flatMap((l) => l.tags),
   );
+  if (prefs?.articlePaywallCheck && prefs.articlePaywallCheck !== "off") {
+    dismissable.add("paywall");
+  }
   const noteItems = (site?: DomainTags) => [
     ...SITE_TAGS.filter((t) => !site?.tags.includes(t.value)).map((t) => ({
       value: t.value as Note,
       label: t.label,
     })),
-    ...SITE_TAGS.filter((t) => listed.has(t.value) && !site?.dismissed.includes(t.value)).map(
+    ...SITE_TAGS.filter((t) => dismissable.has(t.value) && !site?.dismissed.includes(t.value)).map(
       (t) => ({ value: `not:${t.value}` as Note, label: t.dismissedLabel }),
     ),
   ];
@@ -103,12 +113,9 @@ export function SiteTagsSettings() {
                 label={`${t.label} effect`}
                 value={prefs.tagEffects[t.value] ?? t.defaultEffect}
                 items={t.effects.map((value) => ({ value, label: EFFECT_LABELS[value] }))}
-                onChange={(value) =>
-                  updatePrefs.mutate({
-                    ...prefs,
-                    tagEffects: { ...prefs.tagEffects, [t.value]: value },
-                  })
-                }
+                onChange={(value) => {
+                  updateEffects.mutate({ tagEffects: { [t.value]: value } });
+                }}
                 triggerClassName="shrink-0"
               />
             </div>
@@ -116,12 +123,44 @@ export function SiteTagsSettings() {
         </div>
       )}
       <p role="status" className="text-sm text-muted">
-        {updatePrefs.isPending ? "Saving…" : updatePrefs.isSuccess ? "Saved" : ""}
+        {updateEffects.isPending ? "Saving…" : updateEffects.isSuccess ? "Saved" : ""}
       </p>
-      {updatePrefs.isError && (
+      {updateEffects.isError && (
         <p role="alert" className="py-2 text-sm text-danger">
           Couldn't save tag effects.
         </p>
+      )}
+      {prefs && (
+        <div className="mt-4 border-t border-line pt-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 py-1">
+            <div className="w-full sm:w-auto sm:min-w-0 sm:flex-1">
+              <p className="text-sm font-medium text-fg">Check articles for paywalls</p>
+              <p className="mt-0.5 text-sm leading-relaxed text-muted">
+                Your server automatically opens up to three eligible result links per page to check
+                publisher markup. Those sites can see the article URL and your server's IP address,
+                even if you never open the result. Some publishers don't mark restricted articles.
+              </p>
+            </div>
+            <Select
+              label="Check articles for paywalls"
+              align="end"
+              value={prefs.articlePaywallCheck ?? "off"}
+              items={PAYWALL_CHECK_OPTIONS}
+              onChange={(value) => {
+                updatePaywalls.mutate({ articlePaywallCheck: value as ArticlePaywallCheck });
+              }}
+              triggerClassName="mt-0.5 shrink-0"
+            />
+          </div>
+          <p role="status" className="text-sm text-muted">
+            {updatePaywalls.isPending ? "Saving…" : updatePaywalls.isSuccess ? "Saved" : ""}
+          </p>
+          {updatePaywalls.isError && (
+            <p role="alert" className="py-2 text-sm text-danger">
+              Couldn't save article paywall checks.
+            </p>
+          )}
+        </div>
       )}
       <TagLists />
       <h4 className="mt-5 text-sm font-medium text-fg">Tagged sites</h4>
@@ -173,7 +212,7 @@ export function SiteTagsSettings() {
                 aria-label={`Remove ${t.label} from ${site.domain}`}
                 onClick={() =>
                   save.mutate({
-                    domain: site.domain,
+                    domain: domainInput(site.domain),
                     tags: site.tags.filter((tag) => tag !== t.value),
                     dismissed: site.dismissed,
                   })
@@ -189,10 +228,10 @@ export function SiteTagsSettings() {
                 type="button"
                 disabled={save.isPending}
                 aria-label={`Remove ${t.dismissedLabel} from ${site.domain}`}
-                title="Overrides lists"
+                title="Overrides lists and automatic checks"
                 onClick={() =>
                   save.mutate({
-                    domain: site.domain,
+                    domain: domainInput(site.domain),
                     tags: site.tags,
                     dismissed: site.dismissed.filter((tag) => tag !== t.value),
                   })
@@ -206,7 +245,8 @@ export function SiteTagsSettings() {
               label={`Add tag to ${site.domain}`}
               value=""
               onChange={(value) => {
-                if (value && !save.isPending) save.mutate(applyNote(site, value));
+                if (value && !save.isPending)
+                  save.mutate({ ...applyNote(site, value), domain: domainInput(site.domain) });
               }}
               items={[{ value: "", label: "Add tag" }, ...noteItems(site)]}
             />
@@ -261,7 +301,7 @@ function TagLists() {
   function setEnabled(id: string, on: boolean) {
     if (!prefs) return;
     const tagLists = prefs.tagLists.filter((l) => l !== id);
-    updatePrefs.mutate({ ...prefs, tagLists: on ? [...tagLists, id] : tagLists });
+    updatePrefs.mutate({ tagLists: on ? [...tagLists, id] : tagLists });
   }
   return (
     <>

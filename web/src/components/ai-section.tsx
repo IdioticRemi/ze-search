@@ -47,7 +47,7 @@ export function AISection() {
             label="Answer questions automatically"
             description="Searches ending with “?” get an AI answer above the results. Otherwise, use “Ask AI” on the results page or the !ai bang."
             checked={prefs.aiOnQuestion}
-            onChange={(v) => updatePrefs.mutate({ ...prefs, aiOnQuestion: v })}
+            onChange={(v) => updatePrefs.mutate({ aiOnQuestion: v })}
           />
         ) : (
           <p className="py-3 text-sm text-muted">

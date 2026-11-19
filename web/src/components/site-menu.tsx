@@ -19,7 +19,13 @@ import {
   RULE_ACTIONS,
   type SiteRules,
 } from "../lib/site-rules";
-import { matchingTags, resultTags, SITE_TAGS, tagListsQuery } from "../lib/site-tags";
+import {
+  canonicalHost,
+  matchingTags,
+  resultTags,
+  SITE_TAGS,
+  tagListsQuery,
+} from "../lib/site-tags";
 
 const MenuContext = createContext<Menu.Handle<Result> | null>(null);
 
@@ -40,9 +46,10 @@ export function SiteMenu({ result }: { result: Result }) {
 }
 
 function InheritedTags({ host, sites }: { host: string; sites: DomainTags[] }) {
+  const hostKey = canonicalHost(host);
   const inherited = matchingTags(
-    host,
-    sites.filter((s) => s.domain !== host),
+    hostKey,
+    sites.filter((s) => canonicalHost(s.domain) !== hostKey),
   );
   if (!inherited.length) return null;
   return (
@@ -265,9 +272,10 @@ export function SiteMenuProvider({
                           </Menu.GroupLabel>
                           <InheritedTags host={result.host} sites={sites} />
                           {SITE_TAGS.map((tag) => {
+                            const hostKey = canonicalHost(result.host);
                             const own =
                               sites
-                                .find((s) => s.domain === result.host)
+                                .find((s) => canonicalHost(s.domain) === hostKey)
                                 ?.tags.includes(tag.value) ?? false;
                             // Recomputed from live tags so a dismissal unchecks at once.
                             const listed = own

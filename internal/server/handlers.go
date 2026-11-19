@@ -19,8 +19,10 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
+	"github.com/IdioticRemi/ze-search/internal/paywall"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/search"
+	"github.com/IdioticRemi/ze-search/internal/search/urlnorm"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
@@ -144,6 +146,11 @@ func checkSearchText(in searchInput) (code, msg string) {
 // runSearch applies the user's prefs and domain rules. Responses are cached
 // by the search service, so the AI answer reuses the results the page shows.
 func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput) (*api.SearchResponse, error) {
+	resp, _, err := s.runSearchWithPolicy(ctx, r, in)
+	return resp, err
+}
+
+func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in searchInput) (*api.SearchResponse, paywall.Policy, error) {
 	uid := s.userID(r)
 	prefs, err := s.store.Prefs(ctx, uid)
 	if err != nil {
@@ -158,6 +165,7 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 	if err != nil {
 		slog.Error("load site tags", "err", err)
 	}
+	policy := s.paywallPolicyFrom(prefs, rules, tags)
 	text, near := in.text, false
 	var lensDomains []string
 	if in.lens != nil {
@@ -177,7 +185,7 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 			if prefs.HomeArea == nil {
 				out.Hint = "home_area_required"
 			}
-			return out, nil
+			return out, policy, nil
 		}
 	}
 	resp, err := s.search.Search(ctx, search.Request{
@@ -190,13 +198,13 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 		Rules:       rules,
 		Tags:        tags,
 		TagEffects:  prefs.TagEffects,
-		Lists:       enabledLists(prefs.TagLists),
+		Lists:       policy.Lists,
 		HomeArea:    prefs.HomeArea,
 		NearMe:      near,
 		LensDomains: lensDomains,
 	})
 	if err != nil {
-		return nil, err
+		return nil, policy, err
 	}
 	cp := *resp
 	cp.Query = in.text
@@ -204,7 +212,7 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 		cp.Corrections = cleanLensSuggestions(resp.Corrections, in.text, text)
 		cp.Suggestions = cleanLensSuggestions(resp.Suggestions, in.text, text)
 	}
-	return &cp, nil
+	return &cp, policy, nil
 }
 
 func writeSearchError(w http.ResponseWriter, err error) {
@@ -227,7 +235,7 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resp, err := s.runSearch(r.Context(), r, in)
+	resp, policy, err := s.runSearchWithPolicy(r.Context(), r, in)
 	if err != nil {
 		writeSearchError(w, err)
 		return
@@ -237,6 +245,9 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.vertical == provider.VerticalVideos {
 		resp = s.proxyVideos(resp)
+	}
+	if s.paywalls != nil && (in.vertical == provider.VerticalWeb || in.vertical == provider.VerticalNews) {
+		resp = s.paywalls.AttachHandles(s.userID(r), in.vertical, resp, policy)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
@@ -453,19 +464,20 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			p.TagEffects[tag] = effect
 		}
 	}
-	// A tab opened before lists existed sends no tagLists: keep the current
-	// choice rather than switching every list off.
+	// Tabs opened before newer prefs existed, or unrelated settings saves, omit
+	// tagLists / articlePaywallCheck: preserve stored values atomically in the
+	// store write transaction so concurrent cross-device opt-outs are never lost.
 	var fields map[string]json.RawMessage
 	json.Unmarshal(raw, &fields)
-	if _, ok := fields["tagLists"]; !ok {
-		current, err := s.store.Prefs(r.Context(), s.userID(r))
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "could not load preferences")
-			return
-		}
-		p.TagLists = current.TagLists
+	_, hasTagLists := fields["tagLists"]
+	_, hasPaywallCheck := fields["articlePaywallCheck"]
+	if hasPaywallCheck && !validArticlePaywallCheck(p.ArticlePaywallCheck) {
+		writeError(w, http.StatusBadRequest, "invalid_prefs", "invalid article paywall check setting")
+		return
 	}
-	p.TagLists = knownLists(p.TagLists)
+	if hasTagLists {
+		p.TagLists = knownLists(p.TagLists)
+	}
 	if p.HomeArea != nil {
 		h := p.HomeArea
 		h.Label = strings.TrimSpace(h.Label)
@@ -475,11 +487,13 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.SetPrefs(r.Context(), s.userID(r), p); err != nil {
+	saved, err := s.store.UpdatePrefs(r.Context(), s.userID(r), p, !hasTagLists, !hasPaywallCheck)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not save preferences")
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	saved.TagLists = knownLists(saved.TagLists)
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func validHomeArea(h api.HomeArea) bool {
@@ -560,7 +574,7 @@ func normalizeDomainInput(s string) string {
 			s = u.Hostname()
 		}
 	}
-	return strings.TrimPrefix(favicon.NormalizeHost(s), "www.")
+	return strings.TrimPrefix(favicon.NormalizeHost(urlnorm.ASCIIHost(s)), "www.")
 }
 
 // stripAIBang removes a leading or trailing `!ai` token.

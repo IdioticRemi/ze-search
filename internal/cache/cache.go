@@ -22,7 +22,14 @@ type LRU[V any] struct {
 }
 
 func NewLRU[V any](max int) *LRU[V] {
-	return &LRU[V]{max: max, ll: list.New(), items: make(map[string]*list.Element), now: time.Now}
+	return NewLRUWithClock[V](max, time.Now)
+}
+
+func NewLRUWithClock[V any](max int, now func() time.Time) *LRU[V] {
+	if now == nil {
+		now = time.Now
+	}
+	return &LRU[V]{max: max, ll: list.New(), items: make(map[string]*list.Element), now: now}
 }
 
 func (c *LRU[V]) Get(key string) (V, bool) {
