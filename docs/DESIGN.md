@@ -60,7 +60,8 @@ changes:
 
 1. Capture matched **before/after** screenshots: home and results, light and
    dark, desktop and ~390px mobile, plus keyboard focus and open dropdowns.
-   Put them in `.design/` (git-ignored).
+   Put them in `.design/` (git-ignored). Drive results from a local fixture
+   stub, never the live `search.exor.be` instance (see `AGENTS.md` rule 5).
 2. Get an independent review, ideally from a different model or agent, given
    the screenshots and code rather than your own conclusion.
 3. Check contrast (text and the white-on-vermilion mark) and reduced motion.

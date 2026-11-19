@@ -18,10 +18,12 @@ It ships as a **single Go binary** with the web UI embedded.
 
 ```sh
 ZE_AUTH=none \
-ZE_SEARXNG_URL=https://search.exor.be \
+ZE_SEARXNG_URL=http://localhost:8888 \
 ZE_PUBLIC_URL=http://localhost:8080 \
 ./bin/ze-search
 ```
+
+This stores providers in `./data` (`ZE_DATA_DIR`) on first start; afterwards the database is the source of truth. For local development or testing, use the throwaway-database command under [Develop](#develop) instead.
 
 | Variable             | Default                 | Meaning                                                                          |
 | -------------------- | ----------------------- | -------------------------------------------------------------------------------- |
@@ -61,14 +63,16 @@ Chromium-based browsers (Helium) and Firefox-based ones (Waterfox).
 You need [Go](https://go.dev/dl/) and [Vite+](https://viteplus.dev) (`vp`, which manages Node and pnpm).
 
 ```sh
-vp install                                                # JS dependencies
-ZE_AUTH=none ZE_SEARXNG_URL=https://search.exor.be vp run dev:server   # API on :8080
-vp run dev:web                                            # UI with HMR on :5173 (proxies to :8080)
+vp install                                                              # JS dependencies
+ZE_AUTH=none ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server # API on :8080 (no search provider; set ZE_SEARXNG_URL=http://127.0.0.1:<port> for a local stub)
+vp run dev:web                                                          # UI with HMR on :5173 (proxies to :8080)
 
 vp run gen      # regenerate web/src/gen/api.ts from internal/api (Go → TS types)
 vp run check    # codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck
 vp run build    # types → web → bin/ze-search (frontend embedded)
 ```
+
+Never point local development, manual checks or tests at the live `search.exor.be` instance (it runs behind the owner's home IP); always use a fresh `ZE_DATA_DIR` and a local stub or fixtures (see [AGENTS.md](AGENTS.md)).
 
 ### Docs
 

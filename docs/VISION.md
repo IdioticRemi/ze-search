@@ -55,5 +55,5 @@ Android; any mainstream browser should work).
 - Runs on the owner's home server, reachable over **Tailscale** (`ZE_AUTH=none`).
 - SearXNG is self-hosted at `https://search.exor.be` with its limiter and bot
   detection disabled. Our caching and concurrency limits are what keep its IP
-  safe.
+  safe; running, contributing and testing must not target it (see `AGENTS.md`).
 - `search.exor.be` currently points at SearXNG; ze-search's public URL is TBD.
