@@ -9,7 +9,8 @@
 ## Verification
 
 <!-- Commands run (at least `vp run check`) and what you checked by hand.
-     UI changes: before/after screenshots (light + dark, desktop + mobile). -->
+     UI changes: before/after screenshots (light + dark, desktop + mobile).
+     If you had to hit `search.exor.be`, explain why it was unavoidable and record exactly what was sent. -->
 
 ## Notes
 

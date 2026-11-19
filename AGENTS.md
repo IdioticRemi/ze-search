@@ -35,14 +35,38 @@ don't add abstraction for providers that don't exist yet.
 4. **Auto-retry or hammer upstreams.** The owner's SearXNG has its limiter off;
    our cache, singleflight and concurrency caps protect the home IP. Never cache
    failures as empty results.
-5. **Hand-edit `web/src/gen/*`.** Change `internal/api`, then run `vp run gen`.
+5. **Hit the live instance (`search.exor.be`) while running, contributing or
+   testing.** It runs behind the owner's home IP with its limiter off, so extra
+   traffic risks getting the home IP banned from upstream search providers.
+   Never point dev runs, manual checks, browser walkthroughs, screenshot passes,
+   Settings → Providers (even **Test connection** calls `/config` and runs a
+   live `/search`) or automated tests at `search.exor.be`. Because
+   `ZE_SEARXNG_URL` only seeds an empty database and stored provider rows win
+   afterwards, always start with a fresh throwaway `ZE_DATA_DIR` (never `./data`,
+   a reused directory or a copied DB), explicitly clear `ZE_SEARXNG_URL=` in
+   case the shell exports it, and check Settings → Providers before searching.
+   To exercise search or provider settings locally, point `ZE_SEARXNG_URL` at a
+   local HTTP stub on `127.0.0.1` serving `internal/providers/searxng/testdata/`
+   (`/search` returns a `testdata/*.json` body, `/autocompleter` returns `[]`,
+   and `/config` returns `{}` for **Test connection**). Only hit
+   `search.exor.be` if it is the absolute only way to test something after local
+   reproduction is exhausted (e.g. an upstream wire-format question fixtures
+   cannot answer). When that happens, be very wary of usage: send the bare
+   minimum of direct, one-off requests rather than driving the interactive UI
+   (where typing/autocomplete and secondary lookups multiply calls), never run
+   loops, retries, sweeps or multi-page fetches, save the response as a fixture,
+   and record why it was needed and exactly what was sent in the PR's
+   Verification section (or your final reply if there is no PR).
+6. **Hand-edit `web/src/gen/*`.** Change `internal/api`, then run `vp run gen`.
    CI fails on drift.
-6. **Edit an applied migration.** Add a new `internal/store/migrations/NNNNN_name.sql`.
-7. **Return or store secrets in plaintext.** Secrets are write-only (`hasSecrets`/`hasApiKey`) and sealed with `internal/secrets` (`ZE_SECRET_KEY`). Never log AI prompts or answers.
-8. **Add inline scripts or styles to `index.html`.** The CSP allows `'self'` plus
+7. **Edit an applied migration.** Add a new `internal/store/migrations/NNNNN_name.sql`.
+8. **Return or store secrets in plaintext.** Secrets are write-only (`hasSecrets`/`hasApiKey`) and sealed with `internal/secrets` (`ZE_SECRET_KEY`). Never log AI prompts or answers.
+9. **Add inline scripts or styles to `index.html`.** The CSP allows `'self'` plus
    the hash of the single `#ze-boot` script, computed at startup. Editing that
    script is fine; adding others is not.
-9. **Point dev runs at data you care about.** Use a throwaway `ZE_DATA_DIR`.
+10. **Point dev runs at data you care about (or an existing `./data` DB).**
+    Always use a fresh throwaway `ZE_DATA_DIR`; an existing database can also
+    carry a stored live provider URL (see rule 5).
 
 ## Commands
 
@@ -52,7 +76,7 @@ Windows note: in Git Bash, Go and `vp` may not be on `PATH`. Prefix commands wit
 | Task | Command |
 |------|---------|
 | Install JS deps (also installs the git hook) | `vp install` |
-| Run the API on :8080 | `ZE_AUTH=none ZE_SEARXNG_URL=https://search.exor.be ZE_DATA_DIR=$(mktemp -d) vp run dev:server` |
+| Run the API on :8080 (no search provider / local stub) | `ZE_AUTH=none ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server` (replace `ZE_SEARXNG_URL=` with `ZE_SEARXNG_URL=http://127.0.0.1:<port>` for a local fixture stub; **never** `search.exor.be`) |
 | Run the UI with HMR on :5173 (proxies to :8080) | `vp run dev:web` |
 | Regenerate TS types from `internal/api` | `vp run gen` |
 | **Before you finish** | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck |
@@ -117,9 +141,11 @@ missing everywhere else.
 - **Extend an existing table test before adding a new test.** Keep tests in the
   package they test.
 - A bug fix starts with a failing test.
-- No real network: use `httptest` and fixtures in `testdata/`. No `time.Sleep`
-  for synchronisation: use channels, as in `search_test.go`. No retries for
-  flaky tests: fix them.
+- No real network in automated tests: use `httptest` and fixtures in
+  `testdata/`. No `time.Sleep` for synchronisation: use channels, as in
+  `search_test.go`. No retries for flaky tests: fix them.
+- Manual checks, browser walkthroughs, provider settings tests and UI
+  screenshots must also stay off `search.exor.be` (see rule 5).
 - If you find yourself writing a rule in prose that a test or lint could check,
   add the check (see `internal/archtest`).
 
