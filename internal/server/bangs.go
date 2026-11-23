@@ -34,7 +34,11 @@ func (s *Server) handleSearchBangs(w http.ResponseWriter, r *http.Request) {
 	} else {
 		out = s.bangs.Search(q, s.userBangs(r), limit)
 	}
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	if s.keyMode() {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=60")
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -97,6 +101,10 @@ func (s *Server) handleLookupBang(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown_bang", "no such bang")
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	if s.keyMode() {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=60")
+	}
 	writeJSON(w, http.StatusOK, b)
 }

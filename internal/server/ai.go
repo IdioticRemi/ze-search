@@ -19,7 +19,13 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 )
 
-// GET /api/ai/config
+// GET /api/ai/status — profile-safe AI availability flags.
+func (s *Server) handleGetAIStatus(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.ai.Capabilities())
+}
+
+// GET /api/ai/config (none mode) or GET /manage/api/ai/config (key mode)
 func (s *Server) handleGetAIConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.ai.Config())
 }
@@ -103,6 +109,7 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	scope := s.principalScope(r)
 	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
 		writeSearchError(w, err)
@@ -114,13 +121,13 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if deep {
-		if send("meta", meta) != nil || !s.readPages(ctx, send, in.text, sources) || ctx.Err() != nil {
+		if send("meta", meta) != nil || !s.readPages(ctx, scope, send, in.text, sources) || ctx.Err() != nil {
 			// Nothing read: the browser keeps its snippet answer.
 			send("done", struct{}{})
 			return
 		}
 	}
-	if text, ok := s.ai.Cached(in.text, sources); ok {
+	if text, ok := s.ai.CachedScoped(scope, in.text, sources); ok {
 		// A deep answer already sent its meta before reading pages.
 		meta.Cached = !deep
 		if (deep || send("meta", meta) == nil) && send("delta", api.AIAnswerDelta{Text: text}) == nil {
@@ -128,8 +135,8 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	streamAnswer(ctx, send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
-		return s.ai.Answer(ctx, in.text, sources, emit)
+	streamAnswer(ctx, s.keyMode(), send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
+		return s.ai.AnswerScoped(ctx, scope, in.text, sources, emit)
 	})
 }
 
@@ -179,8 +186,8 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
 		return
 	}
-	streamAnswer(ctx, send, meta, true, "ai follow-up failed", func(emit func(string) error) error {
-		return s.ai.FollowUp(ctx, in.text, sources, turns, emit)
+	streamAnswer(ctx, s.keyMode(), send, meta, true, "ai follow-up failed", func(emit func(string) error) error {
+		return s.ai.FollowUpScoped(ctx, s.principalScope(r), in.text, sources, turns, emit)
 	})
 }
 
@@ -249,7 +256,7 @@ func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput)
 // readPages reads the first pages.MaxPages https sources and attaches the
 // passages it found to them. It sends the two "status" events and reports
 // whether any page was read. Unread sources keep their snippets.
-func (s *Server) readPages(ctx context.Context, send sendEvent, question string, sources []ai.Source) bool {
+func (s *Server) readPages(ctx context.Context, scope string, send sendEvent, question string, sources []ai.Source) bool {
 	var idx []int
 	var urls []string
 	for i, src := range sources {
@@ -266,7 +273,7 @@ func (s *Server) readPages(ctx context.Context, send sendEvent, question string,
 	}
 	read := []int{}
 	if len(urls) > 0 {
-		for k, passages := range s.pages.Read(ctx, question, urls) {
+		for k, passages := range s.pages.ReadScoped(ctx, scope, question, urls) {
 			if len(passages) > 0 {
 				sources[idx[k]].Passages = passages
 				read = append(read, idx[k]+1)
@@ -298,7 +305,7 @@ func startEvents(w http.ResponseWriter) sendEvent {
 
 // streamAnswer sends meta (unless already sent), then the model's deltas,
 // then done or error.
-func streamAnswer(ctx context.Context, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
+func streamAnswer(ctx context.Context, keyMode bool, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
 	// Sources go out before the first token so the UI can show them at once.
 	if sendMeta && send("meta", meta) != nil {
 		return
@@ -310,7 +317,7 @@ func streamAnswer(ctx context.Context, send sendEvent, meta api.AIAnswerMeta, se
 		return // client went away; the upstream request was cancelled with it
 	}
 	if err != nil {
-		code, msg := classifyAIError(err)
+		code, msg := classifyAIError(err, keyMode)
 		// Only the classification is logged: upstream text can echo the
 		// question, the answer or credentials.
 		slog.Warn(logMsg, "code", code, "status", aiStatus(err))
@@ -322,7 +329,7 @@ func streamAnswer(ctx context.Context, send sendEvent, meta api.AIAnswerMeta, se
 
 // classifyAIError maps errors to a stable code and a message that is safe
 // to show (never raw upstream text, except a redacted status detail).
-func classifyAIError(err error) (code, msg string) {
+func classifyAIError(err error, keyMode bool) (code, msg string) {
 	var st *ai.ErrStatus
 	switch {
 	case errors.Is(err, ai.ErrBusy):
@@ -334,12 +341,18 @@ func classifyAIError(err error) (code, msg string) {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "ai_timeout", "The AI endpoint took too long to answer."
 	case errors.As(err, &st) && (st.Code == 401 || st.Code == 403):
+		if keyMode {
+			return "ai_auth", "The AI endpoint rejected the configured API key."
+		}
 		return "ai_auth", "The AI endpoint rejected the API key. Check it in Settings → AI answers."
 	case errors.As(err, &st) && st.Code == 429:
 		return "ai_rate_limited", "The AI endpoint is rate limiting requests. Try again later."
 	case errors.As(err, &st):
 		return "ai_status", statusMessage(st)
 	case errors.Is(err, secrets.ErrDecrypt), errors.Is(err, secrets.ErrNoKey):
+		if keyMode {
+			return "ai_key", "The configured AI API key can't be used."
+		}
 		return "ai_key", "The stored API key can't be used. Re-enter it in Settings → AI answers."
 	default:
 		return "ai_failed", "Couldn't reach the AI endpoint."

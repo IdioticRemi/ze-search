@@ -1,0 +1,671 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/IdioticRemi/ze-search/internal/ai"
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/config"
+	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/fetch"
+	"github.com/IdioticRemi/ze-search/internal/imgproxy"
+	"github.com/IdioticRemi/ze-search/internal/pages"
+	"github.com/IdioticRemi/ze-search/internal/paywall"
+	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/rates"
+	"github.com/IdioticRemi/ze-search/internal/search"
+	"github.com/IdioticRemi/ze-search/internal/secrets"
+	"github.com/IdioticRemi/ze-search/internal/store"
+)
+
+const testKeyModeMaster = "k9xQ2mP7vL4nR8wT1yB6cF3hJ5dS0aZ9uE4iO7pW2qX"
+
+type keyModeEnv struct {
+	t         *testing.T
+	dir       string
+	st        *store.Store
+	boot      *store.BootstrapResult
+	srv       *Server
+	h         http.Handler
+	prov      *fakeProvider
+	pwFetcher *countingPaywallGetter
+	now       *time.Time
+	origin    string
+	logBuf    *bytes.Buffer
+}
+
+type countingPaywallGetter struct {
+	calls int
+}
+
+func (g *countingPaywallGetter) GetPrefix(_ context.Context, rawURL string, _ func(string) bool, _ fetch.RedirectCheck) (fetch.PrefixResponse, error) {
+	g.calls++
+	html := `<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"NewsArticle","url":"` + rawURL + `","isAccessibleForFree":false}</script></head><body>x</body></html>`
+	return fetch.PrefixResponse{Body: []byte(html), Header: http.Header{"Content-Type": {"text/html"}}, FinalURL: rawURL}, nil
+}
+
+func newKeyModeEnv(t *testing.T, publicOrigin string) *keyModeEnv {
+	t.Helper()
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	st, boot, err := store.OpenKeyMode(context.Background(), store.KeyModeOptions{
+		DataDir:   dir,
+		SecretKey: testKeyModeMaster,
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	u, err := url.Parse(publicOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Auth:      config.AuthKey,
+		PublicURL: u,
+		DataDir:   dir,
+		SecretKey: testKeyModeMaster,
+	}
+	fp := &fakeProvider{}
+	sr := search.NewService([]provider.Instance{{ID: 1, Name: "Fake", Type: "fake", Provider: fp}})
+	aiSvc, err := ai.NewService(context.Background(), st, st.Keyring().InstallBox())
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgs := imgproxy.New(bytes.Repeat([]byte{7}, 32), fakeImages{}, fakeImages{})
+	pwGetter := &countingPaywallGetter{}
+	pw := paywall.New(pwGetter, func() time.Time { return now })
+	rs := rates.New(st, keyModeFakeRates{}, func() time.Time { return now })
+	assets := fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><script id="ze-boot">1</script>`)}}
+
+	srv, err := New(cfg, st, sr, favicon.NewService(st), aiSvc, imgs, rs, pages.New(fakePages{}), pw, assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logBuf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	return &keyModeEnv{
+		t:         t,
+		dir:       dir,
+		st:        st,
+		boot:      boot,
+		srv:       srv,
+		h:         srv.Handler(),
+		prov:      fp,
+		pwFetcher: pwGetter,
+		now:       &now,
+		origin:    publicOrigin,
+		logBuf:    &logBuf,
+	}
+}
+
+type keyModeFakeRates struct{}
+
+func (keyModeFakeRates) Get(_ context.Context, _ string) ([]byte, http.Header, error) {
+	return []byte(`<?xml version="1.0"?><gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-11-23"><Cube currency="USD" rate="1.1"/><Cube currency="GBP" rate="0.85"/><Cube currency="JPY" rate="160"/><Cube currency="CHF" rate="0.95"/><Cube currency="CAD" rate="1.5"/><Cube currency="AUD" rate="1.65"/><Cube currency="NZD" rate="1.8"/><Cube currency="SEK" rate="11.4"/><Cube currency="NOK" rate="11.7"/><Cube currency="DKK" rate="7.46"/><Cube currency="PLN" rate="4.3"/><Cube currency="CZK" rate="25.2"/><Cube currency="HUF" rate="400"/><Cube currency="RON" rate="4.97"/><Cube currency="BGN" rate="1.95"/><Cube currency="TRY" rate="37"/><Cube currency="BRL" rate="6.2"/><Cube currency="CNY" rate="7.9"/><Cube currency="HKD" rate="8.5"/><Cube currency="INR" rate="92"/></Cube></Cube></gesmes:Envelope>`), nil, nil
+}
+
+func (e *keyModeEnv) do(method, target string, body any, cookies []*http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, target, r)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		if _, set := headers["Origin"]; !set {
+			req.Header.Set("Origin", e.origin)
+		}
+		if _, set := headers["Sec-Fetch-Site"]; !set {
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+	}
+	for k, v := range headers {
+		if v == "" {
+			req.Header.Del(k)
+		} else {
+			req.Header.Set(k, v)
+		}
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
+	for _, c := range cookies {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
+	env := newKeyModeEnv(t, "https://search.example")
+	ctx := context.Background()
+
+	// 1. Anonymous requests cannot trigger outbound work or access private data.
+	anonCases := []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "/healthz", http.StatusOK},
+		{"GET", "/opensearch.xml", http.StatusOK},
+		{"GET", "/access", http.StatusOK},
+		{"GET", "/manage", http.StatusOK},
+		{"GET", "/api/auth/session", http.StatusOK},
+		{"GET", "/manage/api/session", http.StatusOK},
+		{"GET", "/api/search?q=cats", http.StatusUnauthorized},
+		{"GET", "/api/prefs", http.StatusUnauthorized},
+		{"GET", "/api/domain-rules", http.StatusUnauthorized},
+		{"GET", "/api/lenses", http.StatusUnauthorized},
+		{"GET", "/api/domain-tags", http.StatusUnauthorized},
+		{"GET", "/api/bangs/custom", http.StatusUnauthorized},
+		{"GET", "/api/verticals", http.StatusUnauthorized},
+		{"GET", "/api/rates", http.StatusUnauthorized},
+		{"GET", "/api/ai/status", http.StatusUnauthorized},
+		{"GET", "/api/ai/answer?q=why?", http.StatusUnauthorized},
+		{"POST", "/api/paywall-checks", http.StatusUnauthorized},
+		{"GET", "/fav/example.com", http.StatusUnauthorized},
+		{"GET", env.srv.images.URL(imgproxy.Thumb, "https://img.example.com/t.png"), http.StatusUnauthorized},
+		// Legacy privileged endpoints removed in key mode (404).
+		{"GET", "/api/providers", http.StatusNotFound},
+		{"POST", "/api/providers/test", http.StatusNotFound},
+		{"GET", "/api/ai/config", http.StatusNotFound},
+		{"PUT", "/api/ai/config", http.StatusNotFound},
+		{"POST", "/api/ai/models", http.StatusNotFound},
+		// Management endpoints require management cookie.
+		{"GET", "/manage/api/providers", http.StatusUnauthorized},
+		{"POST", "/manage/api/providers/test", http.StatusUnauthorized},
+		{"GET", "/manage/api/ai/config", http.StatusUnauthorized},
+	}
+	for _, tc := range anonCases {
+		var body any
+		if tc.method == "POST" || tc.method == "PUT" {
+			body = map[string]any{}
+		}
+		rec := env.do(tc.method, tc.path, body, nil, nil)
+		if rec.Code != tc.want {
+			t.Errorf("anon %s %s = %d, want %d (body=%s)", tc.method, tc.path, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+	// Anonymous /suggest returns empty suggestions with zero upstream calls.
+	recSug := env.do("GET", "/suggest?q=hello", nil, nil, nil)
+	if recSug.Code != http.StatusOK || strings.TrimSpace(recSug.Body.String()) != `["hello",[]]` {
+		t.Fatalf("anon suggest = %d %s", recSug.Code, recSug.Body.String())
+	}
+	if env.prov.calls != 0 {
+		t.Fatalf("anonymous requests triggered %d upstream calls", env.prov.calls)
+	}
+	// OpenSearch XML must be credential-free.
+	recOS := env.do("GET", "/opensearch.xml", nil, nil, nil)
+	if strings.Contains(recOS.Body.String(), "#k=") || strings.Contains(recOS.Body.String(), "/access") {
+		t.Fatalf("opensearch.xml leaked private template: %s", recOS.Body.String())
+	}
+
+	// Exact-origin check on login/mutations.
+	recCross := env.do("POST", "/api/auth/login", api.KeyLoginRequest{Key: "x"}, nil, map[string]string{"Origin": "https://evil.example"})
+	if recCross.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin login = %d, want 403", recCross.Code)
+	}
+	recNoOrigin := env.do("POST", "/api/auth/login", api.KeyLoginRequest{Key: "x"}, nil, map[string]string{"Origin": ""})
+	if recNoOrigin.Code != http.StatusForbidden {
+		t.Fatalf("missing-origin login = %d, want 403", recNoOrigin.Code)
+	}
+
+	// 2. Claim owner profile (Profile A) and invite second member (Profile B).
+	recRedeemA := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindOwner, Token: env.boot.OwnerClaimToken}, nil, nil)
+	if recRedeemA.Code != http.StatusOK {
+		t.Fatalf("owner redeem = %d %s", recRedeemA.Code, recRedeemA.Body.String())
+	}
+	var issuedA api.IssuedKeyResponse
+	json.Unmarshal(recRedeemA.Body.Bytes(), &issuedA)
+	cookieA := findCookie(recRedeemA.Result().Cookies(), profileCookieHTTPS)
+	if cookieA == nil || !cookieA.HttpOnly || !cookieA.Secure || cookieA.SameSite != http.SameSiteLaxMode || cookieA.Path != "/" {
+		t.Fatalf("profile cookie attributes wrong: %+v", cookieA)
+	}
+
+	invToken, _, err := env.st.CreateInvite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recRedeemB := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindInvite, Token: invToken}, nil, nil)
+	if recRedeemB.Code != http.StatusOK {
+		t.Fatalf("invite redeem = %d %s", recRedeemB.Code, recRedeemB.Body.String())
+	}
+	var issuedB api.IssuedKeyResponse
+	json.Unmarshal(recRedeemB.Body.Bytes(), &issuedB)
+	cookieB := findCookie(recRedeemB.Result().Cookies(), profileCookieHTTPS)
+	if cookieB == nil {
+		t.Fatal("missing cookieB")
+	}
+
+	// 3. Pick up management key and test cross-authority login rejections.
+	mgmtKey, err := env.st.TakeManagementKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Profile key submitted to /manage/api/login -> 401.
+	if rec := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: issuedA.AccountKey}, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("profile key at manage login = %d, want 401", rec.Code)
+	}
+	// Management key submitted to /api/auth/login -> 401.
+	if rec := env.do("POST", "/api/auth/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("manage key at profile login = %d, want 401", rec.Code)
+	}
+	// Valid management login sets strict Path=/manage cookie.
+	recMgmt := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil)
+	if recMgmt.Code != http.StatusOK {
+		t.Fatalf("manage login = %d %s", recMgmt.Code, recMgmt.Body.String())
+	}
+	mgmtCookie := findCookie(recMgmt.Result().Cookies(), manageCookieName)
+	if mgmtCookie == nil || !mgmtCookie.HttpOnly || !mgmtCookie.Secure || mgmtCookie.SameSite != http.SameSiteStrictMode || mgmtCookie.Path != "/manage" {
+		t.Fatalf("management cookie attributes wrong: %+v", mgmtCookie)
+	}
+
+	// 4. Full access matrix: profile-only cookie vs management-only cookie vs both cookies.
+	// Profile A cannot access management endpoints or legacy endpoints.
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "/manage/api/providers", http.StatusUnauthorized},
+		{"POST", "/manage/api/providers/test", http.StatusUnauthorized},
+		{"GET", "/manage/api/ai/config", http.StatusUnauthorized},
+		{"GET", "/api/providers", http.StatusNotFound},
+		{"GET", "/api/ai/config", http.StatusNotFound},
+	} {
+		var body any
+		if tc.method == "POST" {
+			body = map[string]any{}
+		}
+		rec := env.do(tc.method, tc.path, body, []*http.Cookie{cookieA}, nil)
+		if rec.Code != tc.want {
+			t.Errorf("profile-only %s %s = %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
+	// Management-only cookie cannot search, read prefs, or read personal data.
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{"GET", "/api/search?q=cats"},
+		{"GET", "/api/prefs"},
+		{"GET", "/api/lenses"},
+		{"GET", "/api/domain-rules"},
+		{"GET", "/api/bangs/custom"},
+		{"POST", "/api/auth/logout"},
+		{"POST", "/api/auth/rotate-key"},
+	} {
+		var body any
+		if tc.method == "POST" {
+			body = map[string]any{}
+		}
+		rec := env.do(tc.method, tc.path, body, []*http.Cookie{mgmtCookie}, nil)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("mgmt-only %s %s = %d, want 401", tc.method, tc.path, rec.Code)
+		}
+	}
+	// Management-only cookie CAN configure providers & AI under /manage/api/*.
+	if rec := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{mgmtCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("mgmt GET providers = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do("GET", "/manage/api/ai/config", nil, []*http.Cookie{mgmtCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("mgmt GET ai config = %d %s", rec.Code, rec.Body.String())
+	}
+	// Both cookies present: profile logout affects ONLY profile session, leaving management intact!
+	if rec := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("profile logout with both cookies = %d", rec.Code)
+	}
+	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("logged-out profile cookie should fail, got %d", rec.Code)
+	}
+	if rec := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("management session must survive profile logout, got %d", rec.Code)
+	}
+	// Re-login Profile A via /api/auth/login.
+	recLoginA := env.do("POST", "/api/auth/login", api.KeyLoginRequest{Key: issuedA.AccountKey}, nil, nil)
+	cookieA = findCookie(recLoginA.Result().Cookies(), profileCookieHTTPS)
+
+	// Management logout affects ONLY management session, leaving Profile A intact!
+	if rec := env.do("POST", "/manage/api/logout", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("mgmt logout = %d", rec.Code)
+	}
+	if rec := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("logged-out mgmt cookie should fail, got %d", rec.Code)
+	}
+	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("profile session must survive mgmt logout, got %d", rec.Code)
+	}
+
+	// 5. Profile A vs Profile B isolation: objects, guessed IDs, bangs, same-query search cache, paywall handles, stale-tab guard!
+	// Profile A creates a domain rule, lens, custom bang, and enables article paywall check.
+	recRuleA := env.do("POST", "/api/domain-rules", api.DomainRuleInput{Domain: "blocked.org", Action: api.DomainActionBlock}, []*http.Cookie{cookieA}, nil)
+	var ruleA api.DomainRule
+	json.Unmarshal(recRuleA.Body.Bytes(), &ruleA)
+
+	recLensA := env.do("POST", "/api/lenses", api.LensInput{Name: "SecretLens", Domains: []string{"a.example.com"}}, []*http.Cookie{cookieA}, nil)
+	var lensA api.Lens
+	json.Unmarshal(recLensA.Body.Bytes(), &lensA)
+
+	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "priv", Name: "Private", URL: "https://private-a.example/?q={q}"}, []*http.Cookie{cookieA}, nil)
+	prefsA := store.NewMemberPrefs()
+	prefsA.ArticlePaywallCheck = api.ArticlePaywallCheckWebAndNews
+	prefsA.HomeArea = &api.HomeArea{Label: "SecretTownA", Lat: 50.123, Lon: 4.567, CountryCode: "be"}
+	env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieA}, nil)
+
+	// Profile B cannot read, modify, or delete Profile A's guessed IDs!
+	if rec := env.do("DELETE", fmt.Sprintf("/api/domain-rules/%d", ruleA.ID), nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("B deleted A's domain rule: %d", rec.Code)
+	}
+	if rec := env.do("PUT", fmt.Sprintf("/api/lenses/%d", lensA.ID), api.LensInput{Name: "Hijack", Domains: []string{"evil.com"}}, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("B updated A's lens: %d", rec.Code)
+	}
+	if rec := env.do("DELETE", fmt.Sprintf("/api/lenses/%d", lensA.ID), nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("B deleted A's lens: %d", rec.Code)
+	}
+	if rec := env.do("GET", fmt.Sprintf("/api/search?q=cats&lens=%d", lensA.ID), nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("B used A's lens: %d", rec.Code)
+	}
+	if rec := env.do("DELETE", "/api/bangs/custom/priv", nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("B deleted A's bang: %d", rec.Code)
+	}
+	// Profile B's /search?q=!priv+test does NOT resolve Profile A's custom bang!
+	if rec := env.do("GET", "/search?q=!priv+test", nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("B resolved A's bang (status %d, loc=%s)", rec.Code, rec.Header().Get("Location"))
+	}
+	// Profile A's /search?q=!priv+test DOES redirect.
+	if rec := env.do("GET", "/search?q=!priv+test", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://private-a.example/?q=test" {
+		t.Fatalf("A bang redirect = %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Same-query search: Profile A has blocked.org blocked & paywall handles attached; Profile B sees both results and CANNOT use Profile A's paywall handles!
+	callsBefore := env.prov.calls
+	recSearchA := env.do("GET", "/api/search?q=sharedquery", nil, []*http.Cookie{cookieA}, nil)
+	var searchA api.SearchResponse
+	json.Unmarshal(recSearchA.Body.Bytes(), &searchA)
+	if len(searchA.Results) != 1 || searchA.Hidden != 1 || searchA.Results[0].PaywallCheck == "" {
+		t.Fatalf("unexpected searchA: %+v", searchA)
+	}
+	handleA := searchA.Results[0].PaywallCheck
+
+	// Profile B searches same query: must miss A's principal-scoped cache and see 2 results without A's rules.
+	recSearchB := env.do("GET", "/api/search?q=sharedquery", nil, []*http.Cookie{cookieB}, nil)
+	var searchB api.SearchResponse
+	json.Unmarshal(recSearchB.Body.Bytes(), &searchB)
+	if len(searchB.Results) != 2 || searchB.Hidden != 0 {
+		t.Fatalf("unexpected searchB: %+v", searchB)
+	}
+	if env.prov.calls != callsBefore+2 {
+		t.Fatalf("expected separate principal-scoped upstream search calls, got delta=%d", env.prov.calls-callsBefore)
+	}
+
+	// Enable paywall checks for B and try to submit A's paywall handle -> must be ignored (0 fetches).
+	prefsB := store.NewMemberPrefs()
+	prefsB.ArticlePaywallCheck = api.ArticlePaywallCheckWebAndNews
+	env.do("PUT", "/api/prefs", prefsB, []*http.Cookie{cookieB}, nil)
+	recPwB := env.do("POST", "/api/paywall-checks", api.PaywallChecksRequest{Handles: []string{handleA}}, []*http.Cookie{cookieB}, nil)
+	var pwRespB api.PaywallChecksResponse
+	json.Unmarshal(recPwB.Body.Bytes(), &pwRespB)
+	if len(pwRespB.Restricted) != 0 || env.pwFetcher.calls != 0 {
+		t.Fatalf("B redeemed A's paywall handle! resp=%+v calls=%d", pwRespB, env.pwFetcher.calls)
+	}
+
+	// Stale tab guard: browser cookie is now B, but stale tab sends X-Ze-Profile: A -> rejected with 409!
+	staleEdit := env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieB}, map[string]string{profileHeaderName: issuedA.ProfileID})
+	if staleEdit.Code != http.StatusConflict {
+		t.Fatalf("stale tab edit = %d, want 409", staleEdit.Code)
+	}
+
+	// 6. /access switch confirmation flow.
+	// Warm session (A submitting A's key): authenticates immediately without confirmation.
+	recWarm := env.do("POST", "/api/auth/access", api.AccessRequest{Key: issuedA.AccountKey}, []*http.Cookie{cookieA}, nil)
+	var accWarm api.AccessResponse
+	json.Unmarshal(recWarm.Body.Bytes(), &accWarm)
+	if recWarm.Code != http.StatusOK || accWarm.Status != "authenticated" {
+		t.Fatalf("warm /access = %d %+v", recWarm.Code, accWarm)
+	}
+	// Switching from A to B without confirmSwitch -> returns confirm_switch and does NOT switch cookie!
+	recSwitchAsk := env.do("POST", "/api/auth/access", api.AccessRequest{Key: issuedB.AccountKey}, []*http.Cookie{cookieA}, nil)
+	var accAsk api.AccessResponse
+	json.Unmarshal(recSwitchAsk.Body.Bytes(), &accAsk)
+	if recSwitchAsk.Code != http.StatusOK || accAsk.Status != "confirm_switch" || accAsk.CurrentProfileID != issuedA.ProfileID || accAsk.TargetProfileID != issuedB.ProfileID {
+		t.Fatalf("switch prompt = %d %+v", recSwitchAsk.Code, accAsk)
+	}
+	if len(recSwitchAsk.Result().Cookies()) != 0 {
+		t.Fatalf("unconfirmed switch must not set cookie")
+	}
+	// Switching with confirmSwitch: true -> revokes A's cookie and sets B's cookie!
+	recSwitchOK := env.do("POST", "/api/auth/access", api.AccessRequest{Key: issuedB.AccountKey, ConfirmSwitch: true}, []*http.Cookie{cookieA}, nil)
+	if recSwitchOK.Code != http.StatusOK || findCookie(recSwitchOK.Result().Cookies(), profileCookieHTTPS) == nil {
+		t.Fatalf("confirmed switch failed: %d %s", recSwitchOK.Code, recSwitchOK.Body.String())
+	}
+	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old cookieA must be revoked after confirmed switch, got %d", rec.Code)
+	}
+
+	// 7. Log canary check: permanent keys, management key, session tokens, home area, search query never appear in slog output!
+	logs := env.logBuf.String()
+	for _, secret := range []string{
+		testKeyModeMaster, issuedA.AccountKey, issuedB.AccountKey, mgmtKey,
+		cookieA.Value, cookieB.Value, mgmtCookie.Value,
+		"SecretTownA", "50.123", "4.567", "sharedquery", "private-a.example", "SecretLens",
+	} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("canary %q leaked into server logs:\n%s", secret, logs)
+		}
+	}
+}
+
+func TestKeyModeConcurrentClaimAndManagementRotation(t *testing.T) {
+	env := newKeyModeEnv(t, "https://search.example")
+	ctx := context.Background()
+
+	invToken, _, err := env.st.CreateInvite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 5
+	var wg sync.WaitGroup
+	codes := make(chan int, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindInvite, Token: invToken}, nil, nil)
+			codes <- rec.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	okCount := 0
+	for c := range codes {
+		if c == http.StatusOK {
+			okCount++
+		}
+	}
+	if okCount != 1 {
+		t.Fatalf("expected exactly 1 successful concurrent invite redeem, got %d", okCount)
+	}
+
+	// Management rotation immediately revokes active management sessions and preserves profile sessions.
+	mgmtKey, err := env.st.TakeManagementKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recMLogin := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil)
+	mCookie := findCookie(recMLogin.Result().Cookies(), manageCookieName)
+
+	newMgmtKey, err := env.st.RotateManagementKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("rotated management session still worked: %d", rec.Code)
+	}
+	if rec := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old management key still worked: %d", rec.Code)
+	}
+	if rec := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: newMgmtKey}, nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("new management key failed: %d", rec.Code)
+	}
+}
+
+func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
+	env := newKeyModeEnv(t, "https://search.example")
+	ctx := context.Background()
+
+	// Verify Cache-Control: no-store on sensitive SPA shells and auth endpoints.
+	for _, path := range []string{"/access", "/claim", "/invite", "/recover", "/manage", "/api/auth/session", "/manage/api/session"} {
+		rec := env.do("GET", path, nil, nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+			t.Errorf("GET %s Cache-Control = %q, want no-store", path, cc)
+		}
+	}
+
+	// Claim owner profile and save a distinctive home area.
+	recRedeem := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{
+		Kind:  secrets.ClaimKindOwner,
+		Token: env.boot.OwnerClaimToken,
+	}, nil, nil)
+	if recRedeem.Code != http.StatusOK {
+		t.Fatalf("redeem = %d %s", recRedeem.Code, recRedeem.Body.String())
+	}
+	var issued api.IssuedKeyResponse
+	json.Unmarshal(recRedeem.Body.Bytes(), &issued)
+	pCookie := findCookie(recRedeem.Result().Cookies(), profileCookieHTTPS)
+
+	prefs := store.NewMemberPrefs()
+	prefs.HomeArea = &api.HomeArea{Label: "LifecycleCity", Lat: 51.0, Lon: 3.7, CountryCode: "be"}
+	if rec := env.do("PUT", "/api/prefs", prefs, []*http.Cookie{pCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("put prefs = %d", rec.Code)
+	}
+
+	// Management configures AI; profile reads GET /api/ai/status which must expose only {enabled, readPages}.
+	mgmtKey, err := env.st.TakeManagementKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recMLogin := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil)
+	mCookie := findCookie(recMLogin.Result().Cookies(), manageCookieName)
+
+	aiURL := "https://secret-ai-endpoint.internal/v1"
+	aiSecret := "sk-super-secret-ai-token-12345"
+	recPutAI := env.do("PUT", "/manage/api/ai/config", api.AIConfigInput{
+		Enabled:   true,
+		BaseURL:   aiURL,
+		APIKey:    &aiSecret,
+		Model:     "private-model-x",
+		ReadPages: true,
+	}, []*http.Cookie{mCookie}, nil)
+	if recPutAI.Code != http.StatusOK {
+		t.Fatalf("put manage ai config = %d %s", recPutAI.Code, recPutAI.Body.String())
+	}
+
+	recAIStatus := env.do("GET", "/api/ai/status", nil, []*http.Cookie{pCookie}, nil)
+	if recAIStatus.Code != http.StatusOK {
+		t.Fatalf("get ai status = %d %s", recAIStatus.Code, recAIStatus.Body.String())
+	}
+	rawStatus := recAIStatus.Body.String()
+	for _, forbidden := range []string{aiURL, aiSecret, "private-model-x", "hasApiKey", "baseUrl"} {
+		if strings.Contains(rawStatus, forbidden) {
+			t.Fatalf("/api/ai/status leaked %q: %s", forbidden, rawStatus)
+		}
+	}
+	var statusResp api.AICapabilities
+	if err := json.Unmarshal(recAIStatus.Body.Bytes(), &statusResp); err != nil {
+		t.Fatal(err)
+	}
+	if !statusResp.Enabled || !statusResp.ReadPages {
+		t.Fatalf("unexpected /api/ai/status: %+v", statusResp)
+	}
+
+	// Rotate key via HTTP: old cookie & old key revoked, new key re-logs in and still decrypts saved prefs.
+	recRot := env.do("POST", "/api/auth/rotate-key", nil, []*http.Cookie{pCookie}, nil)
+	if recRot.Code != http.StatusOK {
+		t.Fatalf("rotate-key = %d %s", recRot.Code, recRot.Body.String())
+	}
+	var rotated api.IssuedKeyResponse
+	json.Unmarshal(recRot.Body.Bytes(), &rotated)
+	if rotated.AccountKey == issued.AccountKey || rotated.ProfileID != issued.ProfileID {
+		t.Fatalf("unexpected rotation response: %+v", rotated)
+	}
+	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{pCookie}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old cookie worked after rotate-key: %d", rec.Code)
+	}
+	if rec := env.do("POST", "/api/auth/login", api.KeyLoginRequest{Key: issued.AccountKey}, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old key worked after rotate-key: %d", rec.Code)
+	}
+	recLogin2 := env.do("POST", "/api/auth/login", api.KeyLoginRequest{Key: rotated.AccountKey}, nil, nil)
+	if recLogin2.Code != http.StatusOK {
+		t.Fatalf("login with rotated key = %d %s", recLogin2.Code, recLogin2.Body.String())
+	}
+	pCookie2 := findCookie(recLogin2.Result().Cookies(), profileCookieHTTPS)
+	recPrefs2 := env.do("GET", "/api/prefs", nil, []*http.Cookie{pCookie2}, nil)
+	if recPrefs2.Code != http.StatusOK || !strings.Contains(recPrefs2.Body.String(), "LifecycleCity") {
+		t.Fatalf("prefs lost after key rotation: %d %s", recPrefs2.Code, recPrefs2.Body.String())
+	}
+
+	// Issue recovery claim while live: old key & active session revoked immediately, redeeming restores access to prefs.
+	recToken, _, err := env.st.RecoverProfile(ctx, issued.ProfileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{pCookie2}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("active session survived recovery issuance: %d", rec.Code)
+	}
+	recRecov := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{
+		Kind:  secrets.ClaimKindRecovery,
+		Token: recToken,
+	}, nil, nil)
+	if recRecov.Code != http.StatusOK {
+		t.Fatalf("recovery redeem = %d %s", recRecov.Code, recRecov.Body.String())
+	}
+	pCookie3 := findCookie(recRecov.Result().Cookies(), profileCookieHTTPS)
+	recPrefs3 := env.do("GET", "/api/prefs", nil, []*http.Cookie{pCookie3}, nil)
+	if recPrefs3.Code != http.StatusOK || !strings.Contains(recPrefs3.Body.String(), "LifecycleCity") {
+		t.Fatalf("prefs lost after recovery: %d %s", recPrefs3.Code, recPrefs3.Body.String())
+	}
+
+	// Delete the last remaining profile via HTTP: profile gone, management session stays valid.
+	if rec := env.do("DELETE", "/api/auth/profile", nil, []*http.Cookie{pCookie3}, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete profile = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{pCookie3}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("deleted profile cookie still worked: %d", rec.Code)
+	}
+	if rec := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("management failed after deleting last profile: %d %s", rec.Code, rec.Body.String())
+	}
+}

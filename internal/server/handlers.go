@@ -28,13 +28,22 @@ import (
 
 const maxQueryLen = 512
 
-// userID resolves the requesting user. Only the owner exists while
-// ZE_AUTH=none; session/proxy auth will plug in here.
-func (s *Server) userID(*http.Request) int64 { return store.OwnerID }
+// userID resolves the authenticated user's internal ID (OwnerID in none mode).
+func (s *Server) userID(r *http.Request) int64 { return s.principal(r).userID }
 
-// GET /search?q=... — address-bar entry point: bangs redirect immediately,
-// everything else gets the SPA shell (whose boot script starts the API call).
+// principalScope returns the non-secret isolation scope (profileID in key mode,
+// empty in none mode) used to isolate caches, flights and admission caps.
+func (s *Server) principalScope(r *http.Request) string { return s.principal(r).profileID }
+
+// GET /search?q=... — address-bar entry point: bangs redirect immediately when
+// authenticated; everything else gets the SPA shell.
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.optionalProfile(r)
+	if !ok {
+		// Unauthenticated in key mode: never resolve bangs or touch user data.
+		s.serveShellNoStore(w)
+		return
+	}
 	q := r.URL.Query().Get("q")
 	if rest, ok := stripAIBang(q); ok {
 		// `!ai` is handled in-app: search for the rest and ask for an answer.
@@ -51,7 +60,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.Contains(q, "!") {
-		user, err := s.store.Bangs(r.Context(), s.userID(r))
+		user, err := s.store.Bangs(r.Context(), p.userID)
 		if err != nil {
 			slog.Error("load bangs", "err", err)
 		}
@@ -151,18 +160,28 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 }
 
 func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in searchInput) (*api.SearchResponse, paywall.Policy, error) {
-	uid := s.userID(r)
+	p := s.principal(r)
+	uid := p.userID
 	prefs, err := s.store.Prefs(ctx, uid)
 	if err != nil {
+		if s.keyMode() {
+			return nil, paywall.Policy{}, err
+		}
 		slog.Error("load prefs", "err", err)
 		prefs = store.DefaultPrefs()
 	}
 	rules, err := s.store.DomainRules(ctx, uid)
 	if err != nil {
+		if s.keyMode() {
+			return nil, paywall.Policy{}, err
+		}
 		slog.Error("load domain rules", "err", err)
 	}
 	tags, err := s.store.DomainTags(ctx, uid)
 	if err != nil {
+		if s.keyMode() {
+			return nil, paywall.Policy{}, err
+		}
 		slog.Error("load site tags", "err", err)
 	}
 	policy := s.paywallPolicyFrom(prefs, rules, tags)
@@ -189,6 +208,7 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		}
 	}
 	resp, err := s.search.Search(ctx, search.Request{
+		Scope:       p.profileID,
 		Text:        text,
 		Vertical:    in.vertical,
 		Cursor:      in.cursor,
@@ -310,7 +330,7 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	img, err := s.images.Get(r.Context(), mode, raw)
+	img, err := s.images.GetScoped(r.Context(), s.principalScope(r), mode, raw)
 	if err != nil {
 		// Never log err: fetch errors embed the image URL.
 		w.Header().Set("Cache-Control", "no-store")
@@ -319,26 +339,35 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", img.ContentType)
-	h.Set("Cache-Control", "private, max-age=86400")
+	if s.keyMode() {
+		h.Set("Cache-Control", "private, no-store")
+	} else {
+		h.Set("Cache-Control", "private, max-age=86400")
+	}
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Write(img.Data)
 }
 
 // GET /suggest?q= — OpenSearch suggestions format, also used by the app.
-// Always answers with a valid (possibly empty) suggestion list.
+// Always answers with a valid (possibly empty) suggestion list. Unauthenticated
+// requests in key mode immediately return empty suggestions without outbound work.
 func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	list := []string{}
-	if t := strings.TrimSpace(q); strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
-		// Address-bar bang completion: "!yo" → "!yt", "!youtube"...
-		for _, b := range s.bangs.Suggest(t, s.userBangs(r), 8) {
-			list = append(list, "!"+b.Trigger)
-		}
-	} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") {
-		prefs, err := s.store.Prefs(r.Context(), s.userID(r))
-		if err == nil && prefs.Suggestions {
-			if got, err := s.search.Suggest(r.Context(), q); err == nil {
-				list = got
+	p, ok := s.optionalProfile(r)
+	if ok {
+		if t := strings.TrimSpace(q); strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
+			// Address-bar bang completion: "!yo" → "!yt", "!youtube"...
+			userBangs, _ := s.store.Bangs(r.Context(), p.userID)
+			for _, b := range s.bangs.Suggest(t, userBangs, 8) {
+				list = append(list, "!"+b.Trigger)
+			}
+		} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") {
+			prefs, err := s.store.Prefs(r.Context(), p.userID)
+			if err == nil && prefs.Suggestions {
+				if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
+					list = got
+				}
 			}
 		}
 	}
@@ -396,12 +425,16 @@ func (s *Server) handleOpenSearch(w http.ResponseWriter, _ *http.Request) {
 
 // GET /fav/{host}
 func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
-	get, missTTL := s.favicon.Get, "private, max-age=3600"
+	scope := s.principalScope(r)
+	get, missTTL := s.favicon.GetScoped, "private, max-age=3600"
+	if s.keyMode() {
+		missTTL = "no-store"
+	}
 	if r.URL.Query().Get("cached") == "1" {
 		// A miss may become a hit once the icon is fetched elsewhere.
-		get, missTTL = s.favicon.Cached, "no-store"
+		get, missTTL = s.favicon.CachedScoped, "no-store"
 	}
-	data, ct, err := get(r.Context(), r.PathValue("host"))
+	data, ct, err := get(r.Context(), scope, r.PathValue("host"))
 	if err != nil {
 		w.Header().Set("Cache-Control", missTTL)
 		http.NotFound(w, r)
@@ -409,7 +442,11 @@ func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", ct)
-	h.Set("Cache-Control", "private, max-age=604800")
+	if s.keyMode() {
+		h.Set("Cache-Control", "private, no-store")
+	} else {
+		h.Set("Cache-Control", "private, max-age=604800")
+	}
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Write(data)
 }

@@ -66,12 +66,15 @@ func TestCacheKeyCoversEvidence(t *testing.T) {
 	cfg := settings{BaseURL: "https://x/v1", Model: "m"}
 	a := []Source{{URL: "https://a/", Title: "T", Snippet: "old"}}
 	b := []Source{{URL: "https://a/", Title: "T", Snippet: "new"}}
-	if cacheKey(cfg, "q", a) == cacheKey(cfg, "q", b) {
+	if cacheKey("", cfg, "q", a) == cacheKey("", cfg, "q", b) {
 		t.Error("changed snippets must change the cache key")
+	}
+	if cacheKey("prf_a", cfg, "q", a) == cacheKey("prf_b", cfg, "q", a) {
+		t.Error("different principals must not share an AI cache key")
 	}
 	deep := []Source{{URL: "https://a/", Title: "T", Snippet: "old", Passages: []string{"page text"}}}
 	deeper := []Source{{URL: "https://a/", Title: "T", Snippet: "old", Passages: []string{"other page text"}}}
-	if cacheKey(cfg, "q", a) == cacheKey(cfg, "q", deep) || cacheKey(cfg, "q", deep) == cacheKey(cfg, "q", deeper) {
+	if cacheKey("", cfg, "q", a) == cacheKey("", cfg, "q", deep) || cacheKey("", cfg, "q", deep) == cacheKey("", cfg, "q", deeper) {
 		t.Error("page passages must change the cache key")
 	}
 }

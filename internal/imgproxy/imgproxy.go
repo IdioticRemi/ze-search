@@ -56,9 +56,10 @@ const (
 	cacheTTL       = 24 * time.Hour
 	failureTTL     = 2 * time.Minute
 
-	globalLimit  = 12
-	perHostLimit = 4
-	fullLimit    = 2
+	globalLimit   = 12
+	perHostLimit  = 4
+	perScopeLimit = 6
+	fullLimit     = 2
 )
 
 var (
@@ -82,10 +83,12 @@ type Service struct {
 	getters  map[Mode]Getter
 	deadline map[Mode]time.Duration
 
-	global chan struct{}
-	full   chan struct{}
-	hostMu sync.Mutex
-	hosts  map[string]*hostSlot
+	global  chan struct{}
+	full    chan struct{}
+	hostMu  sync.Mutex
+	hosts   map[string]*hostSlot
+	scopeMu sync.Mutex
+	scopes  map[string]*hostSlot
 
 	cache    *cache.LRU[Image]
 	failures *cache.LRU[struct{}]
@@ -146,6 +149,7 @@ func New(key []byte, thumb, full Getter) *Service {
 		global:   make(chan struct{}, globalLimit),
 		full:     make(chan struct{}, fullLimit),
 		hosts:    map[string]*hostSlot{},
+		scopes:   map[string]*hostSlot{},
 		cache:    cache.NewLRU[Image](cacheEntries),
 		failures: cache.NewLRU[struct{}](2048),
 		flights:  map[string]*flight{},
@@ -190,7 +194,13 @@ func (s *Service) Verify(m Mode, raw, sig string) error {
 
 // Get returns a validated image. Callers must Verify first.
 func (s *Service) Get(ctx context.Context, m Mode, raw string) (Image, error) {
-	key := string(m) + "\x00" + raw
+	return s.GetScoped(ctx, "", m, raw)
+}
+
+// GetScoped returns a validated image isolated to scope's in-memory cache,
+// flights and per-profile concurrency cap. Callers must Verify first.
+func (s *Service) GetScoped(ctx context.Context, scope string, m Mode, raw string) (Image, error) {
+	key := scope + "\x00" + string(m) + "\x00" + raw
 	if img, ok := s.cache.Get(key); ok {
 		return img, nil
 	}
@@ -215,7 +225,7 @@ func (s *Service) Get(ctx context.Context, m Mode, raw string) (Image, error) {
 		fctx, cancel := context.WithTimeout(context.Background(), s.deadline[m])
 		fl = &flight{done: make(chan struct{}), cancel: cancel}
 		s.flights[key] = fl
-		go s.run(fctx, fl, key, m, raw)
+		go s.run(fctx, fl, key, scope, m, raw)
 	}
 	fl.waiters++
 	s.flightMu.Unlock()
@@ -237,9 +247,9 @@ func (s *Service) Get(ctx context.Context, m Mode, raw string) (Image, error) {
 	}
 }
 
-func (s *Service) run(ctx context.Context, fl *flight, key string, m Mode, raw string) {
+func (s *Service) run(ctx context.Context, fl *flight, key, scope string, m Mode, raw string) {
 	defer fl.cancel()
-	img, err := s.fetch(ctx, m, raw)
+	img, err := s.fetch(ctx, scope, m, raw)
 	switch {
 	case err == nil:
 		if m == Thumb && len(img.Data) <= cacheableBytes {
@@ -259,9 +269,9 @@ func (s *Service) run(ctx context.Context, fl *flight, key string, m Mode, raw s
 	close(fl.done)
 }
 
-func (s *Service) fetch(ctx context.Context, m Mode, raw string) (Image, error) {
+func (s *Service) fetch(ctx context.Context, scope string, m Mode, raw string) (Image, error) {
 	u, _ := url.Parse(raw)
-	release, err := s.acquire(ctx, m, u.Hostname())
+	release, err := s.acquire(ctx, scope, m, u.Hostname())
 	if err != nil {
 		return Image{}, err
 	}
@@ -277,11 +287,11 @@ func (s *Service) fetch(ctx context.Context, m Mode, raw string) (Image, error) 
 	return Image{Data: data, ContentType: ct}, nil
 }
 
-// acquire takes a global slot, a per-host slot and, for originals, one of
-// the few full-size slots, so thumbnails stay responsive while a large
-// image downloads and no single image host gets hammered.
-func (s *Service) acquire(ctx context.Context, m Mode, host string) (func(), error) {
+// acquire takes a global slot, a per-host slot, optional per-scope slot and,
+// for originals, one of the few full-size slots.
+func (s *Service) acquire(ctx context.Context, scope string, m Mode, host string) (func(), error) {
 	var held []chan struct{}
+	var releaseScope func()
 	release := func() {
 		for _, c := range held {
 			<-c
@@ -293,6 +303,9 @@ func (s *Service) acquire(ctx context.Context, m Mode, host string) (func(), err
 			}
 		}
 		s.hostMu.Unlock()
+		if releaseScope != nil {
+			releaseScope()
+		}
 	}
 	s.hostMu.Lock()
 	h := s.hosts[host]
@@ -304,6 +317,26 @@ func (s *Service) acquire(ctx context.Context, m Mode, host string) (func(), err
 	s.hostMu.Unlock()
 
 	sems := []chan struct{}{h.sem, s.global}
+	if scope != "" {
+		s.scopeMu.Lock()
+		sc := s.scopes[scope]
+		if sc == nil {
+			sc = &hostSlot{sem: make(chan struct{}, perScopeLimit)}
+			s.scopes[scope] = sc
+		}
+		sc.refs++
+		s.scopeMu.Unlock()
+		releaseScope = func() {
+			s.scopeMu.Lock()
+			if sl := s.scopes[scope]; sl != nil {
+				if sl.refs--; sl.refs == 0 {
+					delete(s.scopes, scope)
+				}
+			}
+			s.scopeMu.Unlock()
+		}
+		sems = append([]chan struct{}{sc.sem}, sems...)
+	}
 	if m == Full {
 		sems = append([]chan struct{}{s.full}, sems...)
 	}

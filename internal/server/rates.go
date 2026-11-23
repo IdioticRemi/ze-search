@@ -21,6 +21,10 @@ func (s *Server) handleRates(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "rates_unavailable", "exchange rates are unavailable right now")
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	if s.keyMode() {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	}
 	writeJSON(w, http.StatusOK, rates)
 }

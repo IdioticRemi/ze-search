@@ -122,6 +122,10 @@ func TestNoQueryStringsInLogs(t *testing.T) {
 						t.Errorf("%s: logs %s; never log URLs or query strings (they contain search terms)",
 							gf.fset.Position(s.Pos()), s.Sel.Name)
 					}
+					if s.Sel.Name == "SecretKey" || s.Sel.Name == "LegacySecretKey" || s.Sel.Name == "AccountKey" || s.Sel.Name == "OwnerClaimToken" || s.Sel.Name == "SessionToken" {
+						t.Errorf("%s: logs %s; never log credentials, keys or tokens",
+							gf.fset.Position(s.Pos()), s.Sel.Name)
+					}
 					return true
 				})
 			}

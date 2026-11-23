@@ -45,15 +45,26 @@ type Service struct {
 	suggest   *cache.LRU[[]string]
 	sf        singleflight.Group
 
+	scopeMu sync.Mutex
+	scopes  map[string]*scopeSlot
+
 	statusMu sync.Mutex
 	status   map[int64]api.ProviderStatus
 }
+
+type scopeSlot struct {
+	sem  chan struct{}
+	refs int
+}
+
+const perScopeSearchLimit = 2
 
 func NewService(instances []provider.Instance) *Service {
 	return &Service{
 		instances: instances,
 		results:   cache.NewLRU[*api.SearchResponse](500),
 		suggest:   cache.NewLRU[[]string](2000),
+		scopes:    map[string]*scopeSlot{},
 		status:    map[int64]api.ProviderStatus{},
 	}
 }
@@ -94,6 +105,9 @@ func (s *Service) AvailableVerticals() []api.Vertical {
 }
 
 type Request struct {
+	// Scope isolates user-derived caches, flights and per-profile admission in
+	// key mode (non-secret profile ID). Empty in none mode.
+	Scope      string
 	Text       string
 	Vertical   provider.Vertical
 	Cursor     string // opaque composite cursor from a previous response
@@ -112,9 +126,45 @@ type Request struct {
 	LensDomains []string
 }
 
+func (s *Service) acquireScope(ctx context.Context, scope string) (func(), error) {
+	if scope == "" {
+		return func() {}, nil
+	}
+	s.scopeMu.Lock()
+	slot := s.scopes[scope]
+	if slot == nil {
+		slot = &scopeSlot{sem: make(chan struct{}, perScopeSearchLimit)}
+		s.scopes[scope] = slot
+	}
+	slot.refs++
+	s.scopeMu.Unlock()
+	releaseRef := func() {
+		s.scopeMu.Lock()
+		if sl := s.scopes[scope]; sl != nil {
+			if sl.refs--; sl.refs == 0 {
+				delete(s.scopes, scope)
+			}
+		}
+		s.scopeMu.Unlock()
+	}
+	select {
+	case slot.sem <- struct{}{}:
+		return func() {
+			<-slot.sem
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
+}
+
 func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, error) {
 	r.Text = strings.Join(strings.Fields(r.Text), " ")
 	key := strings.Join([]string{string(r.Vertical), r.Text, r.Cursor, r.Language, strconv.Itoa(r.SafeSearch), string(r.TimeRange)}, "\x00")
+	if r.Scope != "" {
+		key = r.Scope + "\x00" + key
+	}
 
 	resp, ok := s.results.Get(key)
 	if !ok {
@@ -124,6 +174,11 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 			if cached, ok := s.results.Get(key); ok {
 				return cached, nil
 			}
+			release, err := s.acquireScope(ctx, r.Scope)
+			if err != nil {
+				return nil, err
+			}
+			defer release()
 			// Detach from the first caller's cancellation so a closed tab
 			// doesn't fail the shared request for everyone else.
 			ctx := context.WithoutCancel(ctx)
@@ -370,11 +425,16 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 
 // Suggest returns autocomplete entries from the first provider that offers them.
 func (s *Service) Suggest(ctx context.Context, text string) ([]string, error) {
+	return s.SuggestScoped(ctx, "", text)
+}
+
+// SuggestScoped isolates suggestion cache and flights per principal scope.
+func (s *Service) SuggestScoped(ctx context.Context, scope, text string) ([]string, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return []string{}, nil
 	}
-	key := strings.ToLower(text)
+	key := scope + "\x00" + strings.ToLower(text)
 	if v, ok := s.suggest.Get(key); ok {
 		return v, nil
 	}

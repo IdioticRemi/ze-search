@@ -64,52 +64,100 @@ func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.S
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write([]byte("ok"))
+	})
 	mux.HandleFunc("GET /search", s.handleSearchPage)
 	mux.HandleFunc("GET /suggest", s.handleSuggest)
 	mux.HandleFunc("GET /opensearch.xml", s.handleOpenSearch)
-	mux.HandleFunc("GET /fav/{host}", s.handleFavicon)
-	mux.HandleFunc("GET "+imgproxy.Path, s.handleImage)
+	mux.HandleFunc("GET /fav/{host}", s.requireProfile(s.handleFavicon))
+	mux.HandleFunc("GET "+imgproxy.Path, s.requireProfile(s.handleImage))
 
-	mux.HandleFunc("GET /api/search", s.handleSearchAPI)
-	mux.HandleFunc("POST /api/paywall-checks", s.handlePaywallChecks)
-	mux.HandleFunc("GET /api/verticals", s.handleVerticals)
-	mux.HandleFunc("GET /api/rates", s.handleRates)
-	mux.HandleFunc("GET /api/prefs", s.handleGetPrefs)
-	mux.HandleFunc("PUT /api/prefs", s.handlePutPrefs)
-	mux.HandleFunc("GET /api/domain-rules", s.handleListDomainRules)
-	mux.HandleFunc("GET /api/lenses", s.handleListLenses)
-	mux.HandleFunc("POST /api/lenses", s.handleSaveLens)
-	mux.HandleFunc("PUT /api/lenses/{id}", s.handleSaveLens)
-	mux.HandleFunc("DELETE /api/lenses/{id}", s.handleDeleteLens)
-	mux.HandleFunc("POST /api/domain-rules", s.handleCreateDomainRule)
-	mux.HandleFunc("DELETE /api/domain-rules/{id}", s.handleDeleteDomainRule)
-	mux.HandleFunc("GET /api/domain-tags", s.handleListDomainTags)
-	mux.HandleFunc("PUT /api/domain-tags", s.handlePutDomainTags)
-	mux.HandleFunc("GET /api/tag-lists", s.handleListTagLists)
-	mux.HandleFunc("GET /api/ai/config", s.handleGetAIConfig)
-	mux.HandleFunc("PUT /api/ai/config", s.handlePutAIConfig)
-	mux.HandleFunc("POST /api/ai/models", s.handleAIModels)
-	mux.HandleFunc("GET /api/ai/answer", s.handleAIAnswer)
-	mux.HandleFunc("POST /api/ai/followup", s.handleAIFollowUp)
-	mux.HandleFunc("GET /api/bangs", s.handleSearchBangs)
-	mux.HandleFunc("GET /api/bangs/lookup", s.handleLookupBang)
-	mux.HandleFunc("GET /api/bangs/custom", s.handleListCustomBangs)
-	mux.HandleFunc("PUT /api/bangs/custom", s.handlePutCustomBang)
-	mux.HandleFunc("DELETE /api/bangs/custom/{trigger}", s.handleDeleteCustomBang)
-	mux.HandleFunc("GET /api/providers", s.handleListProviders)
-	mux.HandleFunc("POST /api/providers", s.handleCreateProvider)
-	mux.HandleFunc("PUT /api/providers/order", s.handleReorderProviders)
-	mux.HandleFunc("PUT /api/providers/{id}", s.handleUpdateProvider)
-	mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
-	mux.HandleFunc("POST /api/providers/test", s.handleTestProvider)
+	// Bootstrap / onboarding / management SPA shells: served directly with 200
+	// and no-store (never redirected, so fragments on /access are never carried
+	// across redirects).
+	for _, p := range []string{"/access", "/invite", "/claim", "/recover", "/manage"} {
+		mux.HandleFunc("GET "+p, func(w http.ResponseWriter, _ *http.Request) {
+			s.serveShellNoStore(w)
+		})
+	}
+
+	// Profile auth & claim endpoints.
+	mux.HandleFunc("GET /api/auth/session", s.handleAuthSession)
+	mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/auth/access", s.handleAuthAccess)
+	mux.HandleFunc("POST /api/auth/claim/preview", s.handleClaimPreview)
+	mux.HandleFunc("POST /api/auth/claim/redeem", s.handleClaimRedeem)
+	mux.HandleFunc("POST /api/auth/logout", s.requireProfile(s.handleAuthLogout))
+	mux.HandleFunc("POST /api/auth/rotate-key", s.requireProfile(s.handleAuthRotateKey))
+	mux.HandleFunc("DELETE /api/auth/profile", s.requireProfile(s.handleAuthDeleteProfile))
+
+	// Profile-scoped search & personal settings API.
+	mux.HandleFunc("GET /api/search", s.requireProfile(s.handleSearchAPI))
+	mux.HandleFunc("POST /api/paywall-checks", s.requireProfile(s.handlePaywallChecks))
+	mux.HandleFunc("GET /api/verticals", s.requireProfile(s.handleVerticals))
+	mux.HandleFunc("GET /api/rates", s.requireProfile(s.handleRates))
+	mux.HandleFunc("GET /api/prefs", s.requireProfile(s.handleGetPrefs))
+	mux.HandleFunc("PUT /api/prefs", s.requireProfile(s.handlePutPrefs))
+	mux.HandleFunc("GET /api/domain-rules", s.requireProfile(s.handleListDomainRules))
+	mux.HandleFunc("POST /api/domain-rules", s.requireProfile(s.handleCreateDomainRule))
+	mux.HandleFunc("DELETE /api/domain-rules/{id}", s.requireProfile(s.handleDeleteDomainRule))
+	mux.HandleFunc("GET /api/lenses", s.requireProfile(s.handleListLenses))
+	mux.HandleFunc("POST /api/lenses", s.requireProfile(s.handleSaveLens))
+	mux.HandleFunc("PUT /api/lenses/{id}", s.requireProfile(s.handleSaveLens))
+	mux.HandleFunc("DELETE /api/lenses/{id}", s.requireProfile(s.handleDeleteLens))
+	mux.HandleFunc("GET /api/domain-tags", s.requireProfile(s.handleListDomainTags))
+	mux.HandleFunc("PUT /api/domain-tags", s.requireProfile(s.handlePutDomainTags))
+	mux.HandleFunc("GET /api/tag-lists", s.requireProfile(s.handleListTagLists))
+	mux.HandleFunc("GET /api/ai/status", s.requireProfile(s.handleGetAIStatus))
+	mux.HandleFunc("GET /api/ai/answer", s.requireProfile(s.handleAIAnswer))
+	mux.HandleFunc("POST /api/ai/followup", s.requireProfile(s.handleAIFollowUp))
+	mux.HandleFunc("GET /api/bangs", s.requireProfile(s.handleSearchBangs))
+	mux.HandleFunc("GET /api/bangs/lookup", s.requireProfile(s.handleLookupBang))
+	mux.HandleFunc("GET /api/bangs/custom", s.requireProfile(s.handleListCustomBangs))
+	mux.HandleFunc("PUT /api/bangs/custom", s.requireProfile(s.handlePutCustomBang))
+	mux.HandleFunc("DELETE /api/bangs/custom/{trigger}", s.requireProfile(s.handleDeleteCustomBang))
+
+	// Installation management API (scoped under /manage so the management
+	// cookie with Path=/manage is only ever sent here).
+	mux.HandleFunc("GET /manage/api/session", s.handleManageSession)
+	mux.HandleFunc("POST /manage/api/login", s.handleManageLogin)
+	mux.HandleFunc("POST /manage/api/logout", s.requireManagement(s.handleManageLogout))
+	mux.HandleFunc("GET /manage/api/providers", s.requireManagement(s.handleListProviders))
+	mux.HandleFunc("POST /manage/api/providers", s.requireManagement(s.handleCreateProvider))
+	mux.HandleFunc("PUT /manage/api/providers/order", s.requireManagement(s.handleReorderProviders))
+	mux.HandleFunc("PUT /manage/api/providers/{id}", s.requireManagement(s.handleUpdateProvider))
+	mux.HandleFunc("DELETE /manage/api/providers/{id}", s.requireManagement(s.handleDeleteProvider))
+	mux.HandleFunc("POST /manage/api/providers/test", s.requireManagement(s.handleTestProvider))
+	mux.HandleFunc("GET /manage/api/ai/config", s.requireManagement(s.handleGetAIConfig))
+	mux.HandleFunc("PUT /manage/api/ai/config", s.requireManagement(s.handlePutAIConfig))
+	mux.HandleFunc("POST /manage/api/ai/models", s.requireManagement(s.handleAIModels))
+	mux.HandleFunc("/manage/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
+	})
+
+	// Legacy single-owner installation config endpoints remain active only in
+	// unconverted ZE_AUTH=none mode. In key mode they return 404.
+	if !s.keyMode() {
+		mux.HandleFunc("GET /api/ai/config", s.handleGetAIConfig)
+		mux.HandleFunc("PUT /api/ai/config", s.handlePutAIConfig)
+		mux.HandleFunc("POST /api/ai/models", s.handleAIModels)
+		mux.HandleFunc("GET /api/providers", s.handleListProviders)
+		mux.HandleFunc("POST /api/providers", s.handleCreateProvider)
+		mux.HandleFunc("PUT /api/providers/order", s.handleReorderProviders)
+		mux.HandleFunc("PUT /api/providers/{id}", s.handleUpdateProvider)
+		mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
+		mux.HandleFunc("POST /api/providers/test", s.handleTestProvider)
+	}
+
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
 	})
 
 	mux.HandleFunc("/", s.handleStatic)
 
-	return recoverer(logRequests(s.securityHeaders(sameOrigin(mux))))
+	return recoverer(logRequests(s.securityHeaders(s.sameOriginMiddleware(mux))))
 }
 
 // ---- SPA shell & static assets ----
@@ -121,7 +169,22 @@ func (s *Server) serveShell(w http.ResponseWriter) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-cache")
+	if s.keyMode() {
+		h.Set("Cache-Control", "no-store")
+	} else {
+		h.Set("Cache-Control", "no-cache")
+	}
+	w.Write(s.shell)
+}
+
+func (s *Server) serveShellNoStore(w http.ResponseWriter) {
+	if s.shell == nil {
+		http.Error(w, "frontend not built: run `vp run build:web`, or use the Vite dev server on :5173 during development", http.StatusServiceUnavailable)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
 	w.Write(s.shell)
 }
 
@@ -196,22 +259,35 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// sameOrigin rejects cross-site state-changing requests (CSRF protection).
-func sameOrigin(next http.Handler) http.Handler {
+// sameOriginMiddleware rejects cross-site state-changing requests (CSRF protection).
+// In ZE_AUTH=key mode it requires an exact match against the configured canonical
+// public origin (and rejects missing Origin or non-same-origin Sec-Fetch-Site).
+func (s *Server) sameOriginMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			next.ServeHTTP(w, r)
 			return
 		}
-		if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
-			if site != "same-origin" {
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+			writeError(w, http.StatusForbidden, "cross_origin", "cross-origin request rejected")
+			return
+		}
+		if s.keyMode() {
+			want := s.expectedOrigin()
+			origin := r.Header.Get("Origin")
+			if want == "" || origin == "" || !strings.EqualFold(origin, want) {
 				writeError(w, http.StatusForbidden, "cross_origin", "cross-origin request rejected")
 				return
 			}
-		} else if origin := r.Header.Get("Origin"); origin != "" && !strings.HasSuffix(origin, "://"+r.Host) {
-			writeError(w, http.StatusForbidden, "cross_origin", "cross-origin request rejected")
+			next.ServeHTTP(w, r)
 			return
+		}
+		if site := r.Header.Get("Sec-Fetch-Site"); site == "" {
+			if origin := r.Header.Get("Origin"); origin != "" && !strings.HasSuffix(origin, "://"+r.Host) {
+				writeError(w, http.StatusForbidden, "cross_origin", "cross-origin request rejected")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

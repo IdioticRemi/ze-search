@@ -195,7 +195,7 @@ func (s *Server) afterProviderChange(w http.ResponseWriter, r *http.Request, err
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "provider not found")
 		return
-	case err != nil && strings.Contains(err.Error(), "UNIQUE"):
+	case errors.Is(err, store.ErrDuplicateProvider), err != nil && strings.Contains(err.Error(), "UNIQUE"):
 		writeError(w, http.StatusConflict, "duplicate_name", "a provider with this name already exists")
 		return
 	case err != nil:
