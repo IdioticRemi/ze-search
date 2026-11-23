@@ -1,27 +1,33 @@
 import type { VerticalId } from "./verticals";
 import type {
-  VerticalsResponse,
+  AccessResponse,
+  AICapabilities,
   AIConfig,
   AIConfigInput,
   AIFollowUpRequest,
   AIModelsRequest,
   AIModelsResponse,
+  AuthSession,
   Bang,
   BangInput,
-  Lens,
-  LensInput,
-  ProviderInput,
-  ProvidersResponse,
-  ProviderTestResult,
+  ClaimPreviewResponse,
   DomainRule,
   DomainRuleInput,
   DomainTags,
   ErrorResponse,
+  IssuedKeyResponse,
+  Lens,
+  LensInput,
+  ManagementSession,
   PaywallChecksResponse,
   Prefs,
+  ProviderInput,
+  ProvidersResponse,
+  ProviderTestResult,
   Rates,
   SearchResponse,
   TagList,
+  VerticalsResponse,
 } from "../gen/api";
 
 export class ApiError extends Error {
@@ -37,7 +43,46 @@ export class ApiError extends Error {
 const networkError = () =>
   new ApiError(0, "network", "Can't reach ze-search. Check your connection and try again.");
 
-async function parse<T>(res: Response): Promise<T> {
+// In-memory profile precondition sent as X-Ze-Profile on profile API calls so
+// a stale tab from Profile A can neither read nor overwrite Profile B after a
+// cross-tab cookie switch. Never persisted to browser storage.
+let activeProfileHeader: string | null = null;
+
+export function setActiveProfileHeader(profileId: string | null) {
+  activeProfileHeader = profileId || null;
+}
+
+export function getActiveProfileHeader(): string | null {
+  return activeProfileHeader;
+}
+
+type InvalidationListener = (reason: "unauthenticated" | "profile_mismatch") => void;
+const invalidationListeners = new Set<InvalidationListener>();
+
+export function onAuthInvalidated(fn: InvalidationListener): () => void {
+  invalidationListeners.add(fn);
+  return () => invalidationListeners.delete(fn);
+}
+
+function notifyAuthInvalidated(reason: "unauthenticated" | "profile_mismatch") {
+  for (const fn of invalidationListeners) fn(reason);
+}
+
+function isProfileScopedPath(path: string): boolean {
+  if (path.startsWith("/suggest")) return true;
+  if (!path.startsWith("/api/")) return false;
+  if (
+    path.startsWith("/api/auth/session") ||
+    path.startsWith("/api/auth/login") ||
+    path.startsWith("/api/auth/access") ||
+    path.startsWith("/api/auth/claim/")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function parse<T>(res: Response, path: string): Promise<T> {
   if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T;
   let body: Partial<ErrorResponse> = {};
   try {
@@ -45,12 +90,23 @@ async function parse<T>(res: Response): Promise<T> {
   } catch {
     // non-JSON error body (e.g. reverse proxy page)
   }
-  throw new ApiError(res.status, body.code ?? `http_${res.status}`, body.error ?? res.statusText);
+  const code = body.code ?? `http_${res.status}`;
+  if (isProfileScopedPath(path)) {
+    if (res.status === 409 && code === "profile_mismatch") {
+      notifyAuthInvalidated("profile_mismatch");
+    } else if (res.status === 401 && code === "unauthenticated") {
+      notifyAuthInvalidated("unauthenticated");
+    }
+  }
+  throw new ApiError(res.status, code, body.error ?? res.statusText);
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body) headers["Content-Type"] = "application/json";
+  if (activeProfileHeader && isProfileScopedPath(path)) {
+    headers["X-Ze-Profile"] = activeProfileHeader;
+  }
   let res: Response;
   try {
     res = await fetch(path, { ...init, headers, credentials: "same-origin" });
@@ -58,8 +114,71 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw networkError();
   }
-  return parse<T>(res);
+  return parse<T>(res, path);
 }
+
+// ---- auth & claims ----
+
+export type ClaimKind = "owner_claim" | "invite" | "recovery";
+
+export const getAuthSession = () => request<AuthSession>("/api/auth/session");
+export const loginWithKey = (key: string) =>
+  request<AuthSession>("/api/auth/login", { method: "POST", body: JSON.stringify({ key }) });
+export const exchangeAccessKey = (key: string, confirmSwitch = false) =>
+  request<AccessResponse>("/api/auth/access", {
+    method: "POST",
+    body: JSON.stringify({ key, confirmSwitch }),
+  });
+export const previewClaim = (kind: ClaimKind, token: string) =>
+  request<ClaimPreviewResponse>("/api/auth/claim/preview", {
+    method: "POST",
+    body: JSON.stringify({ kind, token }),
+  });
+export const redeemClaim = (kind: ClaimKind, token: string, confirmSwitch = false) =>
+  request<IssuedKeyResponse>("/api/auth/claim/redeem", {
+    method: "POST",
+    body: JSON.stringify({ kind, token, confirmSwitch }),
+  });
+export const logoutProfile = () => request<void>("/api/auth/logout", { method: "POST" });
+export const rotateProfileKey = () =>
+  request<IssuedKeyResponse>("/api/auth/rotate-key", { method: "POST" });
+export const deleteProfile = () => request<void>("/api/auth/profile", { method: "DELETE" });
+
+// ---- installation management (/manage/api/*) ----
+
+export const getManageSession = () => request<ManagementSession>("/manage/api/session");
+export const loginManage = (key: string) =>
+  request<ManagementSession>("/manage/api/login", {
+    method: "POST",
+    body: JSON.stringify({ key }),
+  });
+export const logoutManage = () => request<void>("/manage/api/logout", { method: "POST" });
+
+export const manageListProviders = () => request<ProvidersResponse>("/manage/api/providers");
+export const manageCreateProvider = (p: ProviderInput) =>
+  request<ProvidersResponse>("/manage/api/providers", { method: "POST", body: JSON.stringify(p) });
+export const manageUpdateProvider = (id: number, p: ProviderInput) =>
+  request<ProvidersResponse>(`/manage/api/providers/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(p),
+  });
+export const manageDeleteProvider = (id: number) =>
+  request<ProvidersResponse>(`/manage/api/providers/${id}`, { method: "DELETE" });
+export const manageReorderProviders = (ids: number[]) =>
+  request<ProvidersResponse>("/manage/api/providers/order", {
+    method: "PUT",
+    body: JSON.stringify({ ids }),
+  });
+export const manageTestProvider = (p: ProviderInput & { id?: number }) =>
+  request<ProviderTestResult>("/manage/api/providers/test", {
+    method: "POST",
+    body: JSON.stringify(p),
+  });
+export const manageGetAIConfig = () => request<AIConfig>("/manage/api/ai/config");
+export const managePutAIConfig = (c: AIConfigInput) =>
+  request<AIConfig>("/manage/api/ai/config", { method: "PUT", body: JSON.stringify(c) });
+export const manageDiscoverAIModels = (r: AIModelsRequest) =>
+  request<AIModelsResponse>("/manage/api/ai/models", { method: "POST", body: JSON.stringify(r) });
 
 // ---- search ----
 
@@ -111,7 +230,7 @@ export async function fetchSearch(p: SearchParams, signal?: AbortSignal): Promis
     } catch {
       throw networkError();
     }
-    return parse<SearchResponse>(res);
+    return parse<SearchResponse>(res, "/api/search");
   }
   return request<SearchResponse>(`/api/search?${searchQueryString(p)}`, { signal });
 }
@@ -172,7 +291,7 @@ export const putCustomBang = (b: BangInput) =>
 export const deleteCustomBang = (trigger: string) =>
   request<void>(`/api/bangs/custom/${encodeURIComponent(trigger)}`, { method: "DELETE" });
 
-// ---- providers ----
+// ---- providers (none mode legacy API) ----
 
 export const listProviders = () => request<ProvidersResponse>("/api/providers");
 export const createProvider = (p: ProviderInput) =>
@@ -201,6 +320,7 @@ export async function lookupBang(trigger: string, signal?: AbortSignal): Promise
 
 // ---- AI ----
 
+export const getAIStatus = () => request<AICapabilities>("/api/ai/status");
 export const getAIConfig = () => request<AIConfig>("/api/ai/config");
 export const putAIConfig = (c: AIConfigInput) =>
   request<AIConfig>("/api/ai/config", { method: "PUT", body: JSON.stringify(c) });
@@ -270,12 +390,17 @@ export async function streamAIFollowUp(
   signal: AbortSignal,
   onEvent: (e: SSEEvent) => void,
 ): Promise<void> {
+  const headers: Record<string, string> = {
+    Accept: "text/event-stream",
+    "Content-Type": "application/json",
+  };
+  if (activeProfileHeader) headers["X-Ze-Profile"] = activeProfileHeader;
   let res: Response;
   try {
     res = await fetch("/api/ai/followup", {
       method: "POST",
       body: JSON.stringify(body),
-      headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
+      headers,
       credentials: "same-origin",
       signal,
     });
@@ -283,7 +408,7 @@ export async function streamAIFollowUp(
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw networkError();
   }
-  if (!res.ok) await parse<never>(res);
+  if (!res.ok) await parse<never>(res, "/api/ai/followup");
   if (!res.body) throw networkError();
   const reader = res.body.getReader();
   const parser = sseParser(onEvent);

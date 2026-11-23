@@ -1,12 +1,16 @@
+import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import { RootLayout } from "./components/root-layout";
 import { isVerticalId, type VerticalId } from "./lib/verticals";
-import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
+import { AccessPage } from "./routes/access";
+import { ClaimPage } from "./routes/claim";
 import { HomePage } from "./routes/home";
+import { ManagePage } from "./routes/manage";
+import { NotFound } from "./routes/not-found";
 import { SearchPage } from "./routes/search";
 import { SettingsPage } from "./routes/settings";
-import { NotFound } from "./routes/not-found";
 
 const rootRoute = createRootRoute({
-  component: Outlet,
+  component: RootLayout,
   notFoundComponent: NotFound,
 });
 
@@ -57,7 +61,46 @@ const settingsRoute = createRoute({
   component: SettingsPage,
 });
 
-const routeTree = rootRoute.addChildren([homeRoute, searchRoute, settingsRoute]);
+const accessRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/access",
+  component: AccessPage,
+});
+
+const claimRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/claim",
+  component: () => <ClaimPage kind="owner_claim" />,
+});
+
+const inviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/invite",
+  component: () => <ClaimPage kind="invite" />,
+});
+
+const recoverRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/recover",
+  component: () => <ClaimPage kind="recovery" />,
+});
+
+const manageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/manage",
+  component: ManagePage,
+});
+
+const routeTree = rootRoute.addChildren([
+  homeRoute,
+  searchRoute,
+  settingsRoute,
+  accessRoute,
+  claimRoute,
+  inviteRoute,
+  recoverRoute,
+  manageRoute,
+]);
 
 export const router = createRouter({
   routeTree,

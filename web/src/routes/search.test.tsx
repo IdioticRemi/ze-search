@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
+import { authSessionQuery } from "../lib/auth";
 import {
   ApiError,
   checkPaywalls,
@@ -105,6 +106,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     createDomainRule: vi.fn(),
     deleteDomainRule: vi.fn(() => Promise.resolve()),
     getAIConfig: () => new Promise(() => {}),
+    getAuthSession: () => Promise.resolve({ authMode: "none", authenticated: true }),
     getPrefs: () => new Promise(() => {}),
     getVerticals: () => new Promise(() => {}),
     getRates: vi.fn(() => new Promise(() => {})),
@@ -148,6 +150,7 @@ beforeEach(() => {
   vi.mocked(checkPaywalls).mockReset().mockResolvedValue({ restricted: [] });
   mocks.historyState = {};
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  qc.setQueryData(authSessionQuery.queryKey, { authMode: "none", authenticated: true });
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
     query: mocks.params.q,
     results: [],

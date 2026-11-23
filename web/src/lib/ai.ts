@@ -14,11 +14,25 @@ import type {
   AITurn,
   Result,
 } from "../gen/api";
-import { aiAnswerURL, ApiError, getAIConfig, streamAIFollowUp, type SearchParams } from "./api";
+import {
+  aiAnswerURL,
+  ApiError,
+  getAIConfig,
+  getAIStatus,
+  streamAIFollowUp,
+  type SearchParams,
+} from "./api";
+import { onAuthReset } from "./auth";
 
 export const aiConfigQuery = queryOptions({
   queryKey: ["ai", "config"],
   queryFn: getAIConfig,
+  staleTime: 5 * 60_000,
+});
+
+export const aiStatusQuery = queryOptions({
+  queryKey: ["ai", "status"],
+  queryFn: getAIStatus,
   staleTime: 5 * 60_000,
 });
 
@@ -175,7 +189,16 @@ export function useAIAnswer(
       // A failed Go deeper keeps the snippet answer; pressing it again retries.
       setState(from ? { ...from, deepError: message } : { status: "error", meta, text, message });
     });
+    const unsubAuth = onAuthReset(() => {
+      settled = true;
+      deepActive.current = null;
+      deepFrom.current = null;
+      es.close();
+      sourceRef.current = null;
+      setState({ status: "waiting" });
+    });
     return () => {
+      unsubAuth();
       es.close();
       sourceRef.current = null;
       // Interrupted mid-way (not by Stop): go back to the snippet answer.
@@ -308,7 +331,9 @@ export function useAIFollowUps(
       if (h === firstHash) qc.removeQueries({ queryKey: key, exact: true });
       if (h === keyHash || h === firstHash) reset();
     });
+    const unsubAuth = onAuthReset(reset);
     return () => {
+      unsubAuth();
       unsubscribe();
       // Leaving mid-answer (a result clicked, Back): keep the question,
       // marked as stopped, so Back shows where the thread ended.

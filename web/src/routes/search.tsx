@@ -13,9 +13,11 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { Clock, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
+import { SignInGate } from "../components/auth-views";
 import { VideoResults } from "../components/videos";
 import { ImageResults } from "../components/images";
-import { aiConfigQuery, aiEvidence, isQuestion } from "../lib/ai";
+import { aiConfigQuery, aiEvidence, aiStatusQuery, isQuestion } from "../lib/ai";
+import { useAuthSession } from "../lib/auth";
 import { Select } from "../components/select";
 import { Logo, SettingsLink } from "../components/chrome";
 import {
@@ -80,6 +82,17 @@ function useResultKeys() {
 }
 
 export function SearchPage() {
+  const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
+  if (authPending && !session) {
+    return <div className="min-h-dvh" />;
+  }
+  if (keyMode && !authenticated) {
+    return <SignInGate returnTo={`${window.location.pathname}${window.location.search}`} />;
+  }
+  return <AuthenticatedSearchPage keyMode={keyMode} />;
+}
+
+function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const qc = useQueryClient();
   const params = searchRoute.useSearch();
   const navigate = useNavigate();
@@ -96,15 +109,21 @@ export function SearchPage() {
   const availability = useQuery(verticalsQuery);
   const hidden = useHiddenTabs();
   const vertical = VERTICALS.find((v) => v.id === (type ?? "web"))!;
-  const aiConfigQ = useQuery(aiConfigQuery);
+  const aiConfigQ = useQuery({ ...aiConfigQuery, enabled: !keyMode });
+  const aiStatusQ = useQuery({ ...aiStatusQuery, enabled: keyMode });
   const prefsQ = useQuery(prefsQuery);
   const aiConfig = aiConfigQ.data;
-  const aiReady = !!aiConfig?.enabled && !!aiConfig.model;
+  const aiStatus = aiStatusQ.data;
+  const aiReady = keyMode ? !!aiStatus?.enabled : !!aiConfig?.enabled && !!aiConfig.model;
+  const aiModelKey = keyMode ? "" : (aiConfig?.model ?? "");
+  const aiReadPages = keyMode ? !!aiStatus?.readPages : !!aiConfig?.readPages;
   // null means a decision still needs data. Any definitive negative releases
   // results immediately; explicit requests don't depend on automatic prefs.
   const explicit = params.ai === "1";
   const wantsAI = web && !page && (explicit || isQuestion(q));
-  const configKnown = aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
+  const configKnown = keyMode
+    ? aiStatus !== undefined || aiStatusQ.isFetched || aiStatusQ.isError
+    : aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
   const autoAllowed = prefsQ.data?.aiOnQuestion;
   const decision =
     !wantsAI ||
@@ -358,14 +377,14 @@ export function SearchPage() {
 
               {showAI && (
                 <AIAnswer
-                  key={JSON.stringify([q, time, lens, aiConfig?.model, evidence])}
+                  key={JSON.stringify([q, time, lens, aiModelKey, evidence])}
                   params={{ q, time, lens }}
                   ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
                   evidence={evidence}
                   favicons={prefs.favicons}
                   newTab={prefs.openInNewTab}
-                  model={aiConfig?.model ?? ""}
-                  readPages={aiConfig?.readPages}
+                  model={aiModelKey}
+                  readPages={aiReadPages}
                 />
               )}
 

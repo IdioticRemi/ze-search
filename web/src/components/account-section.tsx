@@ -1,0 +1,267 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { Check, Copy, KeyRound, Loader2, LogOut, Trash2, TriangleAlert } from "lucide-react";
+import { useState } from "react";
+import type { IssuedKeyResponse } from "../gen/api";
+import { ApiError, deleteProfile, logoutProfile, rotateProfileKey } from "../lib/api";
+import { clearProfileClientState, useAuthSession } from "../lib/auth";
+import { IssuedKeyCard, PrivacyLimitsNote } from "./auth-views";
+import { Section } from "./settings-section";
+
+export function AccountSection() {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const { session } = useAuthSession();
+  const [copiedId, setCopiedId] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
+  const [rotatedKey, setRotatedKey] = useState<IssuedKeyResponse | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteWord, setDeleteWord] = useState("");
+
+  const signOut = useMutation({
+    mutationFn: logoutProfile,
+    onSettled: () => {
+      clearProfileClientState(qc, true);
+      qc.setQueryData(["auth", "session"], { authMode: "key", authenticated: false });
+      void navigate({ to: "/", replace: true });
+    },
+  });
+
+  const rotate = useMutation({
+    mutationFn: rotateProfileKey,
+    onSuccess: (issued) => {
+      setConfirmRotate(false);
+      clearProfileClientState(qc, true);
+      setRotatedKey(issued);
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: deleteProfile,
+    onSuccess: () => {
+      clearProfileClientState(qc, true);
+      qc.setQueryData(["auth", "session"], { authMode: "key", authenticated: false });
+      void navigate({ to: "/", replace: true });
+    },
+  });
+
+  if (rotatedKey) {
+    return (
+      <Section id="account" title="Account">
+        <div className="py-4">
+          <IssuedKeyCard
+            issued={rotatedKey}
+            title="Account key replaced"
+            subtitle="All previous sessions, pending claims and private keyed browser templates using your old key have been revoked."
+            signedOutAfterRotation
+            onContinueSignIn={() => {
+              qc.setQueryData(["auth", "session"], { authMode: "key", authenticated: false });
+              void navigate({ to: "/", replace: true });
+            }}
+          />
+        </div>
+      </Section>
+    );
+  }
+
+  async function copyProfileId() {
+    if (!session?.profileId) return;
+    try {
+      await navigator.clipboard?.writeText(session.profileId);
+      setCopiedId(true);
+      setTimeout(() => setCopiedId(false), 1600);
+    } catch {
+      /* Ignore clipboard errors. */
+    }
+  }
+
+  return (
+    <Section
+      id="account"
+      title="Account"
+      description="Your private profile handle, session and permanent account key."
+    >
+      <div className="py-4">
+        <div className="mb-1 text-sm font-medium text-fg">Profile ID</div>
+        <div className="flex items-center gap-2">
+          <code className="min-w-0 flex-1 truncate rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs text-fg">
+            {session?.profileId ?? ""}
+          </code>
+          <button
+            type="button"
+            aria-label="Copy Profile ID"
+            onClick={() => void copyProfileId()}
+            className="grid size-9 shrink-0 place-items-center rounded-lg border border-line text-muted hover:text-fg pointer-coarse:size-11"
+          >
+            {copiedId ? (
+              <Check aria-hidden className="size-4 text-ok" />
+            ) : (
+              <Copy aria-hidden className="size-4" />
+            )}
+          </button>
+        </div>
+        <p className="mt-1.5 text-[0.78rem] text-muted">
+          Non-secret management handle. It cannot log in — give it to the server operator only if
+          you lose your account key and need a recovery link.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-start justify-between gap-4 py-4">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium text-fg">Sign out</div>
+          <p className="mt-0.5 text-[0.82rem] text-muted">
+            Revokes this browser&apos;s session and clears cached searches and AI answers here. If
+            you installed a private keyed search template, searching from the address bar will sign
+            in again until you remove it in browser settings.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={signOut.isPending}
+          onClick={() => signOut.mutate()}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong px-3.5 text-sm font-medium text-fg hover:bg-raised disabled:opacity-50 pointer-coarse:min-h-11"
+        >
+          {signOut.isPending ? (
+            <Loader2 aria-hidden className="size-4 animate-spin" />
+          ) : (
+            <LogOut aria-hidden className="size-4" />
+          )}
+          Sign out
+        </button>
+      </div>
+
+      <div className="py-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-fg">Replace account key</div>
+            <p className="mt-0.5 text-[0.82rem] text-muted">
+              Generates a new permanent key and immediately revokes your old key, all signed-in
+              devices and any pending recovery claims. Your encrypted settings stay intact.
+            </p>
+          </div>
+          {!confirmRotate && (
+            <button
+              type="button"
+              onClick={() => setConfirmRotate(true)}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong px-3.5 text-sm font-medium text-fg hover:bg-raised pointer-coarse:min-h-11"
+            >
+              <KeyRound aria-hidden className="size-4" />
+              Replace key
+            </button>
+          )}
+        </div>
+        {confirmRotate && (
+          <div className="mt-3 space-y-3 rounded-xl border border-warn/40 bg-warn/8 p-3.5 text-sm">
+            <p className="flex items-start gap-2 text-fg-soft">
+              <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+              <span>
+                You will be signed out on every device and shown your new key once. Any private
+                keyed browser template using the old key will stop working.
+              </span>
+            </p>
+            {rotate.isError && (
+              <p role="alert" className="text-danger">
+                {rotate.error instanceof ApiError
+                  ? rotate.error.message
+                  : "Could not replace account key."}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={rotate.isPending}
+                onClick={() => rotate.mutate()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+              >
+                {rotate.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
+                Confirm key replacement
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmRotate(false);
+                  rotate.reset();
+                }}
+                className="h-9 rounded-lg px-3 text-sm font-medium text-muted hover:bg-raised hover:text-fg pointer-coarse:min-h-11"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="py-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-danger">Delete my profile</div>
+            <p className="mt-0.5 text-[0.82rem] text-muted">
+              Permanently deletes your encrypted preferences, home area, site rules, tags, lenses,
+              custom bangs, account verifier and sessions. Existing operator backups are governed by
+              their own retention schedule.
+            </p>
+          </div>
+          {!confirmDeleteOpen && (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-danger/40 px-3.5 text-sm font-medium text-danger hover:bg-danger/10 pointer-coarse:min-h-11"
+            >
+              <Trash2 aria-hidden className="size-4" />
+              Delete profile
+            </button>
+          )}
+        </div>
+        {confirmDeleteOpen && (
+          <div className="mt-3 space-y-3 rounded-xl border border-danger/40 bg-danger/5 p-3.5 text-sm">
+            <p className="text-fg-soft">
+              Type <code className="font-mono font-semibold text-fg">DELETE</code> to permanently
+              delete your profile. This cannot be undone.
+            </p>
+            <input
+              type="text"
+              aria-label="Type DELETE to confirm profile deletion"
+              value={deleteWord}
+              onChange={(e) => setDeleteWord(e.target.value)}
+              placeholder="DELETE"
+              className="h-10 w-full max-w-[14rem] rounded-lg border border-line bg-bg px-3 font-mono text-sm text-fg focus-visible:border-danger pointer-coarse:min-h-11"
+            />
+            {remove.isError && (
+              <p role="alert" className="text-danger">
+                {remove.error instanceof ApiError
+                  ? remove.error.message
+                  : "Could not delete profile."}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={deleteWord.trim() !== "DELETE" || remove.isPending}
+                onClick={() => remove.mutate()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-danger px-3.5 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+              >
+                {remove.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
+                Delete permanently
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDeleteOpen(false);
+                  setDeleteWord("");
+                  remove.reset();
+                }}
+                className="h-9 rounded-lg px-3 text-sm font-medium text-muted hover:bg-raised hover:text-fg pointer-coarse:min-h-11"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="py-4">
+        <PrivacyLimitsNote />
+      </div>
+    </Section>
+  );
+}
