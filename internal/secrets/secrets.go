@@ -23,14 +23,15 @@ var (
 
 // Box seals and opens secrets. A nil *Box means encryption is unavailable.
 type Box struct {
-	aead cipher.AEAD
+	aead   cipher.AEAD
+	prefix string
 }
 
-// MinKeyLen guards against trivially guessable secrets.
+// MinKeyLen guards against trivially guessable secrets in legacy none mode.
 const MinKeyLen = 16
 
-// New derives an AES-256 key from secret. Returns (nil, nil) for an empty
-// secret so callers can run without encryption (and refuse to store secrets).
+// New derives an AES-256 key from secret (legacy v1 format). Returns (nil, nil)
+// for an empty secret so callers can run without encryption (and refuse to store secrets).
 func New(secret string) (*Box, error) {
 	if secret == "" {
 		return nil, nil
@@ -41,7 +42,11 @@ func New(secret string) (*Box, error) {
 	// The secret is expected to be high-entropy random data, so a plain hash
 	// is an adequate KDF; domain-separated to allow other derived keys later.
 	key := sha256.Sum256([]byte("ze-search/secrets/v1\x00" + secret))
-	block, err := aes.NewCipher(key[:])
+	return newBoxWithPrefix(key[:], prefix)
+}
+
+func newBoxWithPrefix(key []byte, pfx string) (*Box, error) {
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +54,7 @@ func New(secret string) (*Box, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Box{aead: aead}, nil
+	return &Box{aead: aead, prefix: pfx}, nil
 }
 
 // Seal encrypts plaintext. purpose is authenticated (not encrypted) so a
@@ -63,7 +68,7 @@ func (b *Box) Seal(purpose string, plaintext []byte) (string, error) {
 		return "", err
 	}
 	ct := b.aead.Seal(nonce, nonce, plaintext, []byte(purpose))
-	return prefix + base64.RawURLEncoding.EncodeToString(ct), nil
+	return b.prefix + base64.RawURLEncoding.EncodeToString(ct), nil
 }
 
 // Open decrypts a value produced by Seal with the same purpose.
@@ -71,7 +76,7 @@ func (b *Box) Open(purpose, sealed string) ([]byte, error) {
 	if b == nil {
 		return nil, ErrNoKey
 	}
-	raw, ok := strings.CutPrefix(sealed, prefix)
+	raw, ok := strings.CutPrefix(sealed, b.prefix)
 	if !ok {
 		return nil, ErrMalformed
 	}

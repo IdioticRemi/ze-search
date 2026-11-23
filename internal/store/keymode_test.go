@@ -1,0 +1,480 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/secrets"
+)
+
+const (
+	testMasterKey = "k9xQ2mP7vL4nR8wT1yB6cF3hJ5dS0aZ9uE4iO7pW2qX"
+	testWrongKey  = "Z8yW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC7bA6zY5xW"
+	testLegacyKey = "legacy-18char-key!"
+)
+
+func scanDirForCanaries(t *testing.T, dir string, canaries []string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		for _, c := range canaries {
+			if bytes.Contains(data, []byte(c)) {
+				t.Errorf("plaintext canary %q found in active volume file %s", c, filepath.Base(path))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+}
+
+func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fresh install bootstrap and repeated restarts", func(t *testing.T) {
+		dir := t.TempDir()
+		st, boot, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !boot.Initialized || boot.MigratedFromLegacy || !secrets.ValidProfileID(boot.OwnerProfileID) || !secrets.ValidBearerKey(boot.OwnerClaimToken) || !boot.ManagementKeyPending {
+			t.Fatalf("unexpected bootstrap result: %+v", boot)
+		}
+		// Neutral defaults for fresh key-mode install.
+		prefs, err := st.Prefs(ctx, OwnerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prefs.Suggestions || prefs.AIOnQuestion || prefs.PlacesInWeb || prefs.CurrencyRates {
+			t.Fatalf("expected neutral defaults on fresh key-mode install, got %+v", prefs)
+		}
+		st.Close()
+
+		// Refuses to open in none mode after conversion.
+		if _, err := Open(ctx, dir); !errors.Is(err, ErrConvertedStore) {
+			t.Fatalf("none mode open err = %v, want ErrConvertedStore", err)
+		}
+
+		// Refuses wrong master secret without modifying data.
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testWrongKey}); !errors.Is(err, ErrWrongSecretKey) {
+			t.Fatalf("wrong key open err = %v, want ErrWrongSecretKey", err)
+		}
+
+		// Repeated normal restart emits neither claim nor initialization.
+		st2, boot2, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st2.Close()
+		if boot2.Initialized || boot2.OwnerClaimToken != "" {
+			t.Fatalf("ordinary restart must not re-bootstrap: %+v", boot2)
+		}
+	})
+
+	t.Run("populated legacy volume with legacy v1 secret, canaries, WAL and restore", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+
+		// Populate every personal table, legacy sealed AI key, provider, imgproxy, rates, and favicon.
+		canaryHome := "CanaryGhentHideout91"
+		canaryRule := "canary-blocked-site.example"
+		canaryTagDomain := "canary-tagged-paper.example"
+		canaryBangTrigger := "canarybang"
+		canaryBangURL := "https://canary-bang-host.example/find?q={q}"
+		canaryLensName := "CanaryPrivateLens"
+		canaryLensDomain := "canary-lens-domain.example"
+		canaryProviderURL := "http://canary-searx-internal.local:8888"
+		canaryProviderName := "CanarySearX"
+		canaryAIURL := "https://canary-ai-endpoint.example/v1"
+		canaryAIModel := "canary-model-7b"
+		canaryAIKey := "sk-canary-super-secret-api-key-999"
+		canaryFaviconHost := "canary-visited-favicon.example"
+
+		p := DefaultPrefs()
+		p.SafeSearch = 2
+		p.Suggestions = false // disabled setting must survive migration
+		p.AIOnQuestion = false
+		p.TagLists = []string{"bpc-paywalls"}
+		p.ArticlePaywallCheck = api.ArticlePaywallCheckNews
+		p.HomeArea = &api.HomeArea{Label: canaryHome, Lat: 51.054321, Lon: 3.717424, CountryCode: "be", Country: "Belgium"}
+		if err := legacy.SetPrefs(ctx, OwnerID, p); err != nil {
+			t.Fatal(err)
+		}
+		rule, err := legacy.UpsertDomainRule(ctx, OwnerID, canaryRule, api.DomainActionBlock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.SetDomainTags(ctx, OwnerID, api.DomainTags{
+			Domain:    canaryTagDomain,
+			Tags:      []api.DomainTag{api.DomainTagPaywall},
+			Dismissed: []api.DomainTag{api.DomainTagTrusted},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.UpsertBang(ctx, OwnerID, api.BangInput{Trigger: canaryBangTrigger, Name: "Canary Bang", URL: canaryBangURL}); err != nil {
+			t.Fatal(err)
+		}
+		lens1, err := legacy.CreateLens(ctx, OwnerID, api.LensInput{Name: canaryLensName, Domains: []string{canaryLensDomain}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lensDeleted, err := legacy.CreateLens(ctx, OwnerID, api.LensInput{Name: "DeletedLens", Domains: []string{"deleted.example"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.DeleteLens(ctx, OwnerID, lensDeleted.ID); err != nil {
+			t.Fatal(err)
+		}
+		provID, err := legacy.CreateProviderInstance(ctx, ProviderInstance{
+			Type:    "searxng",
+			Name:    canaryProviderName,
+			Config:  json.RawMessage(`{"url":"` + canaryProviderURL + `"}`),
+			Secrets: json.RawMessage(`{"token":"canary-prov-sec"}`),
+			Enabled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacyBox, err := secrets.New(testLegacyKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealedAIKey, err := legacyBox.Seal("ai.apiKey", []byte(canaryAIKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.SetSetting(ctx, "ai", legacyAISettings{
+			Enabled: true, BaseURL: canaryAIURL, Model: canaryAIModel, MaxTokens: 512, APIKeySealed: sealedAIKey, ReadPages: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		origImgKey := bytes.Repeat([]byte{0x42}, 32)
+		if err := legacy.SetSetting(ctx, "imgproxy", struct {
+			Key []byte `json:"key"`
+		}{Key: origImgKey}); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.SetSetting(ctx, "rates", map[string]any{"rates": map[string]any{"base": "EUR"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.PutFavicon(ctx, canaryFaviconHost, Favicon{ContentType: "image/png", Data: []byte("fakeicon"), FetchedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+
+		// Preflight must fail closed when ZE_SECRET_KEY / ZE_LEGACY_SECRET_KEY cannot decrypt the legacy AI key.
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey}); !errors.Is(err, ErrWrongSecretKey) {
+			t.Fatalf("missing legacy secret err = %v, want ErrWrongSecretKey", err)
+		}
+		// Legacy DB must still be untouched and readable in none mode after failed preflight.
+		stillLegacy := open(t, dir)
+		if got, err := stillLegacy.Prefs(ctx, OwnerID); err != nil || got.HomeArea == nil || got.HomeArea.Label != canaryHome {
+			t.Fatalf("legacy db damaged after failed preflight: %+v %v", got, err)
+		}
+		stillLegacy.Close()
+
+		// Now convert with ZE_LEGACY_SECRET_KEY transitioning to strong ZE_SECRET_KEY.
+		converted, boot, err := OpenKeyMode(ctx, KeyModeOptions{
+			DataDir:         dir,
+			SecretKey:       testMasterKey,
+			LegacySecretKey: testLegacyKey,
+		})
+		if err != nil {
+			t.Fatalf("cutover failed: %v", err)
+		}
+		if !boot.Initialized || !boot.MigratedFromLegacy {
+			t.Fatalf("expected migrated bootstrap, got %+v", boot)
+		}
+
+		// Verify all migrated values and preserved IDs.
+		gotPrefs, err := converted.Prefs(ctx, OwnerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotPrefs.SafeSearch != 2 || gotPrefs.Suggestions || gotPrefs.AIOnQuestion || gotPrefs.ArticlePaywallCheck != api.ArticlePaywallCheckNews || gotPrefs.HomeArea == nil || gotPrefs.HomeArea.Label != canaryHome {
+			t.Fatalf("migrated prefs mismatch: %+v", gotPrefs)
+		}
+		gotRules, err := converted.DomainRules(ctx, OwnerID)
+		if err != nil || len(gotRules) != 1 || gotRules[0].ID != rule.ID || gotRules[0].Domain != canaryRule {
+			t.Fatalf("migrated rules=%+v err=%v", gotRules, err)
+		}
+		gotTags, err := converted.DomainTags(ctx, OwnerID)
+		if err != nil || len(gotTags) != 1 || gotTags[0].Domain != canaryTagDomain || len(gotTags[0].Dismissed) != 1 {
+			t.Fatalf("migrated tags=%+v err=%v", gotTags, err)
+		}
+		gotBangs, err := converted.Bangs(ctx, OwnerID)
+		if err != nil || len(gotBangs) != 1 || gotBangs[0].Trigger != canaryBangTrigger || gotBangs[0].URL != canaryBangURL {
+			t.Fatalf("migrated bangs=%+v err=%v", gotBangs, err)
+		}
+		gotLenses, err := converted.Lenses(ctx, OwnerID)
+		if err != nil || len(gotLenses) != 1 || gotLenses[0].ID != lens1.ID || gotLenses[0].Name != canaryLensName {
+			t.Fatalf("migrated lenses=%+v err=%v", gotLenses, err)
+		}
+		// Creating a new lens after migration must NOT reuse deleted legacy lens ID.
+		lensNew, err := converted.CreateLens(ctx, OwnerID, api.LensInput{Name: "PostUpgrade", Domains: []string{"new.example"}})
+		if err != nil || lensNew.ID <= lensDeleted.ID {
+			t.Fatalf("new lens ID=%d reused deleted legacy ID=%d (%v)", lensNew.ID, lensDeleted.ID, err)
+		}
+		gotProvs, err := converted.ProviderInstances(ctx)
+		if err != nil || len(gotProvs) != 1 || gotProvs[0].ID != provID || gotProvs[0].Name != canaryProviderName {
+			t.Fatalf("migrated providers=%+v err=%v", gotProvs, err)
+		}
+		var aiCfg legacyAISettings
+		if err := converted.Setting(ctx, "ai", &aiCfg); err != nil {
+			t.Fatal(err)
+		}
+		ptAI, err := converted.Keyring().InstallBox().Open("ai.apiKey", aiCfg.APIKeySealed)
+		if err != nil || string(ptAI) != canaryAIKey || aiCfg.BaseURL != canaryAIURL {
+			t.Fatalf("resealed AI mismatch: %q %+v %v", ptAI, aiCfg, err)
+		}
+		var imgCfg struct {
+			Key []byte `json:"key"`
+		}
+		if err := converted.Setting(ctx, "imgproxy", &imgCfg); err != nil || !bytes.Equal(imgCfg.Key, origImgKey) {
+			t.Fatalf("migrated imgproxy key mismatch: %v", err)
+		}
+		// Legacy favicon cache excluded.
+		if _, err := converted.Favicon(ctx, canaryFaviconHost); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected legacy favicon excluded, got err=%v", err)
+		}
+		converted.Close()
+
+		// Scan every file in the active volume for any plaintext canary (DB, WAL, SHM, temp files).
+		scanDirForCanaries(t, dir, []string{
+			canaryHome, canaryRule, canaryTagDomain, canaryBangTrigger, canaryBangURL,
+			canaryLensName, canaryLensDomain, canaryProviderURL, canaryProviderName,
+			canaryAIURL, canaryAIModel, canaryAIKey, canaryFaviconHost, "canary-prov-sec",
+			boot.OwnerClaimToken,
+		})
+
+		// Restore test: copy ze-search.db into a fresh directory and open with testMasterKey (no legacy key needed).
+		restoreDir := t.TempDir()
+		rawDB, err := os.ReadFile(filepath.Join(dir, dbFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(restoreDir, dbFilename), rawDB, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		restored, bootR, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: restoreDir, SecretKey: testMasterKey})
+		if err != nil {
+			t.Fatalf("restore open failed: %v", err)
+		}
+		defer restored.Close()
+		if bootR.Initialized {
+			t.Fatal("restored DB must not re-bootstrap")
+		}
+		rp, err := restored.Prefs(ctx, OwnerID)
+		if err != nil || rp.HomeArea == nil || rp.HomeArea.Label != canaryHome {
+			t.Fatalf("restored prefs=%+v err=%v", rp, err)
+		}
+	})
+
+	t.Run("interrupted migration recovery", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		if err := legacy.UpsertBang(ctx, OwnerID, api.BangInput{Trigger: "inter", Name: "Inter", URL: "https://inter.example/?q={q}"}); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+
+		// Simulate crash during Phase 1 leaving corrupt staging file.
+		if err := os.WriteFile(filepath.Join(dir, stagingFilename), []byte("corrupt-partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, boot, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
+		if err != nil || !boot.Initialized {
+			t.Fatalf("expected recovery from corrupt staging, got err=%v boot=%+v", err, boot)
+		}
+		st.Close()
+
+		// Simulate crash between moving legacy aside and activating ready file.
+		if err := os.Rename(filepath.Join(dir, dbFilename), filepath.Join(dir, readyFilename)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, legacyCleanupFilename), []byte("old-plaintext-canary"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		resumed, boot2, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
+		if err != nil {
+			t.Fatalf("expected Phase 2 resume, got %v", err)
+		}
+		defer resumed.Close()
+		if boot2.Initialized {
+			t.Fatal("resumed Phase 2 must not duplicate bootstrap")
+		}
+		if bangs, err := resumed.Bangs(ctx, OwnerID); err != nil || len(bangs) != 1 || bangs[0].Trigger != "inter" {
+			t.Fatalf("bangs after Phase 2 resume = %+v err=%v", bangs, err)
+		}
+		scanDirForCanaries(t, dir, []string{"old-plaintext-canary"})
+	})
+}
+
+func TestAuthLifecycleConcurrencyAndManagementIndependence(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	dir := t.TempDir()
+	st, boot, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Preview does not consume owner claim.
+	prev, err := st.PreviewClaim(ctx, secrets.ClaimKindOwner, boot.OwnerClaimToken)
+	if err != nil || prev.ProfileID != boot.OwnerProfileID {
+		t.Fatalf("preview=%+v err=%v", prev, err)
+	}
+	// Wrong claim kind fails.
+	if _, err := st.PreviewClaim(ctx, secrets.ClaimKindInvite, boot.OwnerClaimToken); !errors.Is(err, ErrClaimInvalid) {
+		t.Fatalf("wrong kind preview=%v", err)
+	}
+
+	// Concurrent redemption: exactly one wins.
+	const workers = 6
+	var wg sync.WaitGroup
+	results := make(chan RedeemResult, workers)
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := st.RedeemClaim(ctx, secrets.ClaimKindOwner, boot.OwnerClaimToken)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- res
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	if len(results) != 1 || len(errs) != workers-1 {
+		t.Fatalf("concurrent redeem: successes=%d errors=%d", len(results), len(errs))
+	}
+	ownerRes := <-results
+
+	// Save encrypted setting, then rotate key: old key & old session fail, encrypted setting stays decryptable!
+	p := NewMemberPrefs()
+	p.HomeArea = &api.HomeArea{Label: "Antwerp", Lat: 51.22, Lon: 4.40, CountryCode: "be"}
+	if err := st.SetPrefs(ctx, ownerRes.UserID, p); err != nil {
+		t.Fatal(err)
+	}
+	newKey, pid, err := st.RotateProfileKey(ctx, ownerRes.UserID)
+	if err != nil || pid != ownerRes.ProfileID || newKey == ownerRes.AccountKey {
+		t.Fatalf("rotate=%q %q %v", newKey, pid, err)
+	}
+	if _, _, err := st.AuthenticateProfileKey(ctx, ownerRes.AccountKey); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("old key should fail: %v", err)
+	}
+	if _, err := st.ValidateProfileSession(ctx, ownerRes.SessionToken); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("old session should fail after rotation: %v", err)
+	}
+	if uid, gotPID, err := st.AuthenticateProfileKey(ctx, newKey); err != nil || uid != ownerRes.UserID || gotPID != ownerRes.ProfileID {
+		t.Fatalf("new key auth failed: %d %q %v", uid, gotPID, err)
+	}
+	if got, err := st.Prefs(ctx, ownerRes.UserID); err != nil || got.HomeArea == nil || got.HomeArea.Label != "Antwerp" {
+		t.Fatalf("encrypted prefs must survive key rotation: %+v %v", got, err)
+	}
+
+	// Recovery immediately revokes key & sessions, preserves encrypted data after redeem.
+	sessTok, _, err := st.CreateProfileSession(ctx, ownerRes.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recToken, _, err := st.RecoverProfile(ctx, ownerRes.ProfileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.AuthenticateProfileKey(ctx, newKey); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("key must be revoked on recovery: %v", err)
+	}
+	if _, err := st.ValidateProfileSession(ctx, sessTok); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("session must be revoked on recovery: %v", err)
+	}
+	recRes, err := st.RedeemClaim(ctx, secrets.ClaimKindRecovery, recToken)
+	if err != nil || recRes.ProfileID != ownerRes.ProfileID {
+		t.Fatalf("recovery redeem=%+v err=%v", recRes, err)
+	}
+	if got, err := st.Prefs(ctx, recRes.UserID); err != nil || got.HomeArea == nil || got.HomeArea.Label != "Antwerp" {
+		t.Fatalf("encrypted prefs must survive recovery: %+v %v", got, err)
+	}
+
+	// Invite expiry check.
+	invTok, _, err := st.CreateInvite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(InviteClaimTTL + time.Second)
+	if _, err := st.RedeemClaim(ctx, secrets.ClaimKindInvite, invTok); !errors.Is(err, ErrClaimInvalid) {
+		t.Fatalf("expired invite should fail: %v", err)
+	}
+
+	// Management one-use pickup, session fixed expiry, rotation, and survival after deleting last profile.
+	mgmtKey, err := st.TakeManagementKey(ctx)
+	if err != nil || !secrets.ValidBearerKey(mgmtKey) {
+		t.Fatalf("take management key=%q err=%v", mgmtKey, err)
+	}
+	if _, err := st.TakeManagementKey(ctx); !errors.Is(err, ErrManagementAlreadyPickedUp) {
+		t.Fatalf("second pickup should fail: %v", err)
+	}
+	// Management key must NOT authenticate as a profile key, and vice versa.
+	if _, _, err := st.AuthenticateProfileKey(ctx, mgmtKey); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("management key accepted as profile key: %v", err)
+	}
+	if err := st.AuthenticateManagementKey(ctx, recRes.AccountKey); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("profile key accepted as management key: %v", err)
+	}
+	mSess, _, err := st.CreateManagementSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ValidateManagementSession(ctx, mSess); err != nil {
+		t.Fatalf("valid management session failed: %v", err)
+	}
+	now = now.Add(ManagementSessionTTL)
+	if _, err := st.ValidateManagementSession(ctx, mSess); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("expired management session should fail: %v", err)
+	}
+
+	// Delete the last remaining profile: management authority remains intact!
+	if err := st.DeleteProfile(ctx, recRes.UserID); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := st.ListProfiles(ctx)
+	if err != nil || len(profiles) != 0 {
+		t.Fatalf("expected 0 profiles, got %+v %v", profiles, err)
+	}
+	if err := st.AuthenticateManagementKey(ctx, mgmtKey); err != nil {
+		t.Fatalf("management key broken after deleting last profile: %v", err)
+	}
+	rotMgmt, err := st.RotateManagementKey(ctx)
+	if err != nil || rotMgmt == mgmtKey {
+		t.Fatalf("rotate management key: %q %v", rotMgmt, err)
+	}
+	if err := st.AuthenticateManagementKey(ctx, mgmtKey); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("old management key should fail after rotation")
+	}
+	if err := st.AuthenticateManagementKey(ctx, rotMgmt); err != nil {
+		t.Fatalf("new management key should work: %v", err)
+	}
+}

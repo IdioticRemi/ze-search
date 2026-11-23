@@ -1,0 +1,1034 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/secrets"
+	"github.com/pressly/goose/v3"
+)
+
+const (
+	dbFilename            = "ze-search.db"
+	stagingFilename       = "ze-search.db.staging"
+	readyFilename         = "ze-search.db.ready"
+	legacyCleanupFilename = "ze-search.db.legacy-cleanup"
+	upgradeLockFilename   = "ze-search.upgrade.lock"
+
+	metaAuthMode       = "auth_mode"
+	metaCryptoVersion  = "crypto_version"
+	metaMasterSentinel = "master_sentinel"
+	metaOwnerProfileID = "owner_profile_id"
+)
+
+var (
+	// ErrConvertedStore is returned when ZE_AUTH=none tries to open a directory
+	// that was already converted to ZE_AUTH=key.
+	ErrConvertedStore = errors.New("this data directory was converted to ZE_AUTH=key and cannot be opened with ZE_AUTH=none")
+	// ErrWrongSecretKey is returned when ZE_SECRET_KEY does not match the
+	// store's master sentinel or existing legacy sealed values.
+	ErrWrongSecretKey = errors.New("ZE_SECRET_KEY does not match existing encrypted data")
+	// ErrKeyModeUninitialized is returned when CLI commands run against a data
+	// directory that has not yet been initialized in ZE_AUTH=key mode.
+	ErrKeyModeUninitialized = errors.New("data directory is not initialized in ZE_AUTH=key mode; start the server with ZE_AUTH=key first")
+	// ErrUpgradeInProgress is returned when another process holds the upgrade lock.
+	ErrUpgradeInProgress = errors.New("another upgrade or initialization is already in progress in this data directory")
+)
+
+// KeyModeOptions configures opening or converting a store in ZE_AUTH=key mode.
+type KeyModeOptions struct {
+	DataDir                string
+	SecretKey              string
+	LegacySecretKey        string
+	SuppressBootstrapClaim bool
+	// ExistingOnly refuses to initialize a fresh DB or convert a legacy DB.
+	// Used by container CLI subcommands so they never mutate an unconverted volume.
+	ExistingOnly bool
+	// Now overrides the clock for tests. Defaults to time.Now.
+	Now func() time.Time
+}
+
+// BootstrapResult describes one-time initialization output when key mode is
+// initialized for the first time (fresh volume or legacy upgrade).
+type BootstrapResult struct {
+	Initialized          bool
+	MigratedFromLegacy   bool
+	OwnerProfileID       string
+	OwnerClaimToken      string
+	OwnerClaimExpiresAt  time.Time
+	ManagementKeyPending bool
+}
+
+func openSQLite(ctx context.Context, path string) (*sql.DB, error) {
+	dsn := "file:" + filepath.ToSlash(path) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return db, nil
+}
+
+func runMigrations(ctx context.Context, db *sql.DB) error {
+	sub, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		return err
+	}
+	p, err := goose.NewProvider(goose.DialectSQLite3, db, sub)
+	if err != nil {
+		return err
+	}
+	_, err = p.Up(ctx)
+	return err
+}
+
+func checkpointAndClose(ctx context.Context, db *sql.DB, dbPath string) error {
+	_, cpErr := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	closeErr := db.Close()
+	removeSQLiteSidecars(dbPath)
+	if cpErr != nil {
+		return cpErr
+	}
+	return closeErr
+}
+
+func removeSQLiteSidecars(dbPath string) {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		_ = os.Remove(dbPath + suffix)
+	}
+}
+
+func removeDBAndSidecars(dbPath string) {
+	_ = os.Remove(dbPath)
+	removeSQLiteSidecars(dbPath)
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func acquireUpgradeLock(dataDir string) (func(), error) {
+	lockPath := filepath.Join(dataDir, upgradeLockFilename)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil, ErrUpgradeInProgress
+		}
+		return nil, fmt.Errorf("create upgrade lock: %w", err)
+	}
+	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+	_ = f.Close()
+	return func() { _ = os.Remove(lockPath) }, nil
+}
+
+func readMetaMap(ctx context.Context, db *sql.DB) (map[string]string, bool, error) {
+	var tableName string
+	err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='store_meta'`).Scan(&tableName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT key, value FROM store_meta`)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	m := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, false, err
+		}
+		m[k] = v
+	}
+	return m, true, rows.Err()
+}
+
+// checkNotConverted fails closed when ZE_AUTH=none attempts to open a converted
+// or mid-cutover ZE_AUTH=key data directory.
+func checkNotConverted(ctx context.Context, dataDir string) error {
+	for _, artifact := range []string{readyFilename, legacyCleanupFilename, stagingFilename} {
+		if fileExists(filepath.Join(dataDir, artifact)) {
+			return ErrConvertedStore
+		}
+	}
+	dbPath := filepath.Join(dataDir, dbFilename)
+	if !fileExists(dbPath) {
+		return nil
+	}
+	db, err := openSQLite(ctx, dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	meta, exists, err := readMetaMap(ctx, db)
+	if err != nil {
+		return err
+	}
+	if exists && meta[metaAuthMode] == "key" {
+		return ErrConvertedStore
+	}
+	return nil
+}
+
+// OpenKeyMode opens an existing ZE_AUTH=key store or performs a fail-closed,
+// staged, crash-resumable initialization/conversion from a fresh or legacy volume.
+func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapResult, error) {
+	keyring, err := secrets.NewKeyring(opts.SecretKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	if err := os.MkdirAll(opts.DataDir, 0o700); err != nil {
+		return nil, nil, fmt.Errorf("create data directory %q: %w%s", opts.DataDir, err, permissionHint(err))
+	}
+	if err := checkWritable(opts.DataDir); err != nil {
+		return nil, nil, err
+	}
+
+	dbPath := filepath.Join(opts.DataDir, dbFilename)
+	stagingPath := filepath.Join(opts.DataDir, stagingFilename)
+	readyPath := filepath.Join(opts.DataDir, readyFilename)
+	legacyCleanupPath := filepath.Join(opts.DataDir, legacyCleanupFilename)
+
+	// Fast path for CLI / already-converted volume when no cutover artifacts exist.
+	if fileExists(dbPath) && !fileExists(readyPath) && !fileExists(stagingPath) && !fileExists(legacyCleanupPath) {
+		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		if err != nil {
+			return nil, nil, err
+		}
+		if converted {
+			return st, &BootstrapResult{}, nil
+		}
+		if opts.ExistingOnly {
+			return nil, nil, ErrKeyModeUninitialized
+		}
+	} else if opts.ExistingOnly {
+		// Still allow CLI to open an already-converted DB if only cleanup files remain.
+		if fileExists(dbPath) && !fileExists(readyPath) {
+			st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+			if err != nil {
+				return nil, nil, err
+			}
+			if converted {
+				return st, &BootstrapResult{}, nil
+			}
+		}
+		return nil, nil, ErrKeyModeUninitialized
+	}
+
+	unlock, err := acquireUpgradeLock(opts.DataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
+
+	// Clean up any abandoned Phase 1 staging file.
+	removeDBAndSidecars(stagingPath)
+
+	// Resume interrupted Phase 2 cutover if a validated ready DB exists.
+	if fileExists(readyPath) {
+		if err := verifyConvertedFile(ctx, readyPath, keyring); err == nil {
+			if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath); err != nil {
+				return nil, nil, fmt.Errorf("resume cutover: %w", err)
+			}
+			st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !converted {
+				return nil, nil, errors.New("resumed database missing key-mode metadata")
+			}
+			return st, &BootstrapResult{}, nil
+		} else if errors.Is(err, ErrWrongSecretKey) {
+			return nil, nil, err
+		}
+		// Corrupt/incomplete ready file from a crashed pre-commit write: remove and re-stage.
+		removeDBAndSidecars(readyPath)
+	}
+
+	// If ze-search.db already exists, check whether it's already converted or legacy.
+	if fileExists(dbPath) {
+		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		if err != nil {
+			return nil, nil, err
+		}
+		if converted {
+			// Finish any leftover cleanup from a crash right after rename.
+			removeDBAndSidecars(legacyCleanupPath)
+			return st, &BootstrapResult{}, nil
+		}
+		// Genuine legacy DB -> perform preflight + staged encrypted cutover.
+		boot, err := convertLegacyDB(ctx, dbPath, stagingPath, readyPath, legacyCleanupPath, keyring, opts, nowFn)
+		if err != nil {
+			removeDBAndSidecars(stagingPath)
+			return nil, nil, err
+		}
+		st, converted, err = tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !converted {
+			return nil, nil, errors.New("converted database failed post-cutover verification")
+		}
+		return st, boot, nil
+	}
+
+	// Fresh volume: if a legacy cleanup file existed without dbPath (shouldn't happen
+	// unless externally deleted), fail closed instead of silently creating an empty DB.
+	if fileExists(legacyCleanupPath) {
+		return nil, nil, errors.New("incomplete cutover detected with missing target database; restore from backup")
+	}
+
+	boot, err := initFreshKeyDB(ctx, dbPath, stagingPath, readyPath, keyring, opts, nowFn)
+	if err != nil {
+		removeDBAndSidecars(stagingPath)
+		removeDBAndSidecars(readyPath)
+		return nil, nil, err
+	}
+	st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !converted {
+		return nil, nil, errors.New("fresh key-mode database failed verification")
+	}
+	return st, boot, nil
+}
+
+func tryOpenConverted(ctx context.Context, dbPath string, keyring *secrets.Keyring, nowFn func() time.Time) (*Store, bool, error) {
+	db, err := openSQLite(ctx, dbPath)
+	if err != nil {
+		return nil, false, err
+	}
+	meta, exists, err := readMetaMap(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, false, err
+	}
+	if !exists || meta[metaAuthMode] != "key" {
+		db.Close()
+		return nil, false, nil
+	}
+	sentinel := meta[metaMasterSentinel]
+	if sentinel == "" {
+		db.Close()
+		return nil, false, errors.New("corrupt key-mode store: missing master_sentinel")
+	}
+	if err := keyring.VerifySentinel(sentinel); err != nil {
+		db.Close()
+		return nil, false, fmt.Errorf("%w: %v", ErrWrongSecretKey, err)
+	}
+	if err := runMigrations(ctx, db); err != nil {
+		db.Close()
+		return nil, false, fmt.Errorf("migrate: %w", err)
+	}
+	return &Store{db: db, keyring: keyring, now: nowFn}, true, nil
+}
+
+func verifyConvertedFile(ctx context.Context, path string, keyring *secrets.Keyring) error {
+	db, err := openSQLite(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var integrity string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+		return fmt.Errorf("integrity check failed: %s (%v)", integrity, err)
+	}
+	meta, exists, err := readMetaMap(ctx, db)
+	if err != nil || !exists || meta[metaAuthMode] != "key" {
+		return errors.New("not a converted key-mode database")
+	}
+	if err := keyring.VerifySentinel(meta[metaMasterSentinel]); err != nil {
+		return fmt.Errorf("%w: %v", ErrWrongSecretKey, err)
+	}
+	return nil
+}
+
+func commitReadyFile(dbPath, readyPath, legacyCleanupPath string) error {
+	if fileExists(dbPath) {
+		removeDBAndSidecars(legacyCleanupPath)
+		if err := os.Rename(dbPath, legacyCleanupPath); err != nil {
+			return fmt.Errorf("move legacy db aside: %w", err)
+		}
+		removeSQLiteSidecars(dbPath)
+	}
+	if err := os.Rename(readyPath, dbPath); err != nil {
+		return fmt.Errorf("activate converted db: %w", err)
+	}
+	removeSQLiteSidecars(readyPath)
+	removeDBAndSidecars(legacyCleanupPath)
+	return nil
+}
+
+// initFreshKeyDB builds a brand-new key-mode database in staging, verifies it,
+// and activates it atomically.
+func initFreshKeyDB(ctx context.Context, dbPath, stagingPath, readyPath string, keyring *secrets.Keyring, opts KeyModeOptions, nowFn func() time.Time) (*BootstrapResult, error) {
+	db, err := openSQLite(ctx, stagingPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := runMigrations(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate fresh db: %w", err)
+	}
+
+	st := &Store{db: db, keyring: keyring, now: nowFn}
+	boot, err := bootstrapIdentityAndMeta(ctx, st, opts.SuppressBootstrapClaim, false)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	// Neutral defaults for a brand-new key-mode installation.
+	if err := st.SetPrefs(ctx, OwnerID, NewMemberPrefs()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("seed owner prefs: %w", err)
+	}
+
+	var integrity string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+		db.Close()
+		return nil, fmt.Errorf("staging integrity check failed: %s (%v)", integrity, err)
+	}
+	if err := checkpointAndClose(ctx, db, stagingPath); err != nil {
+		return nil, fmt.Errorf("finalize staging db: %w", err)
+	}
+	if err := os.Rename(stagingPath, readyPath); err != nil {
+		return nil, fmt.Errorf("stage ready db: %w", err)
+	}
+	if err := os.Rename(readyPath, dbPath); err != nil {
+		return nil, fmt.Errorf("activate fresh db: %w", err)
+	}
+	return boot, nil
+}
+
+// legacySnapshot holds all data read during read-only preflight of a legacy DB.
+type legacySnapshot struct {
+	hasPrefs      bool
+	prefs         api.Prefs
+	rules         []legacyRule
+	tags          []api.DomainTags
+	bangs         []api.BangInput
+	lenses        []legacyLens
+	lensSeq       int64
+	providers     []legacyProvider
+	hasAI         bool
+	aiSettings    legacyAISettings
+	aiPlainAPIKey string
+	hasImgProxy   bool
+	imgProxyRaw   json.RawMessage
+	hasRates      bool
+	ratesRaw      json.RawMessage
+}
+
+type legacyRule struct {
+	ID        int64
+	Domain    string
+	Action    api.DomainAction
+	CreatedAt int64
+}
+
+type legacyLens struct {
+	ID        int64
+	Name      string
+	Domains   []string
+	Position  int
+	CreatedAt int64
+}
+
+type legacyProvider struct {
+	ID        int64
+	Type      string
+	Name      string
+	Config    json.RawMessage
+	Secrets   json.RawMessage
+	Enabled   bool
+	Position  int
+	CreatedAt int64
+	UpdatedAt int64
+}
+
+type legacyAISettings struct {
+	Enabled      bool   `json:"enabled"`
+	BaseURL      string `json:"baseUrl"`
+	Model        string `json:"model"`
+	MaxTokens    int    `json:"maxTokens,omitempty"`
+	APIKeySealed string `json:"apiKeySealed,omitempty"`
+	ReadPages    bool   `json:"readPages,omitempty"`
+}
+
+func preflightReadLegacy(ctx context.Context, dbPath string, opts KeyModeOptions) (*legacySnapshot, error) {
+	// Open without running goose migrations so a failed preflight (e.g. wrong
+	// ZE_SECRET_KEY) never modifies the legacy database file.
+	db, err := openSQLite(ctx, dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+
+	hasTable := func(name string) bool {
+		var found string
+		return db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&found) == nil
+	}
+
+	snap := &legacySnapshot{}
+
+	// 1. Check app_settings first so we fail fast on wrong ZE_SECRET_KEY / ZE_LEGACY_SECRET_KEY.
+	if hasTable("app_settings") {
+		rows, err := db.QueryContext(ctx, `SELECT key, value FROM app_settings`)
+		if err != nil {
+			return nil, fmt.Errorf("read legacy app_settings: %w", err)
+		}
+		for rows.Next() {
+			var k, v string
+			if err := rows.Scan(&k, &v); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			switch k {
+			case "ai":
+				var aiCfg legacyAISettings
+				if err := json.Unmarshal([]byte(v), &aiCfg); err != nil {
+					rows.Close()
+					return nil, fmt.Errorf("parse legacy ai settings: %w", err)
+				}
+				if aiCfg.APIKeySealed != "" {
+					plain, err := decryptLegacyAIKey(aiCfg.APIKeySealed, opts.SecretKey, opts.LegacySecretKey)
+					if err != nil {
+						rows.Close()
+						return nil, err
+					}
+					snap.aiPlainAPIKey = plain
+				}
+				snap.hasAI = true
+				snap.aiSettings = aiCfg
+			case "imgproxy":
+				snap.hasImgProxy = true
+				snap.imgProxyRaw = json.RawMessage(v)
+			case "rates":
+				snap.hasRates = true
+				snap.ratesRaw = json.RawMessage(v)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	// 2. Prefs (preserve exact values including disabled settings).
+	if hasTable("prefs") {
+		var raw string
+		err := db.QueryRowContext(ctx, `SELECT data FROM prefs WHERE user_id = ?`, OwnerID).Scan(&raw)
+		if err == nil {
+			p := DefaultPrefs()
+			if err := json.Unmarshal([]byte(raw), &p); err != nil {
+				return nil, fmt.Errorf("parse legacy prefs: %w", err)
+			}
+			if p.TagEffects == nil {
+				p.TagEffects = DefaultPrefs().TagEffects
+			}
+			if p.TagLists == nil {
+				p.TagLists = []string{}
+			}
+			snap.hasPrefs = true
+			snap.prefs = p
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("read legacy prefs: %w", err)
+		}
+	}
+
+	// 3. Domain rules (preserving IDs and created_at).
+	if hasTable("domain_rules") {
+		rows, err := db.QueryContext(ctx, `SELECT id, domain, action, created_at FROM domain_rules WHERE user_id = ? ORDER BY id`, OwnerID)
+		if err != nil {
+			return nil, fmt.Errorf("read legacy domain_rules: %w", err)
+		}
+		for rows.Next() {
+			var r legacyRule
+			if err := rows.Scan(&r.ID, &r.Domain, &r.Action, &r.CreatedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			snap.rules = append(snap.rules, r)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	// 4. Domain tags + dismissals.
+	if hasTable("domain_tags") {
+		if hasTable("domain_tag_dismissals") {
+			tags, err := readDomainTags(ctx, db, OwnerID)
+			if err != nil {
+				return nil, fmt.Errorf("read legacy domain_tags: %w", err)
+			}
+			snap.tags = tags
+		} else {
+			rows, err := db.QueryContext(ctx, `SELECT domain, tag FROM domain_tags WHERE user_id = ? ORDER BY domain, tag`, OwnerID)
+			if err != nil {
+				return nil, fmt.Errorf("read legacy domain_tags: %w", err)
+			}
+			for rows.Next() {
+				var domain string
+				var tag api.DomainTag
+				if err := rows.Scan(&domain, &tag); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if len(snap.tags) == 0 || snap.tags[len(snap.tags)-1].Domain != domain {
+					snap.tags = append(snap.tags, api.DomainTags{Domain: domain, Tags: []api.DomainTag{}, Dismissed: []api.DomainTag{}})
+				}
+				snap.tags[len(snap.tags)-1].Tags = append(snap.tags[len(snap.tags)-1].Tags, tag)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			rows.Close()
+		}
+	}
+
+	// 5. Custom bangs.
+	if hasTable("bangs") {
+		rows, err := db.QueryContext(ctx, `SELECT trigger, name, url FROM bangs WHERE user_id = ? ORDER BY trigger`, OwnerID)
+		if err != nil {
+			return nil, fmt.Errorf("read legacy bangs: %w", err)
+		}
+		for rows.Next() {
+			var b api.BangInput
+			if err := rows.Scan(&b.Trigger, &b.Name, &b.URL); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			snap.bangs = append(snap.bangs, b)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	// 6. Lenses + sqlite_sequence so deleted lens IDs are never reused.
+	if hasTable("lenses") {
+		rows, err := db.QueryContext(ctx, `SELECT id, name, domains, position, created_at FROM lenses WHERE user_id = ? ORDER BY id`, OwnerID)
+		if err != nil {
+			return nil, fmt.Errorf("read legacy lenses: %w", err)
+		}
+		for rows.Next() {
+			var l legacyLens
+			var domainsRaw string
+			if err := rows.Scan(&l.ID, &l.Name, &domainsRaw, &l.Position, &l.CreatedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if err := json.Unmarshal([]byte(domainsRaw), &l.Domains); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("parse legacy lens %d: %w", l.ID, err)
+			}
+			snap.lenses = append(snap.lenses, l)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		if hasTable("sqlite_sequence") {
+			_ = db.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name = 'lenses'`).Scan(&snap.lensSeq)
+		}
+	}
+
+	// 7. Provider instances.
+	if hasTable("provider_instances") {
+		rows, err := db.QueryContext(ctx, `SELECT id, type, name, config, secrets, enabled, position, created_at, updated_at FROM provider_instances ORDER BY id`)
+		if err != nil {
+			return nil, fmt.Errorf("read legacy provider_instances: %w", err)
+		}
+		for rows.Next() {
+			var p legacyProvider
+			var cfg, sec string
+			if err := rows.Scan(&p.ID, &p.Type, &p.Name, &cfg, &sec, &p.Enabled, &p.Position, &p.CreatedAt, &p.UpdatedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			p.Config, p.Secrets = json.RawMessage(cfg), json.RawMessage(sec)
+			snap.providers = append(snap.providers, p)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	// Note: legacy favicons table is intentionally excluded (key mode uses transient memory cache).
+	return snap, nil
+}
+
+func decryptLegacyAIKey(sealed, masterSecret, legacySecret string) (string, error) {
+	candidates := []string{}
+	if legacySecret != "" {
+		candidates = append(candidates, legacySecret)
+	}
+	if masterSecret != "" && masterSecret != legacySecret {
+		candidates = append(candidates, masterSecret)
+	}
+	for _, secret := range candidates {
+		box, err := secrets.New(secret)
+		if err != nil || box == nil {
+			continue
+		}
+		if pt, err := box.Open("ai.apiKey", sealed); err == nil {
+			return string(pt), nil
+		}
+	}
+	return "", fmt.Errorf("%w: could not decrypt existing sealed AI API key (if upgrading from a shorter or different legacy key, set ZE_LEGACY_SECRET_KEY during cutover)", ErrWrongSecretKey)
+}
+
+func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacyCleanupPath string, keyring *secrets.Keyring, opts KeyModeOptions, nowFn func() time.Time) (*BootstrapResult, error) {
+	// Phase 0: read-only preflight of legacy DB.
+	snap, err := preflightReadLegacy(ctx, dbPath, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	// Phase 1: build clean encrypted replacement in stagingPath (never touches legacy tables).
+	db, err := openSQLite(ctx, stagingPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := runMigrations(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate staging db: %w", err)
+	}
+
+	st := &Store{db: db, keyring: keyring, now: nowFn}
+	boot, err := bootstrapIdentityAndMeta(ctx, st, opts.SuppressBootstrapClaim, true)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	pid := boot.OwnerProfileID
+
+	// Migrate prefs (preserving exact owner settings, or DefaultPrefs if untouched).
+	ownerPrefs := DefaultPrefs()
+	if snap.hasPrefs {
+		ownerPrefs = snap.prefs
+	}
+	if err := st.SetPrefs(ctx, OwnerID, ownerPrefs); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate prefs: %w", err)
+	}
+
+	// Migrate domain rules preserving exact IDs and created_at.
+	for _, r := range snap.rules {
+		payload, err := json.Marshal(encDomainRulePayload{Domain: r.Domain, Action: r.Action})
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		ct, err := keyring.ProfileSeal(pid, "domain_rule", strconv.FormatInt(r.ID, 10), payload)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO enc_domain_rules (id, user_id, ciphertext, created_at) VALUES (?, ?, ?, ?)`, r.ID, OwnerID, ct, r.CreatedAt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate domain rule %d: %w", r.ID, err)
+		}
+	}
+
+	// Migrate domain tags + dismissals.
+	for _, dt := range snap.tags {
+		if err := st.SetDomainTags(ctx, OwnerID, dt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate domain tags: %w", err)
+		}
+	}
+
+	// Migrate custom bangs.
+	for _, b := range snap.bangs {
+		if err := st.UpsertBang(ctx, OwnerID, b); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate bang: %w", err)
+		}
+	}
+
+	// Migrate lenses preserving exact IDs, positions, created_at, and sqlite_sequence.
+	var maxLensID int64
+	for _, l := range snap.lenses {
+		if l.ID > maxLensID {
+			maxLensID = l.ID
+		}
+		payload, err := json.Marshal(encLensPayload{Name: l.Name, Domains: l.Domains})
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		ct, err := keyring.ProfileSeal(pid, "lens", strconv.FormatInt(l.ID, 10), payload)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO enc_lenses (id, user_id, position, ciphertext, created_at) VALUES (?, ?, ?, ?, ?)`, l.ID, OwnerID, l.Position, ct, l.CreatedAt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate lens %d: %w", l.ID, err)
+		}
+	}
+	targetSeq := snap.lensSeq
+	if maxLensID > targetSeq {
+		targetSeq = maxLensID
+	}
+	if targetSeq > 0 {
+		// Ensure AUTOINCREMENT on enc_lenses never reuses any previously deleted legacy lens ID.
+		res, err := db.ExecContext(ctx, `UPDATE sqlite_sequence SET seq = ? WHERE name = 'enc_lenses'`, targetSeq)
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("update lens sequence: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			if _, err := db.ExecContext(ctx, `INSERT INTO sqlite_sequence (name, seq) VALUES ('enc_lenses', ?)`, targetSeq); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("insert lens sequence: %w", err)
+			}
+		}
+	}
+
+	// Migrate provider instances preserving exact IDs, order, config, and secrets.
+	for _, p := range snap.providers {
+		payload, err := json.Marshal(encProviderPayload{Name: p.Name, Config: p.Config, Secrets: p.Secrets})
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		ct, err := keyring.InstallSeal("provider", strconv.FormatInt(p.ID, 10), payload)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO enc_provider_instances (id, type, enabled, position, ciphertext, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			p.ID, p.Type, p.Enabled, p.Position, ct, p.CreatedAt, p.UpdatedAt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate provider %d: %w", p.ID, err)
+		}
+	}
+
+	// Migrate app_settings: re-seal AI config + API key, seal imgproxy key, copy public rates.
+	if snap.hasAI {
+		nextAI := snap.aiSettings
+		if snap.aiPlainAPIKey != "" {
+			resealed, err := keyring.InstallBox().Seal("ai.apiKey", []byte(snap.aiPlainAPIKey))
+			if err != nil {
+				db.Close()
+				return nil, fmt.Errorf("reseal ai api key: %w", err)
+			}
+			nextAI.APIKeySealed = resealed
+		}
+		if err := st.SetSetting(ctx, "ai", nextAI); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate ai settings: %w", err)
+		}
+	}
+	if snap.hasImgProxy {
+		if err := st.SetSetting(ctx, "imgproxy", snap.imgProxyRaw); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate imgproxy key: %w", err)
+		}
+	}
+	if snap.hasRates {
+		if err := st.SetSetting(ctx, "rates", snap.ratesRaw); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate rates: %w", err)
+		}
+	}
+
+	// Validate every migrated record in staging before committing cutover.
+	if err := validateStagedMigration(ctx, st, snap, ownerPrefs); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("validate staged migration: %w", err)
+	}
+
+	var integrity string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+		db.Close()
+		return nil, fmt.Errorf("staging integrity check failed: %s (%v)", integrity, err)
+	}
+	if err := checkpointAndClose(ctx, db, stagingPath); err != nil {
+		return nil, fmt.Errorf("checkpoint staging db: %w", err)
+	}
+
+	// Phase 2: commit & remove legacy DB/WAL/temp files.
+	if err := os.Rename(stagingPath, readyPath); err != nil {
+		return nil, fmt.Errorf("mark staging ready: %w", err)
+	}
+	if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath); err != nil {
+		return nil, fmt.Errorf("commit cutover: %w", err)
+	}
+	return boot, nil
+}
+
+func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapshot, wantPrefs api.Prefs) error {
+	gotPrefs, err := st.Prefs(ctx, OwnerID)
+	if err != nil {
+		return fmt.Errorf("readback prefs: %w", err)
+	}
+	wantJSON, _ := json.Marshal(wantPrefs)
+	gotJSON, _ := json.Marshal(gotPrefs)
+	if string(wantJSON) != string(gotJSON) {
+		return errors.New("prefs mismatch after encryption")
+	}
+	gotRules, err := st.DomainRules(ctx, OwnerID)
+	if err != nil || len(gotRules) != len(snap.rules) {
+		return fmt.Errorf("domain rules count mismatch: got %d want %d (%v)", len(gotRules), len(snap.rules), err)
+	}
+	gotTags, err := st.DomainTags(ctx, OwnerID)
+	if err != nil || len(gotTags) != len(snap.tags) {
+		return fmt.Errorf("domain tags count mismatch: got %d want %d (%v)", len(gotTags), len(snap.tags), err)
+	}
+	gotBangs, err := st.Bangs(ctx, OwnerID)
+	if err != nil || len(gotBangs) != len(snap.bangs) {
+		return fmt.Errorf("bangs count mismatch: got %d want %d (%v)", len(gotBangs), len(snap.bangs), err)
+	}
+	gotLenses, err := st.Lenses(ctx, OwnerID)
+	if err != nil || len(gotLenses) != len(snap.lenses) {
+		return fmt.Errorf("lenses count mismatch: got %d want %d (%v)", len(gotLenses), len(snap.lenses), err)
+	}
+	gotProviders, err := st.ProviderInstances(ctx)
+	if err != nil || len(gotProviders) != len(snap.providers) {
+		return fmt.Errorf("providers count mismatch: got %d want %d (%v)", len(gotProviders), len(snap.providers), err)
+	}
+	if snap.hasAI {
+		var aiCfg legacyAISettings
+		if err := st.Setting(ctx, "ai", &aiCfg); err != nil {
+			return fmt.Errorf("readback ai settings: %w", err)
+		}
+		if snap.aiPlainAPIKey != "" {
+			pt, err := st.keyring.InstallBox().Open("ai.apiKey", aiCfg.APIKeySealed)
+			if err != nil || string(pt) != snap.aiPlainAPIKey {
+				return errors.New("ai api key mismatch after reseal")
+			}
+		}
+	}
+	if snap.hasImgProxy {
+		var raw json.RawMessage
+		if err := st.Setting(ctx, "imgproxy", &raw); err != nil || strings.TrimSpace(string(raw)) != strings.TrimSpace(string(snap.imgProxyRaw)) {
+			return fmt.Errorf("readback imgproxy mismatch: %v", err)
+		}
+	}
+	return nil
+}
+
+func bootstrapIdentityAndMeta(ctx context.Context, st *Store, suppressClaim, migrated bool) (*BootstrapResult, error) {
+	now := st.now().UTC()
+	nowUnix := now.Unix()
+
+	ownerProfileID, err := secrets.GenerateProfileID()
+	if err != nil {
+		return nil, err
+	}
+	mgmtKey, err := secrets.GenerateBearerKey()
+	if err != nil {
+		return nil, err
+	}
+	mgmtVerifier := st.keyring.ManagementKeyVerifier(mgmtKey)
+	mgmtDelivery, err := st.keyring.SealManagementDelivery(mgmtKey)
+	if err != nil {
+		return nil, err
+	}
+	sentinel, err := st.keyring.SealSentinel()
+	if err != nil {
+		return nil, err
+	}
+
+	var claimToken string
+	var claimVerifier string
+	var claimExpires time.Time
+	if !suppressClaim {
+		claimToken, err = secrets.GenerateBearerKey()
+		if err != nil {
+			return nil, err
+		}
+		claimVerifier, err = st.keyring.ClaimVerifier(secrets.ClaimKindOwner, claimToken)
+		if err != nil {
+			return nil, err
+		}
+		claimExpires = now.Add(OwnerClaimTTL)
+	}
+
+	tx, err := st.beginImmediate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// Neutralize legacy synthetic user name; profile is an ordinary unclaimed profile.
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET name = 'profile' WHERE id = ?`, OwnerID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO profiles (user_id, profile_id, key_verifier, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)`,
+		OwnerID, ownerProfileID, nowUnix, nowUnix); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO management_state (id, key_verifier, delivery_sealed, created_at, updated_at) VALUES (1, ?, ?, ?, ?)`,
+		mgmtVerifier, mgmtDelivery, nowUnix, nowUnix); err != nil {
+		return nil, err
+	}
+	if claimVerifier != "" {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO claims (verifier, kind, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+			claimVerifier, secrets.ClaimKindOwner, OwnerID, nowUnix, claimExpires.Unix()); err != nil {
+			return nil, err
+		}
+	}
+	for k, v := range map[string]string{
+		metaAuthMode:       "key",
+		metaCryptoVersion:  "2",
+		metaMasterSentinel: sentinel,
+		metaOwnerProfileID: ownerProfileID,
+	} {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO store_meta (key, value) VALUES (?, ?)`, k, v); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &BootstrapResult{
+		Initialized:          true,
+		MigratedFromLegacy:   migrated,
+		OwnerProfileID:       ownerProfileID,
+		OwnerClaimToken:      claimToken,
+		OwnerClaimExpiresAt:  claimExpires,
+		ManagementKeyPending: true,
+	}, nil
+}

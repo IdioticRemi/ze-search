@@ -16,6 +16,25 @@ func (s *Store) PaywallPolicyInputs(ctx context.Context, userID int64) (api.Pref
 	}
 	defer tx.Rollback()
 
+	if s.keyring != nil {
+		prefs, err := readEncryptedPrefs(ctx, tx, s.keyring, userID)
+		if err != nil {
+			return api.Prefs{}, nil, nil, err
+		}
+		if prefs.ArticlePaywallCheck == api.ArticlePaywallCheckOff {
+			return prefs, nil, nil, nil
+		}
+		rules, err := readEncryptedDomainRules(ctx, tx, s.keyring, userID)
+		if err != nil {
+			return api.Prefs{}, nil, nil, err
+		}
+		tags, err := readEncryptedDomainTags(ctx, tx, s.keyring, userID)
+		if err != nil {
+			return api.Prefs{}, nil, nil, err
+		}
+		return prefs, rules, tags, nil
+	}
+
 	prefs, err := readPrefs(ctx, tx, userID)
 	if err != nil {
 		return api.Prefs{}, nil, nil, err
