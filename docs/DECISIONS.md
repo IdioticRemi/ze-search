@@ -370,3 +370,47 @@ the same domain.
   outcomes, 1 minute for transient 5xx/timeout/network errors, 10-minute host
   cooldown on `403`/`429` honoring `Retry-After` up to 1 hour). Raw HTML is
   discarded immediately; nothing is written to SQLite except the preference.
+
+## 2026-11-23: Multi-user private profiles (`ZE_AUTH=key`) with one account key and separate installation management
+
+To share one ze-search installation across people and devices without email,
+usernames, passwords, OAuth or query history, we add explicit `ZE_AUTH=key`
+mode while preserving `ZE_AUTH=none` for unconverted single-owner volumes.
+
+- **One permanent account key per profile + independent management handle:**
+  Each profile has one active 32-byte random base64url key (43 chars) stored
+  only as a domain-separated keyed HMAC verifier, plus an independent random
+  non-secret `profile_id` (`prf_…`) used to bind encrypted data and identify
+  the profile to the container CLI. Login-key rotation and recovery never
+  require rewriting encrypted settings.
+- **Strict profile vs. installation management separation:** Installation
+  configuration (shared providers and shared AI service) is controlled by an
+  independent 32-byte management key, picked up once via terminal CLI
+  (`management take-key`, replaceable via `management rotate-key`). Browser
+  management lives under `/manage` and `/manage/api/*` with a fixed 15-minute
+  `SameSite=Strict`, `Path=/manage` cookie; legacy `/api/providers*` and
+  `/api/ai/config` endpoints are disabled in key mode, and personal profiles
+  receive only `{enabled, readPages}` from `/api/ai/status`. Deleting even the
+  last profile leaves installation control intact.
+- **HKDF-SHA-256 key hierarchy and per-profile AES-256-GCM:** Separate
+  versioned subkeys are derived from `ZE_SECRET_KEY` (minimum 32 high-entropy
+  chars) for each credential/claim verifier class, management delivery sealing,
+  master-key sentinel verification, installation config sealing, and per-profile
+  AES-256-GCM encryption bound via AAD to `(version, profile_id, record_kind,
+  record_id)`. No plaintext lookup columns exist for personal tables; small
+  per-profile collections are decrypted in memory to match entries atomically.
+- **Staged database replacement cutover:** First-time conversion from a legacy
+  volume runs read-only preflight (supporting `ZE_LEGACY_SECRET_KEY` for shorter
+  pre-upgrade secrets), builds and validates a brand-new encrypted SQLite file
+  preserving CRUD IDs and `lenses` AUTOINCREMENT sequences, excludes the legacy
+  `favicons` table (replaced by a bounded in-memory transient LRU in key mode),
+  and atomically swaps and deletes legacy DB/WAL/journal files so old plaintext
+  does not linger in free pages. Converted volumes refuse `ZE_AUTH=none`.
+- **Fragment bootstrap without credentials in queries/logs:** Cookie-backed
+  `/search?q=%s` is the first-choice browser template; the optional private
+  keyed template uses `/access#k=<key>&q=%s` (served with HTTP 200 and
+  `no-store`, no redirects). The browser strips `#k=…` immediately with
+  `replaceState`, exchanges it via same-origin POST, prompts before switching
+  an already signed-in profile, and redirects to `/search?q=…` so bangs resolve.
+  Stale tabs are guarded both client-side (cross-tab pings, bfcache checks,
+  stream aborts) and server-side (`X-Ze-Profile` precondition returning 409).

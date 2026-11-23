@@ -25,15 +25,18 @@ ZE_PUBLIC_URL=http://localhost:8080 \
 
 This stores providers in `./data` (`ZE_DATA_DIR`) on first start; afterwards the database is the source of truth. For local development or testing, use the throwaway-database command under [Develop](#develop) instead.
 
-| Variable             | Default                 | Meaning                                                                          |
-| -------------------- | ----------------------- | -------------------------------------------------------------------------------- |
-| `ZE_AUTH`            | _(required)_            | `none` (trusted network such as Tailscale). `password` and `proxy` are planned.  |
-| `ZE_PUBLIC_URL`      | `http://localhost:8080` | External URL, used in the OpenSearch description.                                |
-| `ZE_LISTEN`          | `:8080`                 | Listen address.                                                                  |
-| `ZE_DATA_DIR`        | `./data`                | SQLite database location. Back up `ze-search.db`.                                |
-| `ZE_SEARXNG_URL`     |                         | Seeds the first SearXNG provider on an empty database.                           |
-| `ZE_SECRET_KEY`      |                         | Encrypts stored API keys (AI). Use `openssl rand -base64 32`; changing it means re-entering keys. |
-| `ZE_TRUSTED_PROXIES` |                         | CIDRs allowed to set identity headers (for the future `proxy` auth mode).        |
+| Variable                      | Default                 | Meaning                                                                                                          |
+| ----------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ZE_AUTH`                     | _(required)_            | `key` (multi-user private profiles, encrypted settings) or `none` (single-owner trusted network).                |
+| `ZE_PUBLIC_URL`               | `http://localhost:8080` | External canonical origin (`https://…` required in `key` mode). Used in OpenSearch and claim/invite links.       |
+| `ZE_LISTEN`                   | `:8080`                 | Listen address.                                                                                                  |
+| `ZE_DATA_DIR`                 | `./data`                | SQLite database location. Back up `ze-search.db` (and `ZE_SECRET_KEY` separately in `key` mode).                 |
+| `ZE_SEARXNG_URL`              |                         | Seeds the first SearXNG provider on an empty database.                                                           |
+| `ZE_SECRET_KEY`               |                         | Master secret (`openssl rand -base64 32`). Required (≥32 high-entropy chars) in `key` mode; seals keys & prefs.  |
+| `ZE_LEGACY_SECRET_KEY`        |                         | Optional pre-upgrade secret used once during `none` → `key` cutover when transitioning from a shorter/old key.   |
+| `ZE_ALLOW_INSECURE_HTTP`      | `false`                 | Loopback-only development exception allowing `http://localhost` or `http://127.0.0.1` in `key` mode.             |
+| `ZE_SUPPRESS_BOOTSTRAP_CLAIM` | `false`                 | In `key` mode, skip printing the initial 15-minute owner claim link to stdout (use CLI recovery instead).        |
+| `ZE_TRUSTED_PROXIES`          |                         | CIDRs allowed to set identity headers (for the future `proxy` auth mode).                                        |
 
 Optional reputation lists (off by default):
 
@@ -50,6 +53,7 @@ Images are published to `ghcr.io/idioticremi/ze-search` (linux/amd64) by CI afte
 
 - Data lives in `/data` (`ze-search.db`). The container runs as uid 65532, so chown bind mounts to `65532:65532`.
 - Container health check: `/ze-search healthcheck`. Version: `/ze-search version`.
+- Multi-user profile & management CLI (`ZE_AUTH=key`): `/ze-search accounts <list|invite|recover <profile-id>>` and `/ze-search management <take-key|rotate-key>`. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the full Docker upgrade, management pickup, recovery and backup/restore walkthrough.
 - GHCR creates packages as **private**. After the first publish, set it to Public once (GitHub → Packages → ze-search → Package settings → Change visibility). Otherwise anonymous pulls fail.
 
 ### Use it as your default search engine
@@ -81,5 +85,6 @@ Never point local development, manual checks or tests at the live `search.exor.b
 - [docs/DESIGN.md](docs/DESIGN.md): design philosophy and tokens
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it fits together
 - [docs/DECISIONS.md](docs/DECISIONS.md): decision log
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): `ZE_AUTH=key` deployment, Docker upgrade, recovery and backup/restore guide
 
 Bang data: [Kagi bangs](https://github.com/kagisearch/bangs), MIT licensed (`internal/bangs/data/LICENSE.kagi-bangs`).
