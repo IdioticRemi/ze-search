@@ -30,19 +30,20 @@ import (
 )
 
 type Server struct {
-	cfg      *config.Config
-	store    *store.Store
-	search   *search.Service
-	favicon  *favicon.Service
-	assets   fs.FS
-	bangs    *bangs.Index
-	ai       *ai.Service
-	images   *imgproxy.Service
-	rates    *rates.Service
-	pages    *pages.Reader
-	paywalls *paywall.Service
-	shell    []byte // index.html, nil when the frontend is not built
-	csp      string
+	cfg         *config.Config
+	store       *store.Store
+	search      *search.Service
+	favicon     *favicon.Service
+	assets      fs.FS
+	bangs       *bangs.Index
+	ai          *ai.Service
+	images      *imgproxy.Service
+	rates       *rates.Service
+	pages       *pages.Reader
+	paywalls    *paywall.Service
+	authLimiter *authRateLimiter
+	shell       []byte // index.html, nil when the frontend is not built
+	csp         string
 }
 
 func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, rs *rates.Service, pg *pages.Reader, pw *paywall.Service, assets fs.FS) (*Server, error) {
@@ -50,7 +51,7 @@ func New(cfg *config.Config, st *store.Store, sr *search.Service, fav *favicon.S
 	if err != nil {
 		return nil, fmt.Errorf("load bangs: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, rates: rs, pages: pg, paywalls: pw}
+	s := &Server{cfg: cfg, store: st, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, rates: rs, pages: pg, paywalls: pw, authLimiter: newAuthRateLimiter()}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use the Vite dev server")
@@ -89,7 +90,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/access", s.handleAuthAccess)
 	mux.HandleFunc("POST /api/auth/claim/preview", s.handleClaimPreview)
 	mux.HandleFunc("POST /api/auth/claim/redeem", s.handleClaimRedeem)
-	mux.HandleFunc("POST /api/auth/logout", s.requireProfile(s.handleAuthLogout))
+	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("POST /api/auth/rotate-key", s.requireProfile(s.handleAuthRotateKey))
 	mux.HandleFunc("DELETE /api/auth/profile", s.requireProfile(s.handleAuthDeleteProfile))
 
@@ -123,7 +124,7 @@ func (s *Server) Handler() http.Handler {
 	// cookie with Path=/manage is only ever sent here).
 	mux.HandleFunc("GET /manage/api/session", s.handleManageSession)
 	mux.HandleFunc("POST /manage/api/login", s.handleManageLogin)
-	mux.HandleFunc("POST /manage/api/logout", s.requireManagement(s.handleManageLogout))
+	mux.HandleFunc("POST /manage/api/logout", s.handleManageLogout)
 	mux.HandleFunc("GET /manage/api/providers", s.requireManagement(s.handleListProviders))
 	mux.HandleFunc("POST /manage/api/providers", s.requireManagement(s.handleCreateProvider))
 	mux.HandleFunc("PUT /manage/api/providers/order", s.requireManagement(s.handleReorderProviders))
@@ -307,8 +308,15 @@ func (w *statusWriter) WriteHeader(code int) {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// logRequests logs method, path, status and duration. Query strings are
-// never logged: they contain search terms.
+func safeLogPath(path string) string {
+	if strings.HasPrefix(path, "/api/bangs/custom/") {
+		return "/api/bangs/custom/{trigger}"
+	}
+	return path
+}
+
+// logRequests logs method, redacted path, status and duration. Query strings
+// and personal path parameters (such as custom bang triggers) are never logged.
 func logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -317,7 +325,7 @@ func logRequests(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/fav/") || r.URL.Path == imgproxy.Path {
 			return
 		}
-		slog.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
+		slog.Info("http", "method", r.Method, "path", safeLogPath(r.URL.Path), "status", sw.status, "ms", time.Since(start).Milliseconds())
 	})
 }
 
@@ -328,7 +336,7 @@ func recoverer(next http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				slog.Error("panic", "path", r.URL.Path, "err", fmt.Sprint(v))
+				slog.Error("panic", "path", safeLogPath(r.URL.Path), "err", fmt.Sprint(v))
 				writeError(w, http.StatusInternalServerError, "internal", "internal error")
 			}
 		}()

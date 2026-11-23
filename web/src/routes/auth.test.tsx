@@ -1,28 +1,35 @@
 // @vitest-environment jsdom
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import {
+  authSessionQuery,
+  clearCapturedAccess,
+  clearCapturedClaim,
   clearProfileClientState,
   onAuthReset,
   parseAccessFragment,
   parsePastedClaimInput,
   safeReturnPath,
-  authSessionQuery,
+  setPendingRotatedKey,
 } from "../lib/auth";
 import {
+  ApiError,
   exchangeAccessKey,
+  fetchSearch,
   getAuthSession,
   getManageSession,
   loginManage,
   manageGetAIConfig,
   manageListProviders,
   previewClaim,
+  putPrefs,
   redeemClaim,
+  rotateProfileKey,
   setActiveProfileHeader,
 } from "../lib/api";
-import { DEFAULT_PREFS, prefsQuery } from "../lib/queries";
+import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
 import { AccessPage } from "./access";
 import { ClaimPage } from "./claim";
 import { ManagePage } from "./manage";
@@ -53,6 +60,8 @@ vi.mock("../lib/api", async (importOriginal) => {
     exchangeAccessKey: vi.fn(),
     previewClaim: vi.fn(),
     redeemClaim: vi.fn(),
+    rotateProfileKey: vi.fn(),
+    putPrefs: vi.fn(),
     getManageSession: vi.fn(),
     loginManage: vi.fn(),
     manageListProviders: vi.fn(() => Promise.resolve({ types: [], instances: [] })),
@@ -89,11 +98,17 @@ beforeEach(() => {
   vi.mocked(exchangeAccessKey).mockReset();
   vi.mocked(previewClaim).mockReset();
   vi.mocked(redeemClaim).mockReset();
+  vi.mocked(rotateProfileKey).mockReset();
+  vi.mocked(putPrefs).mockReset();
   vi.mocked(getManageSession).mockReset();
   vi.mocked(loginManage).mockReset();
   vi.mocked(manageListProviders).mockClear();
   vi.mocked(manageGetAIConfig).mockClear();
+  clearCapturedAccess();
+  clearCapturedClaim();
+  setPendingRotatedKey(null);
   setActiveProfileHeader(null);
+  window.__zeBoot = undefined;
   localStorage.clear();
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   container = document.createElement("div");
@@ -178,9 +193,11 @@ describe("/access fragment bootstrap", () => {
 
     await act(async () => {
       root.render(
-        <QueryClientProvider client={qc}>
-          <AccessPage />
-        </QueryClientProvider>,
+        <StrictMode>
+          <QueryClientProvider client={qc}>
+            <AccessPage />
+          </QueryClientProvider>
+        </StrictMode>,
       );
     });
     await flush();
@@ -200,7 +217,7 @@ describe("/claim one-time redemption", () => {
     const tok = "T".repeat(43);
     const issuedKey = "N".repeat(43);
     window.history.replaceState(null, "", `/claim#t=${tok}`);
-    vi.mocked(previewClaim).mockResolvedValueOnce({
+    vi.mocked(previewClaim).mockResolvedValue({
       kind: "owner_claim",
       profileId: "prf_owner111111111111111111111",
       expiresAt: "2026-11-23T12:15:00Z",
@@ -217,9 +234,11 @@ describe("/claim one-time redemption", () => {
 
     await act(async () => {
       root.render(
-        <QueryClientProvider client={qc}>
-          <ClaimPage kind="owner_claim" />
-        </QueryClientProvider>,
+        <StrictMode>
+          <QueryClientProvider client={qc}>
+            <ClaimPage kind="owner_claim" />
+          </QueryClientProvider>
+        </StrictMode>,
       );
     });
     await flush();
@@ -291,5 +310,152 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(manageListProviders).toHaveBeenCalled();
     expect(manageGetAIConfig).toHaveBeenCalled();
     expect(getAuthSession).not.toHaveBeenCalled();
+  });
+
+  test("key rotation keeps new key visible even after session flips to unauthenticated", async () => {
+    const newKey = "R".repeat(43);
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_rotate11111111111111111111",
+    });
+    qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+    vi.mocked(rotateProfileKey).mockResolvedValueOnce({
+      profileId: "prf_rotate11111111111111111111",
+      accountKey: newKey,
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const replaceBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Replace key"),
+    );
+    await act(async () => replaceBtn!.click());
+    const confirmBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Confirm key replacement"),
+    );
+    await act(async () => confirmBtn!.click());
+    await flush();
+
+    // Even when authSessionQuery is now unauthenticated (e.g. after switching away to a password manager),
+    // the one-time rotated key card MUST remain visible until explicitly acknowledged!
+    expect(qc.getQueryData(authSessionQuery.queryKey)).toEqual({
+      authMode: "key",
+      authenticated: false,
+    });
+    expect(container.textContent).toContain("Account key replaced");
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      newKey,
+    );
+  });
+
+  test("stale queued prefs write cannot overwrite Profile B or re-populate Profile A cache", async () => {
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    qc.setQueryData(prefsQuery.queryKey, {
+      ...DEFAULT_PREFS,
+      homeArea: { label: "SecretA", lat: 50, lon: 4, countryCode: "be" },
+    });
+
+    let rejectFirst!: (err: unknown) => void;
+    vi.mocked(putPrefs).mockImplementationOnce(
+      () =>
+        new Promise((_res, rej) => {
+          rejectFirst = rej;
+        }),
+    );
+
+    let mutatePrefs!: (patch: { openInNewTab?: boolean; favicons?: boolean }) => void;
+    function Harness() {
+      const m = useUpdatePrefs();
+      mutatePrefs = m.mutate;
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <Harness />
+        </QueryClientProvider>,
+      );
+    });
+
+    // Queue two edits under Profile A.
+    await act(async () => {
+      mutatePrefs({ openInNewTab: true });
+      mutatePrefs({ favicons: false });
+    });
+
+    // Switch browser to Profile B before either resolves.
+    clearProfileClientState(qc, false);
+    setActiveProfileHeader("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    // First mutation rejects with 409 profile_mismatch.
+    await act(async () => {
+      rejectFirst(new ApiError(409, "profile_mismatch", "profile switched"));
+    });
+    await flush();
+
+    // Second queued mutation MUST NOT call putPrefs under Profile B, and Profile A's
+    // confirmed prefs MUST NOT be written back into the wiped cache!
+    expect(putPrefs).toHaveBeenCalledTimes(1);
+    expect(putPrefs).toHaveBeenCalledWith(expect.anything(), "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    expect(qc.getQueryData(prefsQuery.queryKey)).toBeUndefined();
+  });
+
+  test("fetchSearch discards cross-profile or stale-401 __zeBoot responses", async () => {
+    setActiveProfileHeader("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    window.__zeBoot = {
+      search: "?q=cats",
+      res: Promise.resolve(
+        new Response(JSON.stringify({ query: "cats", results: [{ title: "ProfileA" }] }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Ze-Profile": "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          },
+        }),
+      ),
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ query: "cats", results: [{ title: "ProfileB" }] }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Ze-Profile": "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        },
+      }),
+    );
+    try {
+      const res = await fetchSearch({ q: "cats" });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(res.results[0]?.title).toBe("ProfileB");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("authSessionQuery wipes previous profile caches when session switches profiles", async () => {
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    qc.setQueryData(prefsQuery.queryKey, {
+      ...DEFAULT_PREFS,
+      homeArea: { label: "ProfileACity", lat: 50, lon: 4, countryCode: "be" },
+    });
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+
+    await qc.fetchQuery(authSessionQuery);
+
+    // Switching from A to B on session refetch must wipe A's cached prefs!
+    expect(qc.getQueryData(prefsQuery.queryKey)).toBeUndefined();
   });
 });

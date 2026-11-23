@@ -295,7 +295,7 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, e
 		}
 		if o.err != nil {
 			lastErr = o.err
-			slog.Warn("provider failed", "provider", in.Name, "err", o.err)
+			slog.Warn("provider failed", "provider_id", in.ID, "reason", describe(o.err))
 			out.Degraded = append(out.Degraded, api.Degraded{Provider: in.Name, Reason: describe(o.err)})
 			continue
 		}
@@ -451,6 +451,11 @@ func (s *Service) SuggestScoped(ctx context.Context, scope, text string) ([]stri
 	v, err, _ := s.sf.Do("a\x00"+key, func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
+		release, err := s.acquireScope(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		return sg.Suggest(ctx, text)
 	})
 	if err != nil {

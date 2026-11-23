@@ -25,6 +25,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/paywall"
 	"github.com/IdioticRemi/ze-search/internal/provider"
+	"github.com/IdioticRemi/ze-search/internal/providers/searxng"
 	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
@@ -287,7 +288,7 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if recMgmt.Code != http.StatusOK {
 		t.Fatalf("manage login = %d %s", recMgmt.Code, recMgmt.Body.String())
 	}
-	mgmtCookie := findCookie(recMgmt.Result().Cookies(), manageCookieName)
+	mgmtCookie := findCookie(recMgmt.Result().Cookies(), manageCookieHTTPS)
 	if mgmtCookie == nil || !mgmtCookie.HttpOnly || !mgmtCookie.Secure || mgmtCookie.SameSite != http.SameSiteStrictMode || mgmtCookie.Path != "/manage" {
 		t.Fatalf("management cookie attributes wrong: %+v", mgmtCookie)
 	}
@@ -410,6 +411,9 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	// Same-query search: Profile A has blocked.org blocked & paywall handles attached; Profile B sees both results and CANNOT use Profile A's paywall handles!
 	callsBefore := env.prov.calls
 	recSearchA := env.do("GET", "/api/search?q=sharedquery", nil, []*http.Cookie{cookieA}, nil)
+	if gotHdr := recSearchA.Header().Get(profileHeaderName); gotHdr != issuedA.ProfileID {
+		t.Fatalf("GET /api/search missing X-Ze-Profile response header: got %q want %q", gotHdr, issuedA.ProfileID)
+	}
 	var searchA api.SearchResponse
 	json.Unmarshal(recSearchA.Body.Bytes(), &searchA)
 	if len(searchA.Results) != 1 || searchA.Hidden != 1 || searchA.Results[0].PaywallCheck == "" {
@@ -522,7 +526,7 @@ func TestKeyModeConcurrentClaimAndManagementRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	recMLogin := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil)
-	mCookie := findCookie(recMLogin.Result().Cookies(), manageCookieName)
+	mCookie := findCookie(recMLogin.Result().Cookies(), manageCookieHTTPS)
 
 	newMgmtKey, err := env.st.RotateManagementKey(ctx)
 	if err != nil {
@@ -578,7 +582,7 @@ func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	recMLogin := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil)
-	mCookie := findCookie(recMLogin.Result().Cookies(), manageCookieName)
+	mCookie := findCookie(recMLogin.Result().Cookies(), manageCookieHTTPS)
 
 	aiURL := "https://secret-ai-endpoint.internal/v1"
 	aiSecret := "sk-super-secret-ai-token-12345"
@@ -667,5 +671,205 @@ func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
 	}
 	if rec := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("management failed after deleting last profile: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
+	env := newKeyModeEnv(t, "https://search.example")
+	ctx := context.Background()
+
+	// Claim Profile A and invite Profile B.
+	recA := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindOwner, Token: env.boot.OwnerClaimToken}, nil, nil)
+	var issuedA api.IssuedKeyResponse
+	json.Unmarshal(recA.Body.Bytes(), &issuedA)
+	cookieA := findCookie(recA.Result().Cookies(), profileCookieHTTPS)
+
+	invTok, _, _ := env.st.CreateInvite(ctx)
+	recB := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindInvite, Token: invTok}, nil, nil)
+	var issuedB api.IssuedKeyResponse
+	json.Unmarshal(recB.Body.Bytes(), &issuedB)
+	cookieB := findCookie(recB.Result().Cookies(), profileCookieHTTPS)
+
+	// 1. imgproxy URL signed for Profile A is rejected when redeemed by Profile B!
+	imgURLA := env.srv.images.URLScoped(issuedA.ProfileID, imgproxy.Thumb, "https://img.example.com/pic.png")
+	if rec := env.do("GET", imgURLA, nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("Profile B redeemed Profile A's signed imgproxy URL: got %d want 403", rec.Code)
+	}
+	if rec := env.do("GET", imgURLA, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Profile A failed to load own imgproxy URL: got %d", rec.Code)
+	}
+
+	// 2. /suggest with prefs.Suggestions=false returns empty list even for custom bangs!
+	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "secretbang", Name: "Secret", URL: "https://sb.example/?q={q}"}, []*http.Cookie{cookieA}, nil)
+	recSugOff := env.do("GET", "/suggest?q=!secret", nil, []*http.Cookie{cookieA}, nil)
+	if recSugOff.Code != http.StatusOK || strings.TrimSpace(recSugOff.Body.String()) != `["!secret",[]]` {
+		t.Fatalf("suggest with Suggestions=false leaked bang: %s", recSugOff.Body.String())
+	}
+
+	// 3. Cross-site GET /api/ai/answer rejected in key mode (even without deep=1),
+	// and two authenticated profiles get isolated AI streams & caches!
+	aiCalls := 0
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aiCalls++
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Answer-%d\"}}]}\n\ndata: [DONE]\n\n", aiCalls)
+	}))
+	defer aiSrv.Close()
+
+	mgmtKey, _ := env.st.TakeManagementKey(ctx)
+	recM := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil)
+	mCookie := findCookie(recM.Result().Cookies(), manageCookieHTTPS)
+	if rec := env.do("PUT", "/manage/api/ai/config", api.AIConfigInput{
+		Enabled: true, BaseURL: aiSrv.URL, Model: "test-model",
+	}, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("put ai config = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Cross-site navigation to GET /api/ai/answer must be rejected with 403.
+	if rec := env.do("GET", "/api/ai/answer?q=why+sky+blue", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site AI answer = %d, want 403", rec.Code)
+	}
+	// Profile A & Profile B stream same query: must NOT share AI cache!
+	recAIA := env.do("GET", "/api/ai/answer?q=why+sky+blue", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "same-origin"})
+	recAIB := env.do("GET", "/api/ai/answer?q=why+sky+blue", nil, []*http.Cookie{cookieB}, map[string]string{"Sec-Fetch-Site": "same-origin"})
+	if recAIA.Code != http.StatusOK || !strings.Contains(recAIA.Body.String(), "Answer-1") {
+		t.Fatalf("Profile A AI stream = %d %s", recAIA.Code, recAIA.Body.String())
+	}
+	if recAIB.Code != http.StatusOK || !strings.Contains(recAIB.Body.String(), "Answer-2") {
+		t.Fatalf("Profile B AI stream shared A's cache or failed = %d %s", recAIB.Code, recAIB.Body.String())
+	}
+
+	// 4. Expired session logout clears dead cookie (204), while stale-tab logout returns 409 and keeps B intact.
+	staleLogout := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieB}, map[string]string{profileHeaderName: issuedA.ProfileID})
+	if staleLogout.Code != http.StatusConflict {
+		t.Fatalf("stale-tab logout = %d, want 409", staleLogout.Code)
+	}
+	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Profile B cookie should survive stale-tab logout from A, got %d", rec.Code)
+	}
+	deadCookie := &http.Cookie{Name: profileCookieHTTPS, Value: "expired-dead-token"}
+	recDeadOut := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{deadCookie}, nil)
+	if recDeadOut.Code != http.StatusNoContent {
+		t.Fatalf("expired cookie logout = %d, want 204", recDeadOut.Code)
+	}
+	if cleared := findCookie(recDeadOut.Result().Cookies(), profileCookieHTTPS); cleared == nil || cleared.MaxAge >= 0 {
+		t.Fatalf("expected Max-Age=-1 cookie clear on expired logout, got %+v", cleared)
+	}
+
+	// 5. Log redaction on DELETE /api/bangs/custom/{trigger} AND failing SearXNG transport error!
+	if rec := env.do("DELETE", "/api/bangs/custom/secretbang", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete custom bang = %d", rec.Code)
+	}
+	// Configure a dead SearXNG URL so transport fails with *url.Error.
+	deadSearx, err := searxng.New(searxng.Config{URL: "http://127.0.0.1:1/private-searx-path", TimeoutMs: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.srv.search.SetInstances([]provider.Instance{{ID: 99, Name: "SecretProviderName", Type: "searxng", Provider: deadSearx}})
+	_ = env.do("GET", "/api/search?q=topsecretquerycanary", nil, []*http.Cookie{cookieA}, nil)
+
+	logs := env.logBuf.String()
+	for _, canary := range []string{"secretbang", "private-searx-path", "topsecretquerycanary", "SecretProviderName"} {
+		if strings.Contains(logs, canary) {
+			t.Errorf("canary %q leaked into server logs:\n%s", canary, logs)
+		}
+	}
+}
+
+func TestKeyModeLegacyUpgradeReadbackThroughHTTP(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	// Populate a legacy ZE_AUTH=none store with every personal table, provider, and sealed AI key.
+	legacy, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := store.DefaultPrefs()
+	p.HomeArea = &api.HomeArea{Label: "MigratedGhent", Lat: 51.05, Lon: 3.72, CountryCode: "be"}
+	if err := legacy.SetPrefs(ctx, store.OwnerID, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.UpsertDomainRule(ctx, store.OwnerID, "migrated-blocked.org", api.DomainActionBlock); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.SetDomainTags(ctx, store.OwnerID, api.DomainTags{Domain: "migrated-tagged.org", Tags: []api.DomainTag{api.DomainTagTrusted}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.UpsertBang(ctx, store.OwnerID, api.BangInput{Trigger: "mig", Name: "Migrated", URL: "https://mig.example/?q={q}"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.CreateLens(ctx, store.OwnerID, api.LensInput{Name: "MigratedLens", Domains: []string{"docs.mig.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.CreateProviderInstance(ctx, store.ProviderInstance{
+		Type: "searxng", Name: "MigratedSearx", Config: json.RawMessage(`{"url":"http://127.0.0.1:19999"}`), Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyBox, _ := secrets.New("old-short-key-16!!")
+	sealedAI, _ := legacyBox.Seal("ai.apiKey", []byte("sk-migrated-http-key"))
+	if err := legacy.SetSetting(ctx, "ai", map[string]any{
+		"enabled": true, "baseUrl": "https://ai.mig.example/v1", "model": "mig-model", "apiKeySealed": sealedAI, "readPages": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacy.Close()
+
+	// Cut over to ZE_AUTH=key with ZE_LEGACY_SECRET_KEY.
+	st, boot, err := store.OpenKeyMode(ctx, store.KeyModeOptions{
+		DataDir:         dir,
+		SecretKey:       testKeyModeMaster,
+		LegacySecretKey: "old-short-key-16!!",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	u, _ := url.Parse("https://search.example")
+	cfg := &config.Config{Auth: config.AuthKey, PublicURL: u, DataDir: dir, SecretKey: testKeyModeMaster}
+	aiSvc, err := ai.NewService(ctx, st, st.Keyring().InstallBox())
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgs := imgproxy.New(bytes.Repeat([]byte{9}, 32), fakeImages{}, fakeImages{})
+	srv, err := New(cfg, st, search.NewService(nil), favicon.NewService(st), aiSvc, imgs, rates.New(st, keyModeFakeRates{}, time.Now), pages.New(fakePages{}), paywall.New(&countingPaywallGetter{}, time.Now), fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><script id="ze-boot">1</script>`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &keyModeEnv{t: t, dir: dir, st: st, boot: boot, srv: srv, h: srv.Handler(), origin: "https://search.example"}
+
+	// Claim owner profile and read every migrated personal resource through the HTTP API.
+	recClaim := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindOwner, Token: boot.OwnerClaimToken}, nil, nil)
+	if recClaim.Code != http.StatusOK {
+		t.Fatalf("claim = %d %s", recClaim.Code, recClaim.Body.String())
+	}
+	pCookie := findCookie(recClaim.Result().Cookies(), profileCookieHTTPS)
+	for path, wantSubstr := range map[string]string{
+		"/api/prefs":        "MigratedGhent",
+		"/api/domain-rules": "migrated-blocked.org",
+		"/api/domain-tags":  "migrated-tagged.org",
+		"/api/bangs/custom": "https://mig.example/?q={q}",
+		"/api/lenses":       "MigratedLens",
+		"/api/ai/status":    `"readPages":true`,
+	} {
+		rec := env.do("GET", path, nil, []*http.Cookie{pCookie}, nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), wantSubstr) {
+			t.Fatalf("GET %s after cutover = %d %s (want %q)", path, rec.Code, rec.Body.String(), wantSubstr)
+		}
+	}
+
+	// Pick up management key and read migrated providers & AI config through /manage/api/*.
+	mgmtKey, err := st.TakeManagementKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recML := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil)
+	mCookie := findCookie(recML.Result().Cookies(), manageCookieHTTPS)
+	if rec := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "MigratedSearx") {
+		t.Fatalf("GET /manage/api/providers = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do("GET", "/manage/api/ai/config", nil, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hasApiKey":true`) || !strings.Contains(rec.Body.String(), "ai.mig.example") {
+		t.Fatalf("GET /manage/api/ai/config = %d %s", rec.Code, rec.Body.String())
 	}
 }

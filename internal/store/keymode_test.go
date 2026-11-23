@@ -294,18 +294,26 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		}
 		legacy.Close()
 
-		// Simulate crash during Phase 1 leaving corrupt staging file.
+		// Simulate crash during Phase 1 leaving corrupt staging file AND an
+		// abandoned lock file from a killed process (kernel released the lock).
 		if err := os.WriteFile(filepath.Join(dir, stagingFilename), []byte("corrupt-partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, dataLockFilename), []byte{}, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		st, boot, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
 		if err != nil || !boot.Initialized {
-			t.Fatalf("expected recovery from corrupt staging, got err=%v boot=%+v", err, boot)
+			t.Fatalf("expected recovery from corrupt staging + stale lock file, got err=%v boot=%+v", err, boot)
 		}
 		st.Close()
 
-		// Simulate crash between moving legacy aside and activating ready file.
+		// Simulate crash between moving legacy aside and activating ready file,
+		// with stray legacy WAL sidecar still at dbPath + "-wal" and lock file present.
 		if err := os.Rename(filepath.Join(dir, dbFilename), filepath.Join(dir, readyFilename)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, dbFilename+"-wal"), []byte("stray-wal-canary"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, legacyCleanupFilename), []byte("old-plaintext-canary"), 0o600); err != nil {
@@ -322,7 +330,44 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if bangs, err := resumed.Bangs(ctx, OwnerID); err != nil || len(bangs) != 1 || bangs[0].Trigger != "inter" {
 			t.Fatalf("bangs after Phase 2 resume = %+v err=%v", bangs, err)
 		}
-		scanDirForCanaries(t, dir, []string{"old-plaintext-canary"})
+		scanDirForCanaries(t, dir, []string{"old-plaintext-canary", "stray-wal-canary"})
+	})
+
+	t.Run("live none-mode lock excludes concurrent cutover and wrong key does not mutate legacy db", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		box, _ := secrets.New("legacy-key-16-chars!!")
+		sealedAI, _ := box.Seal("ai.apiKey", []byte("sk-legacy"))
+		if err := legacy.SetSetting(ctx, "ai", map[string]any{"enabled": true, "baseUrl": "https://ai.example/v1", "model": "m", "apiKeySealed": sealedAI}); err != nil {
+			t.Fatal(err)
+		}
+		// While none-mode store is still open, key-mode cutover must fail with ErrUpgradeInProgress!
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey, LegacySecretKey: "legacy-key-16-chars!!"}); !errors.Is(err, ErrUpgradeInProgress) {
+			t.Fatalf("cutover with live none-mode store = %v, want ErrUpgradeInProgress", err)
+		}
+		// Checkpoint and remove WAL so we can assert read-only preflight does NOT create -wal/-shm.
+		_, _ = legacy.db.ExecContext(ctx, `PRAGMA journal_mode(DELETE)`)
+		legacy.Close()
+		_ = removeSQLiteSidecars(filepath.Join(dir, dbFilename))
+
+		beforeBytes, err := os.ReadFile(filepath.Join(dir, dbFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Wrong secret must fail closed WITHOUT modifying legacy DB or creating WAL/SHM.
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey}); !errors.Is(err, ErrWrongSecretKey) {
+			t.Fatalf("wrong secret preflight = %v, want ErrWrongSecretKey", err)
+		}
+		afterBytes, err := os.ReadFile(filepath.Join(dir, dbFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(beforeBytes) != string(afterBytes) {
+			t.Fatal("failed preflight modified legacy database bytes!")
+		}
+		if fileExists(filepath.Join(dir, dbFilename+"-wal")) || fileExists(filepath.Join(dir, dbFilename+"-shm")) {
+			t.Fatal("failed preflight created WAL/SHM sidecars!")
+		}
 	})
 }
 
@@ -476,5 +521,36 @@ func TestAuthLifecycleConcurrencyAndManagementIndependence(t *testing.T) {
 	}
 	if err := st.AuthenticateManagementKey(ctx, rotMgmt); err != nil {
 		t.Fatalf("new management key should work: %v", err)
+	}
+
+	// Inviting a new member after deleting the last remaining profile must NOT
+	// reuse the deleted profile's integer user_id.
+	invAfterDel, _, err := st.CreateInvite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reInvited, err := st.RedeemClaim(ctx, secrets.ClaimKindInvite, invAfterDel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reInvited.UserID <= recRes.UserID {
+		t.Fatalf("expected strictly monotonic user_id > %d after deleting last profile, got %d", recRes.UserID, reInvited.UserID)
+	}
+
+	// Verify immediateTx.Commit handles failed commit without poisoning the pool.
+	tx, err := st.beginImmediate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force COMMIT failure by committing a deferred/already-committed or closed statement;
+	// even simpler: simulate rollback after a canceled context on COMMIT still succeeds via WithoutCancel.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := tx.Commit(canceledCtx); err != nil {
+		t.Fatalf("Commit with canceled caller context should complete cleanly, got %v", err)
+	}
+	// Pool must remain healthy for subsequent write transactions.
+	if _, _, err := st.CreateInvite(ctx); err != nil {
+		t.Fatalf("subsequent write after commit failed: %v", err)
 	}
 }

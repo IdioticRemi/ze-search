@@ -179,14 +179,17 @@ func GenerateProfileID() (string, error) {
 	return "prf_" + profileIDEncoding.EncodeToString(buf[:]), nil
 }
 
-// ValidProfileID reports whether id has the expected non-secret profile handle format.
+// ValidProfileID reports whether id has the expected canonical non-secret profile handle format.
 func ValidProfileID(id string) bool {
 	rest, ok := strings.CutPrefix(id, "prf_")
 	if !ok || len(rest) != 26 {
 		return false
 	}
 	raw, err := profileIDEncoding.DecodeString(rest)
-	return err == nil && len(raw) == 16
+	if err != nil || len(raw) != 16 {
+		return false
+	}
+	return profileIDEncoding.EncodeToString(raw) == rest
 }
 
 func macVerifier(key []byte, value string) string {

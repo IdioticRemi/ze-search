@@ -26,7 +26,7 @@ export function HomePage() {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div key={session?.profileId ?? "none"} className="flex min-h-dvh flex-col">
       <header className="safe-area-x flex justify-end py-2 [--page-gutter:0.5rem] sm:py-3 sm:[--page-gutter:0.75rem]">
         <SettingsLink />
       </header>

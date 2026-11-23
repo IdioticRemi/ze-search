@@ -1,7 +1,8 @@
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
-import type { AuthSession } from "../gen/api";
+import { useEffect, useSyncExternalStore } from "react";
+import type { AuthSession, IssuedKeyResponse } from "../gen/api";
 import {
+  bumpAuthEpoch,
   getActiveProfileHeader,
   getAuthSession,
   onAuthInvalidated,
@@ -11,16 +12,42 @@ import {
 
 export const authSessionQuery = queryOptions({
   queryKey: ["auth", "session"],
-  queryFn: async () => {
+  queryFn: async ({ client }) => {
+    const prevId = getActiveProfileHeader();
     const sess = await getAuthSession();
-    setActiveProfileHeader(
-      sess.authMode === "key" && sess.authenticated ? (sess.profileId ?? null) : null,
-    );
+    const nextId = sess.authMode === "key" && sess.authenticated ? (sess.profileId ?? null) : null;
+    if (prevId !== nextId) {
+      // Never silently flip X-Ze-Profile while cached profile queries from the
+      // previous profile remain in memory (e.g. after visibilitychange).
+      clearProfileClientState(client, false);
+    }
+    setActiveProfileHeader(nextId);
     return sess;
   },
   staleTime: 30_000,
   retry: false,
 });
+
+// Holds a newly rotated permanent key above the auth gate so switching away to
+// a password manager (which triggers visibilitychange -> unauthenticated) never
+// unmounts and destroys the one-time key display before the user saves it.
+let pendingRotatedKey: IssuedKeyResponse | null = null;
+const rotatedKeyListeners = new Set<() => void>();
+
+export function setPendingRotatedKey(issued: IssuedKeyResponse | null) {
+  pendingRotatedKey = issued;
+  for (const fn of rotatedKeyListeners) fn();
+}
+
+export function usePendingRotatedKey(): IssuedKeyResponse | null {
+  return useSyncExternalStore(
+    (cb) => {
+      rotatedKeyListeners.add(cb);
+      return () => rotatedKeyListeners.delete(cb);
+    },
+    () => pendingRotatedKey,
+  );
+}
 
 const resetCallbacks = new Set<() => void>();
 
@@ -51,6 +78,10 @@ const AUTH_PING_KEY = "ze.auth.ping";
  * or credentials to browser storage.
  */
 export function clearProfileClientState(qc: QueryClient, broadcast = true) {
+  bumpAuthEpoch();
+  if (typeof window !== "undefined") {
+    window.__zeBoot = undefined;
+  }
   for (const fn of resetCallbacks) {
     try {
       fn();
@@ -201,6 +232,59 @@ export function parsePastedClaimInput(raw: string): { kind: ClaimKind; token: st
     }
   }
   return { kind: "invite", token: trimmed };
+}
+
+// Idempotent StrictMode-safe fragment & handoff captures: React StrictMode
+// invokes useState initializers twice in development, so stripping the URL
+// fragment inside an initializer must preserve the captured value across the
+// second pass while still removing it from history immediately.
+let capturedAccess: { key: string; q: string } | null = null;
+let capturedClaim: { kind: ClaimKind; token: string } | null = null;
+
+export function captureAccessFragment(): { key: string; q: string } {
+  const hash = window.location.hash;
+  if (hash) {
+    capturedAccess = parseAccessFragment(hash);
+    try {
+      window.history.replaceState(null, "", "/access");
+    } catch {
+      /* Best effort in non-standard environments. */
+    }
+    return capturedAccess;
+  }
+  return capturedAccess ?? { key: "", q: "" };
+}
+
+export function clearCapturedAccess() {
+  capturedAccess = null;
+}
+
+export function captureClaimToken(kind: ClaimKind): string {
+  const hash = window.location.hash;
+  if (hash) {
+    const token = parseTokenFragment(hash);
+    try {
+      window.history.replaceState(null, "", window.location.pathname);
+    } catch {
+      /* Best effort. */
+    }
+    capturedClaim = token ? { kind, token } : null;
+    return token;
+  }
+  const fromHandoff = takePendingClaimHandoff(kind);
+  if (fromHandoff) {
+    capturedClaim = { kind, token: fromHandoff };
+    return fromHandoff;
+  }
+  if (capturedClaim && capturedClaim.kind === kind) {
+    return capturedClaim.token;
+  }
+  return "";
+}
+
+export function clearCapturedClaim() {
+  capturedClaim = null;
+  pendingClaimHandoff = null;
 }
 
 // One-time in-memory handoff for pasted claim tokens so they never enter URLs or storage.

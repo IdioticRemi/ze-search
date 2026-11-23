@@ -56,6 +56,20 @@ export function getActiveProfileHeader(): string | null {
   return activeProfileHeader;
 }
 
+// Monotonically incremented whenever profile client state is wiped (logout,
+// profile switch, rotation, 401/409). In-flight queries and queued mutations
+// check this epoch so stale Profile A work can never write into Profile B.
+let authEpoch = 0;
+
+export function getAuthEpoch(): number {
+  return authEpoch;
+}
+
+export function bumpAuthEpoch(): number {
+  authEpoch += 1;
+  return authEpoch;
+}
+
 type InvalidationListener = (reason: "unauthenticated" | "profile_mismatch") => void;
 const invalidationListeners = new Set<InvalidationListener>();
 
@@ -66,6 +80,17 @@ export function onAuthInvalidated(fn: InvalidationListener): () => void {
 
 function notifyAuthInvalidated(reason: "unauthenticated" | "profile_mismatch") {
   for (const fn of invalidationListeners) fn(reason);
+}
+
+const manageInvalidationListeners = new Set<() => void>();
+
+export function onManagementInvalidated(fn: () => void): () => void {
+  manageInvalidationListeners.add(fn);
+  return () => manageInvalidationListeners.delete(fn);
+}
+
+function notifyManagementInvalidated() {
+  for (const fn of manageInvalidationListeners) fn();
 }
 
 function isProfileScopedPath(path: string): boolean {
@@ -97,15 +122,29 @@ async function parse<T>(res: Response, path: string): Promise<T> {
     } else if (res.status === 401 && code === "unauthenticated") {
       notifyAuthInvalidated("unauthenticated");
     }
+  } else if (
+    path.startsWith("/manage/api/") &&
+    !path.startsWith("/manage/api/session") &&
+    !path.startsWith("/manage/api/login") &&
+    res.status === 401 &&
+    code === "management_unauthenticated"
+  ) {
+    notifyManagementInvalidated();
   }
   throw new ApiError(res.status, code, body.error ?? res.statusText);
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  profileHeaderOverride?: string | null,
+): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body) headers["Content-Type"] = "application/json";
-  if (activeProfileHeader && isProfileScopedPath(path)) {
-    headers["X-Ze-Profile"] = activeProfileHeader;
+  const headerProfile =
+    profileHeaderOverride !== undefined ? profileHeaderOverride : activeProfileHeader;
+  if (headerProfile && isProfileScopedPath(path)) {
+    headers["X-Ze-Profile"] = headerProfile;
   }
   let res: Response;
   try {
@@ -224,13 +263,22 @@ export function searchQueryString(p: SearchParams): string {
 export async function fetchSearch(p: SearchParams, signal?: AbortSignal): Promise<SearchResponse> {
   const boot = takeBootRequest(p);
   if (boot) {
-    let res: Response;
+    let res: Response | null = null;
     try {
       res = await boot;
     } catch {
-      throw networkError();
+      res = null;
     }
-    return parse<SearchResponse>(res, "/api/search");
+    // Only adopt the inline boot prefetch when it succeeded AND (in key mode)
+    // the server confirmed it belongs to the currently active profile. A stale
+    // 401 or a response fetched under another profile cookie is discarded and
+    // re-requested cleanly with X-Ze-Profile.
+    if (res && res.ok) {
+      const bootProfile = res.headers.get("X-Ze-Profile");
+      if (!activeProfileHeader || bootProfile === activeProfileHeader) {
+        return parse<SearchResponse>(res, "/api/search");
+      }
+    }
   }
   return request<SearchResponse>(`/api/search?${searchQueryString(p)}`, { signal });
 }
@@ -261,11 +309,15 @@ export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck"> & {
 };
 
 export const getPrefs = () => request<Prefs>("/api/prefs");
-export const putPrefs = (p: PrefsUpdate) =>
-  request<Prefs>("/api/prefs", {
-    method: "PUT",
-    body: JSON.stringify({ ...p, homeArea: p.homeArea ?? null }),
-  });
+export const putPrefs = (p: PrefsUpdate, profileHeaderOverride?: string | null) =>
+  request<Prefs>(
+    "/api/prefs",
+    {
+      method: "PUT",
+      body: JSON.stringify({ ...p, homeArea: p.homeArea ?? null }),
+    },
+    profileHeaderOverride,
+  );
 
 /** ECB reference rates, downloaded by the server; 404 rates_disabled when turned off. */
 export const getRates = (signal?: AbortSignal) => request<Rates>("/api/rates", { signal });
@@ -409,6 +461,46 @@ export async function streamAIFollowUp(
     throw networkError();
   }
   if (!res.ok) await parse<never>(res, "/api/ai/followup");
+  if (!res.body) throw networkError();
+  const reader = res.body.getReader();
+  const parser = sseParser(onEvent);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parser.push(value);
+    }
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw networkError();
+  }
+  parser.end();
+}
+
+/**
+ * Streams an AI answer over fetch+SSE so X-Ze-Profile is sent in key mode and
+ * 401/409 stale-tab responses trigger auth invalidation.
+ */
+export async function streamAIAnswer(
+  url: string,
+  signal: AbortSignal,
+  onEvent: (e: SSEEvent) => void,
+): Promise<void> {
+  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  if (activeProfileHeader) headers["X-Ze-Profile"] = activeProfileHeader;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "GET",
+      headers,
+      credentials: "same-origin",
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw networkError();
+  }
+  if (!res.ok) await parse<never>(res, "/api/ai/answer");
   if (!res.body) throw networkError();
   const reader = res.body.getReader();
   const parser = sseParser(onEvent);

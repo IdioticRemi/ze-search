@@ -40,11 +40,7 @@ export function SignInGate({ returnTo }: { returnTo?: string }) {
       setKey("");
       applyAuthSession(qc, sess, true);
       if (safeReturn) {
-        if (safeReturn.startsWith("/search")) {
-          // Use a full navigation so server-side custom bangs resolve for this profile.
-          window.location.replace(safeReturn);
-          return;
-        }
+        // Use a full navigation so server-side custom bangs resolve for this profile.
         window.location.replace(safeReturn);
         return;
       }
@@ -100,12 +96,21 @@ export function SignInGate({ returnTo }: { returnTo?: string }) {
           <div
             role="tablist"
             aria-label="Sign in options"
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                e.preventDefault();
+                setMode((m) => (m === "signin" ? "invite" : "signin"));
+              }
+            }}
             className="mb-5 grid grid-cols-2 rounded-xl border border-line bg-raised p-0.5"
           >
             <button
+              id="ze-tab-signin"
               type="button"
               role="tab"
               aria-selected={mode === "signin"}
+              aria-controls="ze-panel-signin"
+              tabIndex={mode === "signin" ? 0 : -1}
               onClick={() => setMode("signin")}
               className={`min-h-10 rounded-[0.6rem] px-3 text-sm font-medium pointer-coarse:min-h-11 ${
                 mode === "signin" ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg"
@@ -114,9 +119,12 @@ export function SignInGate({ returnTo }: { returnTo?: string }) {
               Sign in with a key
             </button>
             <button
+              id="ze-tab-invite"
               type="button"
               role="tab"
               aria-selected={mode === "invite"}
+              aria-controls="ze-panel-invite"
+              tabIndex={mode === "invite" ? 0 : -1}
               onClick={() => setMode("invite")}
               className={`min-h-10 rounded-[0.6rem] px-3 text-sm font-medium pointer-coarse:min-h-11 ${
                 mode === "invite" ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg"
@@ -127,101 +135,105 @@ export function SignInGate({ returnTo }: { returnTo?: string }) {
           </div>
 
           {mode === "signin" ? (
-            <form method="post" onSubmit={onSignIn} className="space-y-4">
-              <div>
-                <label htmlFor="ze-account-key" className="mb-1.5 block text-sm text-fg-soft">
-                  Account key
-                </label>
-                <div className="flex gap-2">
+            <div id="ze-panel-signin" role="tabpanel" aria-labelledby="ze-tab-signin">
+              <form method="post" onSubmit={onSignIn} className="space-y-4">
+                <div>
+                  <label htmlFor="ze-account-key" className="mb-1.5 block text-sm text-fg-soft">
+                    Account key
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="ze-account-key"
+                      type={showKey ? "text" : "password"}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      placeholder="43-character account key"
+                      value={key}
+                      onChange={(e) => {
+                        setKey(e.target.value);
+                        signIn.reset();
+                      }}
+                      className={`${inputCls} min-w-0 flex-1 font-mono`}
+                    />
+                    <button
+                      type="button"
+                      aria-label={showKey ? "Hide key" : "Show key"}
+                      onClick={() => setShowKey((s) => !s)}
+                      className="grid size-10 shrink-0 place-items-center rounded-xl border border-line text-muted hover:text-fg pointer-coarse:size-11"
+                    >
+                      {showKey ? (
+                        <EyeOff aria-hidden className="size-4" />
+                      ) : (
+                        <Eye aria-hidden className="size-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                {signIn.isError && (
+                  <p role="alert" className="text-sm text-danger">
+                    {signIn.error instanceof ApiError
+                      ? signIn.error.message
+                      : "Couldn't sign in right now."}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={signIn.isPending || !key.trim()}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+                >
+                  {signIn.isPending ? (
+                    <Loader2 aria-hidden className="size-4 animate-spin" />
+                  ) : (
+                    <KeyRound aria-hidden className="size-4" />
+                  )}
+                  Sign in
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div id="ze-panel-invite" role="tabpanel" aria-labelledby="ze-tab-invite">
+              <form method="post" onSubmit={onInvite} className="space-y-4">
+                <div>
+                  <label htmlFor="ze-invite-input" className="mb-1.5 block text-sm text-fg-soft">
+                    Invitation, claim or recovery link
+                  </label>
                   <input
-                    id="ze-account-key"
-                    type={showKey ? "text" : "password"}
+                    id="ze-invite-input"
+                    type="password"
                     autoComplete="off"
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
                     required
-                    placeholder="43-character account key"
-                    value={key}
+                    placeholder="Paste link or one-time token"
+                    value={inviteText}
                     onChange={(e) => {
-                      setKey(e.target.value);
-                      signIn.reset();
+                      setInviteText(e.target.value);
+                      setInviteError("");
                     }}
-                    className={`${inputCls} min-w-0 flex-1 font-mono`}
+                    className={`${inputCls} font-mono`}
                   />
-                  <button
-                    type="button"
-                    aria-label={showKey ? "Hide key" : "Show key"}
-                    onClick={() => setShowKey((s) => !s)}
-                    className="grid size-10 shrink-0 place-items-center rounded-xl border border-line text-muted hover:text-fg pointer-coarse:size-11"
-                  >
-                    {showKey ? (
-                      <EyeOff aria-hidden className="size-4" />
-                    ) : (
-                      <Eye aria-hidden className="size-4" />
-                    )}
-                  </button>
+                  <p className="mt-1.5 text-[0.78rem] text-muted">
+                    Invitations are issued by the installation operator and can only be used once.
+                  </p>
                 </div>
-              </div>
-              {signIn.isError && (
-                <p role="alert" className="text-sm text-danger">
-                  {signIn.error instanceof ApiError
-                    ? signIn.error.message
-                    : "Couldn't sign in right now."}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={signIn.isPending || !key.trim()}
-                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
-              >
-                {signIn.isPending ? (
-                  <Loader2 aria-hidden className="size-4 animate-spin" />
-                ) : (
-                  <KeyRound aria-hidden className="size-4" />
+                {inviteError && (
+                  <p role="alert" className="text-sm text-danger">
+                    {inviteError}
+                  </p>
                 )}
-                Sign in
-              </button>
-            </form>
-          ) : (
-            <form method="post" onSubmit={onInvite} className="space-y-4">
-              <div>
-                <label htmlFor="ze-invite-input" className="mb-1.5 block text-sm text-fg-soft">
-                  Invitation, claim or recovery link
-                </label>
-                <input
-                  id="ze-invite-input"
-                  type="password"
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  required
-                  placeholder="Paste link or one-time token"
-                  value={inviteText}
-                  onChange={(e) => {
-                    setInviteText(e.target.value);
-                    setInviteError("");
-                  }}
-                  className={`${inputCls} font-mono`}
-                />
-                <p className="mt-1.5 text-[0.78rem] text-muted">
-                  Invitations are issued by the installation operator and can only be used once.
-                </p>
-              </div>
-              {inviteError && (
-                <p role="alert" className="text-sm text-danger">
-                  {inviteError}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={!inviteText.trim()}
-                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
-              >
-                Continue
-              </button>
-            </form>
+                <button
+                  type="submit"
+                  disabled={!inviteText.trim()}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+                >
+                  Continue
+                </button>
+              </form>
+            </div>
           )}
         </div>
 
@@ -392,6 +404,31 @@ export function IssuedKeyCard({
       </div>
 
       <PrivacyLimitsNote />
+    </div>
+  );
+}
+
+export function RotatedKeyScreen({
+  issued,
+  onContinueSignIn,
+}: {
+  issued: IssuedKeyResponse;
+  onContinueSignIn: () => void;
+}) {
+  return (
+    <div className="safe-area-x flex min-h-dvh flex-col items-center justify-center py-12">
+      <div className="w-full max-w-[33rem] space-y-6">
+        <div className="flex justify-center">
+          <Logo size="lg" wordmark="always" />
+        </div>
+        <IssuedKeyCard
+          issued={issued}
+          title="Account key replaced"
+          subtitle="All previous sessions, pending claims and private keyed browser templates using your old key have been revoked."
+          signedOutAfterRotation
+          onContinueSignIn={onContinueSignIn}
+        />
+      </div>
     </div>
   );
 }

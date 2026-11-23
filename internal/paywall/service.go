@@ -107,6 +107,7 @@ func hostAllowed(hp *search.HostPolicy, normHost string) bool {
 
 type handleEntry struct {
 	userID   int64
+	scope    string
 	vertical provider.Vertical
 	url      string
 	dedupKey string
@@ -181,6 +182,12 @@ func New(get Getter, now func() time.Time) *Service {
 // attached to up to MaxCandidates eligible rows in final display order. The
 // input response is never mutated (it may be shared with the search cache).
 func (s *Service) AttachHandles(userID int64, vertical provider.Vertical, resp *api.SearchResponse, policy Policy) *api.SearchResponse {
+	return s.AttachHandlesScoped(userID, "", vertical, resp, policy)
+}
+
+// AttachHandlesScoped binds issued handles to both userID and principal scope
+// (profileID in key mode).
+func (s *Service) AttachHandlesScoped(userID int64, scope string, vertical provider.Vertical, resp *api.SearchResponse, policy Policy) *api.SearchResponse {
 	if resp == nil || len(resp.Results) == 0 || !policy.AllowsVertical(vertical) {
 		return resp
 	}
@@ -212,6 +219,7 @@ func (s *Service) AttachHandles(userID int64, vertical provider.Vertical, resp *
 		seen[dedupKey] = struct{}{}
 		handle, err := s.issueHandle(handleEntry{
 			userID:   userID,
+			scope:    scope,
 			vertical: vertical,
 			url:      cleanURL,
 			dedupKey: dedupKey,
@@ -268,7 +276,7 @@ func (s *Service) CheckScoped(ctx context.Context, userID int64, scope string, h
 		}
 		seenHandle[h] = struct{}{}
 		entry, ok := s.handles.Get(h)
-		if !ok || entry.userID != userID {
+		if !ok || entry.userID != userID || entry.scope != scope {
 			continue
 		}
 		if !policy.AllowsVertical(entry.vertical) || !hostAllowed(hp, entry.normHost) {

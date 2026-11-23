@@ -19,6 +19,7 @@ import {
   manageReorderProviders,
   manageTestProvider,
   manageUpdateProvider,
+  onManagementInvalidated,
 } from "../lib/api";
 
 const MANAGE_SESSION_KEY = ["manage", "session"] as const;
@@ -50,10 +51,21 @@ export function ManagePage() {
   const qc = useQueryClient();
   const [key, setKey] = useState("");
   const [showKey, setShowKey] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
 
   useEffect(() => {
     document.title = "Installation management – ze-search";
   }, []);
+
+  useEffect(() => {
+    return onManagementInvalidated(() => {
+      setSessionExpired(true);
+      qc.removeQueries({
+        predicate: (q) => q.queryKey[0] === "manage" && q.queryKey[1] !== "session",
+      });
+      qc.setQueryData(MANAGE_SESSION_KEY, { authMode: "key", authenticated: false });
+    });
+  }, [qc]);
 
   const sessQ = useQuery({
     queryKey: MANAGE_SESSION_KEY,
@@ -66,15 +78,24 @@ export function ManagePage() {
     mutationFn: (k: string) => loginManage(k),
     onSuccess: (next) => {
       setKey("");
+      setSessionExpired(false);
       qc.setQueryData(MANAGE_SESSION_KEY, next);
     },
   });
 
   const logout = useMutation({
     mutationFn: logoutManage,
-    onSettled: () => {
+    onSuccess: () => {
+      setSessionExpired(false);
       qc.removeQueries({ predicate: (q) => q.queryKey[0] === "manage" });
       qc.setQueryData(MANAGE_SESSION_KEY, { authMode: "key", authenticated: false });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 401) {
+        setSessionExpired(false);
+        qc.removeQueries({ predicate: (q) => q.queryKey[0] === "manage" });
+        qc.setQueryData(MANAGE_SESSION_KEY, { authMode: "key", authenticated: false });
+      }
     },
   });
 
@@ -131,6 +152,15 @@ export function ManagePage() {
               search profiles; sessions expire after 15 minutes.
             </p>
           </div>
+
+          {sessionExpired && (
+            <p
+              role="status"
+              className="rounded-xl border border-warn/40 bg-warn/8 px-4 py-2.5 text-center text-sm text-fg-soft"
+            >
+              Your 15-minute management session expired. Sign in again to continue.
+            </p>
+          )}
 
           <div className="rounded-2xl border border-line bg-surface p-5">
             <form method="post" onSubmit={onLogin} className="space-y-4">
@@ -228,6 +258,13 @@ export function ManagePage() {
           <LogOut aria-hidden className="size-4" />
           Sign out
         </button>
+        {logout.isError && !(logout.error instanceof ApiError && logout.error.status === 401) && (
+          <p role="alert" className="w-full text-sm text-danger">
+            {logout.error instanceof ApiError
+              ? logout.error.message
+              : "Could not sign out right now. Your management session may still be active."}
+          </p>
+        )}
       </header>
 
       <div className="space-y-10">

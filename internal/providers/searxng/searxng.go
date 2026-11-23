@@ -57,7 +57,7 @@ type Client struct {
 func New(c Config) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(c.URL, "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("searxng: invalid url %q", c.URL)
+		return nil, fmt.Errorf("searxng: invalid url")
 	}
 	if c.TimeoutMs <= 0 {
 		c.TimeoutMs = 8000
@@ -228,9 +228,21 @@ func (c *Client) getJSON(ctx context.Context, path string, v url.Values, dst any
 	res, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return err
+			return context.Canceled
 		}
-		return fmt.Errorf("%w: %v", provider.ErrUnavailable, err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("%w: timeout", provider.ErrUnavailable)
+		}
+		// Never return raw *url.Error: its string embeds the upstream URL,
+		// search query, lens domains and coordinates.
+		var ue *url.Error
+		if errors.As(err, &ue) && ue.Err != nil {
+			if ue.Timeout() {
+				return fmt.Errorf("%w: timeout", provider.ErrUnavailable)
+			}
+			return fmt.Errorf("%w: %s failed: %v", provider.ErrUnavailable, ue.Op, ue.Err)
+		}
+		return fmt.Errorf("%w: request failed", provider.ErrUnavailable)
 	}
 	defer res.Body.Close()
 

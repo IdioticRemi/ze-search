@@ -34,10 +34,11 @@ const OwnerID int64 = 1
 var ErrNotFound = errors.New("not found")
 
 type Store struct {
-	db      *sql.DB
-	keyring *secrets.Keyring // non-nil in ZE_AUTH=key mode
-	now     func() time.Time
-	prefsMu sync.Mutex
+	db          *sql.DB
+	keyring     *secrets.Keyring // non-nil in ZE_AUTH=key mode
+	now         func() time.Time
+	prefsMu     sync.Mutex
+	lockRelease func()
 }
 
 type policyReader interface {
@@ -46,7 +47,7 @@ type policyReader interface {
 }
 
 // Open opens a legacy ZE_AUTH=none store. It fails closed if the directory
-// has already been converted to ZE_AUTH=key.
+// has already been converted to ZE_AUTH=key or a cutover is in progress.
 func Open(ctx context.Context, dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data directory %q: %w%s", dataDir, err, permissionHint(err))
@@ -54,22 +55,36 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 	if err := checkWritable(dataDir); err != nil {
 		return nil, err
 	}
+	releaseLock, err := acquireDataLock(dataDir, false)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkNotConverted(ctx, dataDir); err != nil {
+		releaseLock()
 		return nil, err
 	}
 	path := filepath.Join(dataDir, dbFilename)
 	db, err := openSQLite(ctx, path)
 	if err != nil {
+		releaseLock()
 		return nil, err
 	}
 	if err := runMigrations(ctx, db); err != nil {
 		db.Close()
+		releaseLock()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	return &Store{db: db, now: time.Now}, nil
+	return &Store{db: db, now: time.Now, lockRelease: releaseLock}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	err := s.db.Close()
+	if s.lockRelease != nil {
+		s.lockRelease()
+		s.lockRelease = nil
+	}
+	return err
+}
 
 // KeyMode reports whether this store operates in encrypted ZE_AUTH=key mode.
 func (s *Store) KeyMode() bool { return s.keyring != nil }

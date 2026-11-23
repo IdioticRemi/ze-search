@@ -8,9 +8,9 @@ import type { ClaimPreviewResponse, IssuedKeyResponse } from "../gen/api";
 import { ApiError, getAuthSession, previewClaim, redeemClaim, type ClaimKind } from "../lib/api";
 import {
   applyAuthSession,
+  captureClaimToken,
+  clearCapturedClaim,
   clearProfileClientState,
-  parseTokenFragment,
-  takePendingClaimHandoff,
 } from "../lib/auth";
 
 const COPY: Record<
@@ -56,17 +56,7 @@ const COPY: Record<
 export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const qc = useQueryClient();
   const copy = COPY[kind];
-  const [token] = useState(() => {
-    const fromHash = parseTokenFragment(window.location.hash);
-    if (window.location.hash) {
-      try {
-        window.history.replaceState(null, "", window.location.pathname);
-      } catch {
-        /* Best effort. */
-      }
-    }
-    return fromHash || takePendingClaimHandoff(kind);
-  });
+  const [token] = useState(() => captureClaimToken(kind));
 
   const [preview, setPreview] = useState<ClaimPreviewResponse | null>(null);
   const [previewErr, setPreviewErr] = useState<string>(() =>
@@ -106,6 +96,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const redeem = useMutation({
     mutationFn: () => redeemClaim(kind, token, confirmSwitch),
     onSuccess: async (res) => {
+      clearCapturedClaim();
       clearProfileClientState(qc, true);
       try {
         const sess = await getAuthSession();
@@ -203,6 +194,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
                     </button>
                     <Link
                       to="/"
+                      onClick={clearCapturedClaim}
                       className="inline-flex h-10 items-center rounded-xl px-3 text-sm font-medium text-muted hover:bg-raised hover:text-fg pointer-coarse:min-h-11"
                     >
                       Cancel

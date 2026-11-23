@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -16,9 +18,76 @@ import (
 const (
 	profileCookieHTTPS = "__Host-ze_profile"
 	profileCookieHTTP  = "ze_profile"
-	manageCookieName   = "ze_manage"
+	manageCookieHTTPS  = "__Secure-ze_manage"
+	manageCookieHTTP   = "ze_manage"
 	profileHeaderName  = "X-Ze-Profile"
 )
+
+type authRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*ipBucket
+}
+
+type ipBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{buckets: make(map[string]*ipBucket)}
+}
+
+func (l *authRateLimiter) allow(ip string, now time.Time) bool {
+	if l == nil {
+		return true
+	}
+	const (
+		burst      = 60.0
+		refillRate = 2.0 // tokens per second
+	)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.buckets) > 1024 {
+		for k, b := range l.buckets {
+			if now.Sub(b.last) > 5*time.Minute {
+				delete(l.buckets, k)
+			}
+		}
+	}
+	b := l.buckets[ip]
+	if b == nil {
+		b = &ipBucket{tokens: burst, last: now}
+		l.buckets[ip] = b
+	} else {
+		elapsed := now.Sub(b.last).Seconds()
+		if elapsed > 0 {
+			b.tokens = min(burst, b.tokens+elapsed*refillRate)
+			b.last = now
+		}
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *Server) allowAuthAttempt(w http.ResponseWriter, r *http.Request) bool {
+	if s.authLimiter != nil && !s.authLimiter.allow(clientIP(r), time.Now()) {
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many authentication attempts; try again shortly")
+		return false
+	}
+	return true
+}
 
 type principalCtxKey struct{}
 
@@ -75,9 +144,16 @@ func (s *Server) clearProfileCookie(w http.ResponseWriter) {
 	})
 }
 
+func (s *Server) manageCookieName() string {
+	if s.isHTTPS() {
+		return manageCookieHTTPS
+	}
+	return manageCookieHTTP
+}
+
 func (s *Server) setManageCookie(w http.ResponseWriter, token string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     manageCookieName,
+		Name:     s.manageCookieName(),
 		Value:    token,
 		Path:     "/manage",
 		HttpOnly: true,
@@ -90,7 +166,7 @@ func (s *Server) setManageCookie(w http.ResponseWriter, token string, expires ti
 
 func (s *Server) clearManageCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     manageCookieName,
+		Name:     s.manageCookieName(),
 		Value:    "",
 		Path:     "/manage",
 		HttpOnly: true,
@@ -114,7 +190,7 @@ func (s *Server) readProfileSession(r *http.Request) (store.ProfileSession, stri
 }
 
 func (s *Server) readManageSession(r *http.Request) (store.ManagementSession, string, bool) {
-	c, err := r.Cookie(manageCookieName)
+	c, err := r.Cookie(s.manageCookieName())
 	if err != nil || c.Value == "" {
 		return store.ManagementSession{}, "", false
 	}
@@ -226,31 +302,33 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "key login is not enabled")
 		return
 	}
+	if !s.allowAuthAttempt(w, r) {
+		return
+	}
 	var in api.KeyLoginRequest
 	if err := decodeJSONMax(r, &in, 4<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", "enter your account key")
 		return
 	}
-	key := strings.TrimSpace(in.Key)
-	uid, pid, err := s.store.AuthenticateProfileKey(r.Context(), key)
-	if err != nil {
+	res, err := s.store.LoginProfileWithKey(r.Context(), strings.TrimSpace(in.Key))
+	if errors.Is(err, store.ErrInvalidCredential) {
 		writeError(w, http.StatusUnauthorized, "invalid_key", "invalid account key")
 		return
 	}
-	// Revoke any prior profile cookie in this browser before issuing the new one.
-	if _, oldTok, ok := s.readProfileSession(r); ok {
-		_ = s.store.RevokeProfileSession(r.Context(), oldTok)
-	}
-	tok, exp, err := s.store.CreateProfileSession(r.Context(), uid)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not create session")
 		return
 	}
-	s.setProfileCookie(w, tok, exp)
+	// Best-effort revoke any prior profile cookie in this browser.
+	if c, err := r.Cookie(s.profileCookieName()); err == nil && c.Value != "" {
+		_ = s.store.RevokeProfileSession(r.Context(), c.Value)
+	}
+	s.setProfileCookie(w, res.Token, res.ExpiresAt)
+	exp := res.ExpiresAt
 	writeJSON(w, http.StatusOK, api.AuthSession{
 		AuthMode:      string(config.AuthKey),
 		Authenticated: true,
-		ProfileID:     pid,
+		ProfileID:     res.ProfileID,
 		ExpiresAt:     &exp,
 	})
 }
@@ -264,45 +342,41 @@ func (s *Server) handleAuthAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "key access is not enabled")
 		return
 	}
+	if !s.allowAuthAttempt(w, r) {
+		return
+	}
 	var in api.AccessRequest
 	if err := decodeJSONMax(r, &in, 4<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", "invalid access request")
 		return
 	}
-	key := strings.TrimSpace(in.Key)
-	uid, pid, err := s.store.AuthenticateProfileKey(r.Context(), key)
-	if err != nil {
+	var curTok string
+	if c, err := r.Cookie(s.profileCookieName()); err == nil {
+		curTok = c.Value
+	}
+	res, err := s.store.AccessExchangeWithKey(r.Context(), strings.TrimSpace(in.Key), curTok, in.ConfirmSwitch)
+	if errors.Is(err, store.ErrInvalidCredential) {
 		writeError(w, http.StatusUnauthorized, "invalid_key", "invalid account key")
 		return
 	}
-	if cur, oldTok, ok := s.readProfileSession(r); ok {
-		if cur.UserID == uid {
-			// Already signed in as this profile: warm session, no switch needed.
-			writeJSON(w, http.StatusOK, api.AccessResponse{
-				Status:    "authenticated",
-				ProfileID: pid,
-			})
-			return
-		}
-		if !in.ConfirmSwitch {
-			writeJSON(w, http.StatusOK, api.AccessResponse{
-				Status:           "confirm_switch",
-				CurrentProfileID: cur.ProfileID,
-				TargetProfileID:  pid,
-			})
-			return
-		}
-		_ = s.store.RevokeProfileSession(r.Context(), oldTok)
-	}
-	tok, exp, err := s.store.CreateProfileSession(r.Context(), uid)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "could not create session")
+		writeError(w, http.StatusInternalServerError, "internal", "could not complete access exchange")
 		return
 	}
-	s.setProfileCookie(w, tok, exp)
+	if res.NeedsConfirmSwitch {
+		writeJSON(w, http.StatusOK, api.AccessResponse{
+			Status:           "confirm_switch",
+			CurrentProfileID: res.CurrentProfileID,
+			TargetProfileID:  res.TargetProfileID,
+		})
+		return
+	}
+	if res.NewSessionToken != "" {
+		s.setProfileCookie(w, res.NewSessionToken, res.SessionExpiresAt)
+	}
 	writeJSON(w, http.StatusOK, api.AccessResponse{
 		Status:    "authenticated",
-		ProfileID: pid,
+		ProfileID: res.ProfileID,
 	})
 }
 
@@ -312,6 +386,9 @@ func (s *Server) handleClaimPreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
 		writeError(w, http.StatusNotFound, "not_found", "claims are not enabled")
+		return
+	}
+	if !s.allowAuthAttempt(w, r) {
 		return
 	}
 	var in api.ClaimPreviewRequest
@@ -333,7 +410,7 @@ func (s *Server) handleClaimPreview(w http.ResponseWriter, r *http.Request) {
 		ProfileID: prev.ProfileID,
 		ExpiresAt: prev.ExpiresAt,
 	}
-	if cur, _, ok := s.readProfileSession(r); ok {
+	if cur, _, ok := s.readProfileSession(r); ok && cur.ProfileID != prev.ProfileID {
 		resp.CurrentProfileID = cur.ProfileID
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -345,6 +422,9 @@ func (s *Server) handleClaimRedeem(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
 		writeError(w, http.StatusNotFound, "not_found", "claims are not enabled")
+		return
+	}
+	if !s.allowAuthAttempt(w, r) {
 		return
 	}
 	var in api.ClaimRedeemRequest
@@ -359,12 +439,16 @@ func (s *Server) handleClaimRedeem(w http.ResponseWriter, r *http.Request) {
 	cur, oldTok, signedIn := s.readProfileSession(r)
 	if signedIn && !in.ConfirmSwitch {
 		// Validate first so an invalid token returns 404 rather than asking to switch.
-		if _, err := s.store.PreviewClaim(r.Context(), in.Kind, strings.TrimSpace(in.Token)); err != nil {
+		prev, err := s.store.PreviewClaim(r.Context(), in.Kind, strings.TrimSpace(in.Token))
+		if err != nil {
 			writeError(w, http.StatusNotFound, "invalid_claim", "this link is invalid, expired or already used")
 			return
 		}
-		writeError(w, http.StatusConflict, "confirm_switch_required", "confirm switching away from profile "+cur.ProfileID)
-		return
+		// Only require switch confirmation when switching to a different profile.
+		if prev.ProfileID == "" || prev.ProfileID != cur.ProfileID {
+			writeError(w, http.StatusConflict, "confirm_switch_required", "confirm switching away from profile "+cur.ProfileID)
+			return
+		}
 	}
 	res, err := s.store.RedeemClaim(r.Context(), in.Kind, strings.TrimSpace(in.Token))
 	if errors.Is(err, store.ErrClaimInvalid) {
@@ -389,15 +473,29 @@ func validClaimKind(kind string) bool {
 	return kind == secrets.ClaimKindOwner || kind == secrets.ClaimKindInvite || kind == secrets.ClaimKindRecovery
 }
 
-// POST /api/auth/logout — revokes only the current profile session.
+// POST /api/auth/logout — revokes only the current profile session and clears
+// the profile cookie (including already-expired cookies). Rejects requests with
+// no profile cookie (401) or a mismatched X-Ze-Profile header (409).
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
 		writeError(w, http.StatusNotFound, "not_found", "logout is not enabled in none mode")
 		return
 	}
-	if _, tok, ok := s.readProfileSession(r); ok {
-		_ = s.store.RevokeProfileSession(r.Context(), tok)
+	c, err := r.Cookie(s.profileCookieName())
+	if err != nil || c.Value == "" {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "sign in with your account key")
+		return
+	}
+	if sess, err := s.store.ValidateProfileSession(r.Context(), c.Value); err == nil {
+		if want := strings.TrimSpace(r.Header.Get(profileHeaderName)); want != "" && want != sess.ProfileID {
+			writeError(w, http.StatusConflict, "profile_mismatch", "your session switched to another profile; reload to continue")
+			return
+		}
+	}
+	if err := s.store.RevokeProfileSession(r.Context(), c.Value); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not revoke session")
+		return
 	}
 	s.clearProfileCookie(w)
 	w.WriteHeader(http.StatusNoContent)
@@ -478,22 +576,25 @@ func (s *Server) handleManageLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "management login is only enabled in ZE_AUTH=key mode")
 		return
 	}
+	if !s.allowAuthAttempt(w, r) {
+		return
+	}
 	var in api.KeyLoginRequest
 	if err := decodeJSONMax(r, &in, 4<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", "enter the management key")
 		return
 	}
-	if err := s.store.AuthenticateManagementKey(r.Context(), strings.TrimSpace(in.Key)); err != nil {
+	tok, exp, err := s.store.LoginManagementWithKey(r.Context(), strings.TrimSpace(in.Key))
+	if errors.Is(err, store.ErrInvalidCredential) {
 		writeError(w, http.StatusUnauthorized, "invalid_key", "invalid management key")
 		return
 	}
-	if _, oldTok, ok := s.readManageSession(r); ok {
-		_ = s.store.RevokeManagementSession(r.Context(), oldTok)
-	}
-	tok, exp, err := s.store.CreateManagementSession(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not create management session")
 		return
+	}
+	if c, err := r.Cookie(s.manageCookieName()); err == nil && c.Value != "" {
+		_ = s.store.RevokeManagementSession(r.Context(), c.Value)
 	}
 	s.setManageCookie(w, tok, exp)
 	writeJSON(w, http.StatusOK, api.ManagementSession{
@@ -503,11 +604,22 @@ func (s *Server) handleManageLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// POST /manage/api/logout — revokes only the current management session.
+// POST /manage/api/logout — revokes only the current management session and
+// clears the management cookie (including already-expired cookies).
 func (s *Server) handleManageLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if _, tok, ok := s.readManageSession(r); ok {
-		_ = s.store.RevokeManagementSession(r.Context(), tok)
+	if !s.keyMode() {
+		writeError(w, http.StatusNotFound, "not_found", "management logout is only enabled in ZE_AUTH=key mode")
+		return
+	}
+	c, err := r.Cookie(s.manageCookieName())
+	if err != nil || c.Value == "" {
+		writeError(w, http.StatusUnauthorized, "management_unauthenticated", "sign in with the installation management key")
+		return
+	}
+	if err := s.store.RevokeManagementSession(r.Context(), c.Value); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not revoke management session")
+		return
 	}
 	s.clearManageCookie(w)
 	w.WriteHeader(http.StatusNoContent)

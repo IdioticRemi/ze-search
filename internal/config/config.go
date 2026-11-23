@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -86,6 +87,15 @@ func Load() (*Config, error) {
 			if !c.AllowInsecureHTTP || !isLoopbackHost(u.Hostname()) {
 				return nil, fmt.Errorf("ZE_PUBLIC_URL must use https:// in ZE_AUTH=key mode (for loopback development only, set ZE_ALLOW_INSECURE_HTTP=1 with localhost/127.0.0.1/::1)")
 			}
+			// Keep loopback dev mode off non-loopback interfaces.
+			if rawListen, set := os.LookupEnv("ZE_LISTEN"); !set || strings.TrimSpace(rawListen) == "" {
+				c.Listen = "127.0.0.1:8080"
+			} else {
+				host, _, err := net.SplitHostPort(c.Listen)
+				if err != nil || host == "" || !isLoopbackHost(host) {
+					return nil, fmt.Errorf("ZE_LISTEN must bind a loopback address when ZE_ALLOW_INSECURE_HTTP=1, got %q", c.Listen)
+				}
+			}
 		}
 		c.PublicURL = u
 		if err := secrets.ValidateMasterKey(c.SecretKey); err != nil {
@@ -117,10 +127,22 @@ func parseCanonicalOrigin(raw string) (*url.URL, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("must be an absolute http(s) origin, got %q", raw)
 	}
-	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, fmt.Errorf("must be a bare origin (scheme://host[:port]) with no path, query, fragment or credentials")
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		u.Host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
+	} else {
+		u.Host = host
+	}
 	return u, nil
 }
 

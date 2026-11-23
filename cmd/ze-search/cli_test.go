@@ -28,13 +28,13 @@ func TestCLIAccountsAndManagementEndToEnd(t *testing.T) {
 	t.Setenv("ZE_DATA_DIR", dir)
 	t.Setenv("ZE_SECRET_KEY", master)
 
-	// 1. accounts list shows non-secret handle only.
+	// 1. accounts list shows non-secret handles only (one per line).
 	var out, errBuf bytes.Buffer
 	if code := runCLI([]string{"accounts", "list"}, &out, &errBuf); code != 0 {
 		t.Fatalf("accounts list failed (%d): %s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), boot.OwnerProfileID) || strings.Contains(out.String(), boot.OwnerClaimToken) {
-		t.Fatalf("unexpected accounts list output: %s", out.String())
+	if strings.TrimSpace(out.String()) != boot.OwnerProfileID {
+		t.Fatalf("expected handles-only accounts list %q, got %q", boot.OwnerProfileID, out.String())
 	}
 
 	// 2. accounts invite prints fragment link.

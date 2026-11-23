@@ -1,9 +1,32 @@
-import { Outlet, useRouterState } from "@tanstack/react-router";
-import { useAuthCoordinator } from "../lib/auth";
+import { useQueryClient } from "@tanstack/react-query";
+import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
+import {
+  authSessionQuery,
+  setPendingRotatedKey,
+  useAuthCoordinator,
+  usePendingRotatedKey,
+} from "../lib/auth";
+import { RotatedKeyScreen } from "./auth-views";
 
 export function RootLayout() {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const isManage = pathname.startsWith("/manage");
   // Installation management (/manage) stays completely isolated from personal profile state.
-  useAuthCoordinator(!pathname.startsWith("/manage"));
+  useAuthCoordinator(!isManage);
+  const rotatedKey = usePendingRotatedKey();
+  if (rotatedKey && !isManage) {
+    return (
+      <RotatedKeyScreen
+        issued={rotatedKey}
+        onContinueSignIn={() => {
+          setPendingRotatedKey(null);
+          qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+          void navigate({ to: "/", replace: true });
+        }}
+      />
+    );
+  }
   return <Outlet />;
 }

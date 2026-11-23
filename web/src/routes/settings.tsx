@@ -5,6 +5,7 @@ import { VERTICALS } from "../lib/verticals";
 import { useHiddenTabs, setTabHidden } from "../lib/device";
 import { invalidateResults } from "../lib/ai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   Check,
   Circle,
@@ -20,7 +21,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
 import { AccountSection } from "../components/account-section";
 import { AISection } from "../components/ai-section";
-import { SignInGate } from "../components/auth-views";
+import { RotatedKeyScreen, SignInGate } from "../components/auth-views";
 import { BackLink } from "../components/chrome";
 import { BangsSection } from "../components/bangs-section";
 import { LensesSection } from "../components/lenses-section";
@@ -28,7 +29,12 @@ import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
 import type { DomainAction } from "../gen/api";
 import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
-import { useAuthSession } from "../lib/auth";
+import {
+  authSessionQuery,
+  setPendingRotatedKey,
+  useAuthSession,
+  usePendingRotatedKey,
+} from "../lib/auth";
 import {
   setDensity,
   setTheme,
@@ -78,15 +84,39 @@ const LANGUAGES = [
   { value: "ja", label: "日本語" },
 ];
 
+function SettingsRotatedKey({
+  issued,
+}: {
+  issued: NonNullable<ReturnType<typeof usePendingRotatedKey>>;
+}) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  return (
+    <RotatedKeyScreen
+      issued={issued}
+      onContinueSignIn={() => {
+        setPendingRotatedKey(null);
+        qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+        void navigate({ to: "/", replace: true });
+      }}
+    />
+  );
+}
+
 export function SettingsPage() {
   const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
+  const rotatedKey = usePendingRotatedKey();
+  if (rotatedKey) {
+    return <SettingsRotatedKey issued={rotatedKey} />;
+  }
   if (authPending && !session) {
     return <div className="min-h-dvh" />;
   }
   if (keyMode && !authenticated) {
     return <SignInGate returnTo="/settings" />;
   }
-  return <AuthenticatedSettingsPage keyMode={keyMode} />;
+  // Key by profileId so switching profiles remounts the page and discards any local drafts.
+  return <AuthenticatedSettingsPage key={session?.profileId ?? "none"} keyMode={keyMode} />;
 }
 
 function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {

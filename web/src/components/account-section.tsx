@@ -2,10 +2,14 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Check, Copy, KeyRound, Loader2, LogOut, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
-import type { IssuedKeyResponse } from "../gen/api";
 import { ApiError, deleteProfile, logoutProfile, rotateProfileKey } from "../lib/api";
-import { clearProfileClientState, useAuthSession } from "../lib/auth";
-import { IssuedKeyCard, PrivacyLimitsNote } from "./auth-views";
+import {
+  authSessionQuery,
+  clearProfileClientState,
+  setPendingRotatedKey,
+  useAuthSession,
+} from "../lib/auth";
+import { PrivacyLimitsNote } from "./auth-views";
 import { Section } from "./settings-section";
 
 export function AccountSection() {
@@ -14,16 +18,22 @@ export function AccountSection() {
   const { session } = useAuthSession();
   const [copiedId, setCopiedId] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
-  const [rotatedKey, setRotatedKey] = useState<IssuedKeyResponse | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteWord, setDeleteWord] = useState("");
 
   const signOut = useMutation({
     mutationFn: logoutProfile,
-    onSettled: () => {
+    onSuccess: () => {
       clearProfileClientState(qc, true);
-      qc.setQueryData(["auth", "session"], { authMode: "key", authenticated: false });
+      qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
       void navigate({ to: "/", replace: true });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 401) {
+        clearProfileClientState(qc, true);
+        qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+        void navigate({ to: "/", replace: true });
+      }
     },
   });
 
@@ -31,8 +41,12 @@ export function AccountSection() {
     mutationFn: rotateProfileKey,
     onSuccess: (issued) => {
       setConfirmRotate(false);
+      // Store the one-time key above the auth gate so switching tabs to a
+      // password manager (which refetches session -> unauthenticated) never
+      // unmounts or destroys the key display before the user saves it.
+      setPendingRotatedKey(issued);
       clearProfileClientState(qc, true);
-      setRotatedKey(issued);
+      qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
     },
   });
 
@@ -40,29 +54,10 @@ export function AccountSection() {
     mutationFn: deleteProfile,
     onSuccess: () => {
       clearProfileClientState(qc, true);
-      qc.setQueryData(["auth", "session"], { authMode: "key", authenticated: false });
+      qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
       void navigate({ to: "/", replace: true });
     },
   });
-
-  if (rotatedKey) {
-    return (
-      <Section id="account" title="Account">
-        <div className="py-4">
-          <IssuedKeyCard
-            issued={rotatedKey}
-            title="Account key replaced"
-            subtitle="All previous sessions, pending claims and private keyed browser templates using your old key have been revoked."
-            signedOutAfterRotation
-            onContinueSignIn={() => {
-              qc.setQueryData(["auth", "session"], { authMode: "key", authenticated: false });
-              void navigate({ to: "/", replace: true });
-            }}
-          />
-        </div>
-      </Section>
-    );
-  }
 
   async function copyProfileId() {
     if (!session?.profileId) return;
@@ -128,6 +123,14 @@ export function AccountSection() {
           )}
           Sign out
         </button>
+        {signOut.isError &&
+          !(signOut.error instanceof ApiError && signOut.error.status === 401) && (
+            <p role="alert" className="w-full text-sm text-danger">
+              {signOut.error instanceof ApiError
+                ? signOut.error.message
+                : "Could not sign out right now. Your session may still be active."}
+            </p>
+          )}
       </div>
 
       <div className="py-4">

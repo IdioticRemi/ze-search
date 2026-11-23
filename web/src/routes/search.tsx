@@ -89,7 +89,8 @@ export function SearchPage() {
   if (keyMode && !authenticated) {
     return <SignInGate returnTo={`${window.location.pathname}${window.location.search}`} />;
   }
-  return <AuthenticatedSearchPage keyMode={keyMode} />;
+  // Key by profileId so switching profiles remounts search state cleanly.
+  return <AuthenticatedSearchPage key={session?.profileId ?? "none"} keyMode={keyMode} />;
 }
 
 function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {

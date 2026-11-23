@@ -28,7 +28,7 @@ func LoadInstances(ctx context.Context, st *store.Store) ([]provider.Instance, e
 		}
 		p, err := provider.New(row.Type, row.Config, row.Secrets)
 		if err != nil {
-			slog.Error("skipping provider", "name", row.Name, "err", err)
+			slog.Error("skipping provider", "provider_id", row.ID, "type", row.Type, "err", err)
 			continue
 		}
 		out = append(out, provider.Instance{ID: row.ID, Name: row.Name, Type: row.Type, Provider: p})

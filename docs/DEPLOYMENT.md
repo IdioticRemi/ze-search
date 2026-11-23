@@ -54,20 +54,21 @@ Visited favicon hosts are **never** written to SQLite in `ZE_AUTH=key` mode; fav
 
 Before enabling `ZE_AUTH=key` on an existing volume:
 
-1. **Stop the running container** so SQLite flushes its WAL cleanly (or run an online SQLite backup that includes `-wal` and `-shm`):
+1. **Stop the running container** so SQLite flushes its WAL cleanly and releases the data-directory lock:
    ```sh
    docker compose stop ze-search
    ```
-2. **Copy the full data directory** (`ze-search.db`, plus any `ze-search.db-wal` and `ze-search.db-shm` if present) to an offline backup location:
+2. **Copy the full data directory** (`ze-search.db`, plus any `ze-search.db-wal` and `ze-search.db-shm` if present) using the actual Compose-created volume name (check it first with `docker compose config --volumes` / `docker volume ls`; Compose prefixes named volumes with `<project>_`, e.g. `deploy_ze-data`):
    ```sh
-   docker run --rm -v ze-data:/data:ro -v "$PWD/backups:/backup" alpine \
-     sh -c 'cp -a /data/. /backup/pre-key-mode/'
+   VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$(docker compose ps -aq ze-search)")"
+   docker run --rm -v "${VOLUME}:/data:ro" -v "$PWD/backups:/backup" alpine \
+     sh -c 'mkdir -p /backup/pre-key-mode && cp -a /data/. /backup/pre-key-mode/'
    ```
 3. **Record your previous `ZE_SECRET_KEY`** if you had one set (for AI API keys).
    - If your existing `ZE_SECRET_KEY` is already >= 32 high-entropy characters, keep using it.
    - If your existing `ZE_SECRET_KEY` was shorter (16–31 characters, valid in `none` mode) or you want to transition to a new master key during upgrade: set the new strong key in `ZE_SECRET_KEY` and set the old key in `ZE_LEGACY_SECRET_KEY` for the first `ZE_AUTH=key` startup. After verifying the upgraded installation works, remove `ZE_LEGACY_SECRET_KEY` from your environment.
 
-> **Erasure note:** During cutover, ze-search stages a brand-new encrypted SQLite file, validates every decrypted record, atomically swaps it into place and removes the legacy database, WAL and temporary files. Old plaintext is removed from the active volume's application-managed files, but pre-upgrade backups, filesystem snapshots (ZFS/Btrfs/LVM) and underlying SSD wear-leveling blocks remain outside the application's control.
+> **Erasure & crash-resume note:** During cutover, ze-search holds an OS kernel advisory lock (`ze-search.data.lock`), stages a brand-new encrypted SQLite file, validates every decrypted record by value, fsyncs and atomically swaps it into place, and removes the legacy database, WAL and temporary files. If the process terminates mid-cutover, the kernel automatically releases the lock and the next startup safely resumes or re-stages without manual intervention. Old plaintext is removed from the active volume's application-managed files, while pre-upgrade backups, filesystem snapshots (ZFS/Btrfs/LVM) and underlying SSD wear-leveling blocks remain outside the application's control.
 
 ---
 
@@ -188,32 +189,37 @@ Open **Settings → Browser setup** for copyable URLs.
    - Search URL: `https://search.example.com/access#k=<account-key>&q=%s`
    - Generated locally in **Settings → Browser setup** after you paste your saved key (your session never reveals the permanent key).
    - The `#k=…` fragment stays client-side on `GET /access`, is stripped immediately with `history.replaceState`, exchanged via same-origin `POST /api/auth/access`, and redirected to `/search?q=…` so Unicode, literal `+`, `&` and your custom bangs work normally.
-   - **Browser support:**
-     - **Helium / Chromium / Chrome / Edge / Brave (desktop):** Manual custom search engine under `chrome://settings/searchEngines` (**Site search → Add**) supports both the cookie-backed template and the private `#k=…&q=%s` fragment template. Automatic OpenSearch discovery uses the credential-free `/search?q=%s` template.
-     - **Waterfox / Firefox (Android & desktop):** Android **Settings → Search → Add search engine** and desktop custom search engine / keyword bookmarks support both the cookie-backed template and the private `#k=…&q=%s` fragment template. Built-in OpenSearch discovery (`/opensearch.xml`) stays strictly credential-free.
+   - **Browser installation paths:**
+     - **Helium / Chromium / Chrome / Edge / Brave (desktop):** Add a custom search engine under `chrome://settings/searchEngines` (**Site search → Add**) with either the cookie-backed template (`https://search.example.com/search?q=%s`) or the private fragment template (`https://search.example.com/access#k=<account-key>&q=%s`). Automatic OpenSearch discovery always uses the credential-free `/search?q=%s` template.
+     - **Waterfox / Firefox (desktop & Android):** Built-in OpenSearch discovery (`/opensearch.xml`) installs the credential-free cookie-backed template. For a private fragment template (`https://search.example.com/access#k=<account-key>&q=%s`), use custom search engine settings (Android **Settings → Search → Add search engine**, or desktop custom search engine / keyword bookmark where supported by your browser version; test once with a query containing `+` and `&` after installing).
    - **Warning:** Anyone with a copy of the private template can sign in to your profile, and browsers may sync search engines across devices. Signing out clears your cookie, but searching again with a still-installed private template signs you back in until you delete the search engine in browser settings or replace your account key under **Settings → Account**.
 
 ---
 
 ## Backup and tested restore procedure
 
-1. **Back up the database consistently:**
+1. **Back up the database consistently (including `-wal` and `-shm` if present):**
    ```sh
    docker compose stop ze-search
-   cp /path/to/ze-data/ze-search.db /backups/ze-search-$(date +%F).db
+   VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$(docker compose ps -aq ze-search)")"
+   docker run --rm -v "${VOLUME}:/data:ro" -v "$PWD/backups:/backup" alpine \
+     sh -c 'mkdir -p "/backup/ze-$(date +%F)" && cp -a /data/ze-search.db* "/backup/ze-$(date +%F)/"'
    docker compose start ze-search
    ```
-   (Keep `ZE_SECRET_KEY` backed up separately.)
-2. **Test the restore on a throwaway volume before deleting pre-upgrade backups:**
+   (Keep `ZE_SECRET_KEY` backed up separately. Copying `ze-search.db*` preserves `-wal` and `-shm` if the container did not checkpoint cleanly before stopping.)
+2. **Test the restore on a throwaway directory before deleting pre-upgrade backups:**
+   The container runs as distroless `nonroot` (`UID 65532`, `GID 65532`), so grant that UID write access to the throwaway restore directory (and bind `ZE_LISTEN=127.0.0.1:8080` or use loopback port publishing when using `ZE_ALLOW_INSECURE_HTTP=1`):
    ```sh
    mkdir -p /tmp/ze-restore-test
-   cp /backups/ze-search-YYYY-MM-DD.db /tmp/ze-restore-test/ze-search.db
+   cp -a "$PWD/backups/ze-YYYY-MM-DD"/ze-search.db* /tmp/ze-restore-test/
+   chown -R 65532:65532 /tmp/ze-restore-test
    docker run --rm -p 127.0.0.1:18080:8080 \
      -e ZE_AUTH=key \
-     -e ZE_PUBLIC_URL=http://127.0.0.1:18080 \
-     -e ZE_ALLOW_INSECURE_HTTP=1 \
+     -e ZE_LISTEN=0.0.0.0:8080 \
+     -e ZE_PUBLIC_URL=https://search.example.com \
      -e ZE_SECRET_KEY="$ZE_SECRET_KEY" \
      -v /tmp/ze-restore-test:/data \
      ghcr.io/idioticremi/ze-search:latest
    ```
+   For a local loopback HTTP smoke test without a reverse proxy, run on `--network host` (Linux) with `-e ZE_LISTEN=127.0.0.1:18080 -e ZE_PUBLIC_URL=http://127.0.0.1:18080 -e ZE_ALLOW_INSECURE_HTTP=1`.
    Verify you can sign in with your account key, see your preferences, lenses, rules, tags and bangs, and sign in to `/manage` with your management key. Only after verifying the restored copy should you remove the pre-upgrade `none`-mode backup (and `ZE_LEGACY_SECRET_KEY` if used).

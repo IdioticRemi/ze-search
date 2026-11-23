@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -73,11 +72,7 @@ func runAccountsCLI(ctx context.Context, st *store.Store, base string, args []st
 			return 0
 		}
 		for _, p := range list {
-			state := "unclaimed"
-			if p.Claimed {
-				state = "active"
-			}
-			fmt.Fprintf(stdout, "%s\t%s\tcreated=%s\n", p.ProfileID, state, p.CreatedAt.Format(time.RFC3339))
+			fmt.Fprintln(stdout, p.ProfileID)
 		}
 		return 0
 
@@ -188,8 +183,4 @@ func printBootstrapHandoff(w io.Writer, cfg *config.Config, boot *store.Bootstra
 	fmt.Fprintln(w, "Installation management key is stored separately (never printed in startup logs).")
 	fmt.Fprintln(w, "Pick it up once in your terminal with: ze-search management take-key")
 	fmt.Fprintln(w, "")
-}
-
-func init() {
-	_ = os.Stdout // keep os import clean if expanded
 }

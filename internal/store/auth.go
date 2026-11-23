@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -112,6 +113,199 @@ func (s *Store) ProfileIDForUser(ctx context.Context, userID int64) (string, err
 		return "", nil
 	}
 	return queryProfileID(ctx, s.db, userID)
+}
+
+// LoginProfileResult is returned by atomic profile key login.
+type LoginProfileResult struct {
+	UserID    int64
+	ProfileID string
+	Token     string
+	ExpiresAt time.Time
+}
+
+// AccessExchangeResult is returned by atomic /access key exchange.
+type AccessExchangeResult struct {
+	NeedsConfirmSwitch bool
+	CurrentProfileID   string
+	TargetProfileID    string
+	UserID             int64
+	ProfileID          string
+	NewSessionToken    string // non-empty when a new cookie should be set
+	SessionExpiresAt   time.Time
+}
+
+// LoginProfileWithKey atomically verifies a permanent profile account key and
+// mints a 30-day session inside one BEGIN IMMEDIATE transaction, preventing a
+// key revoked by concurrent rotation or recovery from minting a session.
+func (s *Store) LoginProfileWithKey(ctx context.Context, rawKey string) (LoginProfileResult, error) {
+	if s.keyring == nil || !secrets.ValidBearerKey(rawKey) {
+		return LoginProfileResult{}, ErrInvalidCredential
+	}
+	token, err := secrets.GenerateBearerKey()
+	if err != nil {
+		return LoginProfileResult{}, err
+	}
+	keyVerifier := s.keyring.ProfileKeyVerifier(rawKey)
+	sessVerifier := s.keyring.ProfileSessionVerifier(token)
+	now := s.now().UTC()
+	nowUnix := now.Unix()
+	expires := now.Add(ProfileSessionTTL)
+
+	tx, err := s.beginImmediate(ctx)
+	if err != nil {
+		return LoginProfileResult{}, err
+	}
+	defer tx.Rollback()
+
+	_, _ = tx.ExecContext(ctx, `DELETE FROM profile_sessions WHERE expires_at <= ?`, nowUnix)
+
+	var userID int64
+	var profileID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT user_id, profile_id FROM profiles WHERE key_verifier = ?`, keyVerifier).
+		Scan(&userID, &profileID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return LoginProfileResult{}, ErrInvalidCredential
+	}
+	if err != nil {
+		return LoginProfileResult{}, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO profile_sessions (verifier, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
+		sessVerifier, userID, nowUnix, expires.Unix()); err != nil {
+		return LoginProfileResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return LoginProfileResult{}, err
+	}
+	return LoginProfileResult{
+		UserID:    userID,
+		ProfileID: profileID,
+		Token:     token,
+		ExpiresAt: expires,
+	}, nil
+}
+
+// AccessExchangeWithKey atomically verifies rawKey, inspects any existing
+// session cookie, and either prompts for confirmation before switching profiles,
+// reuses a matching active session, or revokes the prior session and mints a
+// new 30-day session — all inside one BEGIN IMMEDIATE transaction.
+func (s *Store) AccessExchangeWithKey(ctx context.Context, rawKey, currentSessionToken string, confirmSwitch bool) (AccessExchangeResult, error) {
+	if s.keyring == nil || !secrets.ValidBearerKey(rawKey) {
+		return AccessExchangeResult{}, ErrInvalidCredential
+	}
+	newToken, err := secrets.GenerateBearerKey()
+	if err != nil {
+		return AccessExchangeResult{}, err
+	}
+	keyVerifier := s.keyring.ProfileKeyVerifier(rawKey)
+	newSessVerifier := s.keyring.ProfileSessionVerifier(newToken)
+	now := s.now().UTC()
+	nowUnix := now.Unix()
+	expires := now.Add(ProfileSessionTTL)
+
+	tx, err := s.beginImmediate(ctx)
+	if err != nil {
+		return AccessExchangeResult{}, err
+	}
+	defer tx.Rollback()
+
+	_, _ = tx.ExecContext(ctx, `DELETE FROM profile_sessions WHERE expires_at <= ?`, nowUnix)
+
+	var targetUserID int64
+	var targetProfileID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT user_id, profile_id FROM profiles WHERE key_verifier = ?`, keyVerifier).
+		Scan(&targetUserID, &targetProfileID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccessExchangeResult{}, ErrInvalidCredential
+	}
+	if err != nil {
+		return AccessExchangeResult{}, err
+	}
+
+	var curUserID int64
+	var curProfileID string
+	var curExpires int64
+	var curVerifier string
+	hasCur := false
+	if secrets.ValidBearerKey(currentSessionToken) {
+		curVerifier = s.keyring.ProfileSessionVerifier(currentSessionToken)
+		err = tx.QueryRowContext(ctx, `
+			SELECT s.user_id, p.profile_id, s.expires_at
+			FROM profile_sessions s
+			JOIN profiles p ON p.user_id = s.user_id
+			WHERE s.verifier = ? AND s.expires_at > ?`, curVerifier, nowUnix).
+			Scan(&curUserID, &curProfileID, &curExpires)
+		if err == nil {
+			hasCur = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return AccessExchangeResult{}, err
+		}
+	}
+
+	if hasCur && curUserID == targetUserID {
+		// Warm session for the same profile: keep existing session without rotating cookie.
+		if err := tx.Commit(ctx); err != nil {
+			return AccessExchangeResult{}, err
+		}
+		return AccessExchangeResult{
+			UserID:           targetUserID,
+			ProfileID:        targetProfileID,
+			SessionExpiresAt: time.Unix(curExpires, 0).UTC(),
+		}, nil
+	}
+
+	if hasCur && curUserID != targetUserID && !confirmSwitch {
+		return AccessExchangeResult{
+			NeedsConfirmSwitch: true,
+			CurrentProfileID:   curProfileID,
+			TargetProfileID:    targetProfileID,
+		}, nil
+	}
+
+	if hasCur && curVerifier != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM profile_sessions WHERE verifier = ?`, curVerifier); err != nil {
+			return AccessExchangeResult{}, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO profile_sessions (verifier, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
+		newSessVerifier, targetUserID, nowUnix, expires.Unix()); err != nil {
+		return AccessExchangeResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return AccessExchangeResult{}, err
+	}
+	return AccessExchangeResult{
+		UserID:           targetUserID,
+		ProfileID:        targetProfileID,
+		NewSessionToken:  newToken,
+		SessionExpiresAt: expires,
+	}, nil
+}
+
+// HasUnclaimedOwnerWithoutClaim reports whether the initial owner profile has
+// never been claimed and has no live owner_claim token (e.g. if initial
+// bootstrap output was lost or expired before redemption).
+func (s *Store) HasUnclaimedOwnerWithoutClaim(ctx context.Context) (bool, error) {
+	if s.keyring == nil {
+		return false, nil
+	}
+	var unclaimed int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM profiles p
+		JOIN store_meta m ON m.key = ? AND m.value = p.profile_id
+		WHERE p.key_verifier IS NULL
+		  AND NOT EXISTS (
+			SELECT 1 FROM claims c
+			WHERE c.user_id = p.user_id AND c.expires_at > ?
+		  )`, metaOwnerProfileID, s.now().UTC().Unix()).Scan(&unclaimed)
+	if err != nil {
+		return false, err
+	}
+	return unclaimed > 0, nil
 }
 
 // AuthenticateProfileKey verifies a permanent profile account key and returns
@@ -440,6 +634,9 @@ func (s *Store) RedeemClaim(ctx context.Context, kind, rawToken string) (RedeemR
 	}
 	defer tx.Rollback()
 
+	// Opportunistically sweep expired claims.
+	_, _ = tx.ExecContext(ctx, `DELETE FROM claims WHERE expires_at <= ?`, nowUnix)
+
 	var claimUserID sql.NullInt64
 	var claimExpires int64
 	err = tx.QueryRowContext(ctx,
@@ -473,12 +670,11 @@ func (s *Store) RedeemClaim(ctx context.Context, kind, rawToken string) (RedeemR
 		if claimUserID.Valid {
 			return RedeemResult{}, ErrClaimInvalid
 		}
-		ins, err := tx.ExecContext(ctx, `INSERT INTO users (name, created_at) VALUES ('profile', ?)`, nowUnix)
+		userID, err = allocateMonotonicUserID(ctx, tx)
 		if err != nil {
 			return RedeemResult{}, err
 		}
-		userID, err = ins.LastInsertId()
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, name, created_at) VALUES (?, 'profile', ?)`, userID, nowUnix); err != nil {
 			return RedeemResult{}, err
 		}
 		profileID = newProfileID
@@ -607,6 +803,81 @@ func (s *Store) RotateManagementKey(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return newKey, nil
+}
+
+// allocateMonotonicUserID reserves a strictly increasing users.id so deleting a
+// profile (even the last remaining profile) can never cause a later invitee to
+// inherit a previously issued integer ID.
+func allocateMonotonicUserID(ctx context.Context, tx *immediateTx) (int64, error) {
+	var maxUsers int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM users`).Scan(&maxUsers); err != nil {
+		return 0, err
+	}
+	var lastMeta int64
+	var rawMeta string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM store_meta WHERE key = ?`, metaLastUserID).Scan(&rawMeta); err == nil {
+		if parsed, err := strconv.ParseInt(rawMeta, 10, 64); err == nil {
+			lastMeta = parsed
+		}
+	}
+	nextID := maxUsers
+	if lastMeta > nextID {
+		nextID = lastMeta
+	}
+	nextID++
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO store_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		metaLastUserID, strconv.FormatInt(nextID, 10)); err != nil {
+		return 0, err
+	}
+	return nextID, nil
+}
+
+// LoginManagementWithKey atomically verifies the installation management key
+// and mints a fixed 15-minute session inside one BEGIN IMMEDIATE transaction,
+// preventing a key revoked by concurrent CLI rotation from minting a session.
+func (s *Store) LoginManagementWithKey(ctx context.Context, rawKey string) (string, time.Time, error) {
+	if s.keyring == nil || !secrets.ValidBearerKey(rawKey) {
+		return "", time.Time{}, ErrInvalidCredential
+	}
+	token, err := secrets.GenerateBearerKey()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	wantKeyVerifier := s.keyring.ManagementKeyVerifier(rawKey)
+	sessVerifier := s.keyring.ManagementSessionVerifier(token)
+	now := s.now().UTC()
+	nowUnix := now.Unix()
+	expires := now.Add(ManagementSessionTTL)
+
+	tx, err := s.beginImmediate(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	defer tx.Rollback()
+
+	_, _ = tx.ExecContext(ctx, `DELETE FROM management_sessions WHERE expires_at <= ?`, nowUnix)
+
+	var stored string
+	err = tx.QueryRowContext(ctx, `SELECT key_verifier FROM management_state WHERE id = 1`).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", time.Time{}, ErrInvalidCredential
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if subtle.ConstantTimeCompare([]byte(stored), []byte(wantKeyVerifier)) != 1 {
+		return "", time.Time{}, ErrInvalidCredential
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO management_sessions (verifier, created_at, expires_at) VALUES (?, ?, ?)`,
+		sessVerifier, nowUnix, expires.Unix()); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expires, nil
 }
 
 // AuthenticateManagementKey checks rawKey against management_state.key_verifier.

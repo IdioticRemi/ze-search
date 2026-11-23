@@ -93,10 +93,9 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deep := r.URL.Query().Get("deep") == "1"
-	// GETs skip the sameOrigin check, but deep=1 makes the server contact
-	// result sites: like /img, refuse cross-site requests (another site
-	// navigating here) before any outbound work.
-	if deep {
+	// GETs skip the sameOrigin middleware, so refuse cross-site navigations
+	// in key mode (and whenever deep=1) before triggering outbound AI/page work.
+	if deep || s.keyMode() {
 		switch r.Header.Get("Sec-Fetch-Site") {
 		case "", "same-origin", "none":
 		default:

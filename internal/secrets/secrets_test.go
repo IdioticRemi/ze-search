@@ -93,6 +93,10 @@ func TestKeyringDerivationSeparationAndAAD(t *testing.T) {
 	if err != nil || !ValidProfileID(pidA) {
 		t.Fatalf("pidA=%q err=%v", pidA, err)
 	}
+	// Non-canonical trailing base32 bits (last char 'b' has bit 0 set in unused 2-bit tail) must be rejected.
+	if ValidProfileID("prf_aaaaaaaaaaaaaaaaaaaaaaaaab") {
+		t.Fatal("non-canonical trailing bits in profile ID must be rejected")
+	}
 	pidB, _ := GenerateProfileID()
 	ct, err := kr.ProfileSeal(pidA, "lens", "42", []byte("secret-domains"))
 	if err != nil {

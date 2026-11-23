@@ -14,6 +14,8 @@ import {
   ApiError,
   checkPaywalls,
   fetchSearch,
+  getActiveProfileHeader,
+  getAuthEpoch,
   getPrefs,
   getRates,
   listLenses,
@@ -140,23 +142,33 @@ function applyPrefsPatch(base: Prefs, patch: PrefsPatch): Prefs {
   };
 }
 
+type QueuedPrefsMutation = {
+  key: symbol;
+  epoch: number;
+  profileId: string | null;
+};
+
 type PrefsWriteState = {
+  epoch: number;
   confirmed: Prefs;
   pending: Map<symbol, PrefsPatch>;
+  queue: QueuedPrefsMutation[];
 };
 
 const prefsWrites = new WeakMap<QueryClient, PrefsWriteState>();
 
 function getPrefsWriteState(qc: QueryClient): PrefsWriteState {
+  const epoch = getAuthEpoch();
   let st = prefsWrites.get(qc);
-  if (!st) {
-    st = { confirmed: DEFAULT_PREFS, pending: new Map() };
+  if (!st || st.epoch !== epoch) {
+    st = { epoch, confirmed: DEFAULT_PREFS, pending: new Map(), queue: [] };
     prefsWrites.set(qc, st);
   }
   return st;
 }
 
 function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
+  if (st.epoch !== getAuthEpoch()) return;
   let visible = st.confirmed;
   for (const patch of st.pending.values()) visible = applyPrefsPatch(visible, patch);
   qc.setQueryData(prefsQuery.queryKey, visible);
@@ -173,32 +185,42 @@ export function useUpdatePrefs() {
     scope: { id: "prefs" },
     mutationFn: (patch: PrefsPatch) => {
       const st = getPrefsWriteState(qc);
+      const entry = st.queue.shift();
+      if (!entry || entry.epoch !== getAuthEpoch()) {
+        return Promise.reject(
+          new ApiError(409, "profile_mismatch", "profile changed before save could run"),
+        );
+      }
       const next = applyPrefsPatch(st.confirmed, patch);
       if (patch.articlePaywallCheck !== undefined) {
-        return putPrefs(next);
+        return entry.profileId ? putPrefs(next, entry.profileId) : putPrefs(next);
       }
       const { articlePaywallCheck: _, ...withoutPaywall } = next;
       const payload: PrefsUpdate = withoutPaywall;
-      return putPrefs(payload);
+      return entry.profileId ? putPrefs(payload, entry.profileId) : putPrefs(payload);
     },
     onMutate: async (patch) => {
       const st = getPrefsWriteState(qc);
+      const epoch = st.epoch;
+      const profileId = getActiveProfileHeader();
       const cancelPrefs = qc.cancelQueries({ queryKey: prefsQuery.queryKey });
       if (st.pending.size === 0) {
         st.confirmed = qc.getQueryData(prefsQuery.queryKey) ?? DEFAULT_PREFS;
       }
       const key = Symbol();
       st.pending.set(key, patch);
+      st.queue.push({ key, epoch, profileId });
       showPendingPrefs(qc, st);
       if (patch.articlePaywallCheck !== undefined) {
         await qc.cancelQueries({ queryKey: ["paywall-checks"] });
       }
       await cancelPrefs;
-      return key;
+      return { key, epoch };
     },
-    onSettled: (saved, _err, patch, key) => {
+    onSettled: (saved, _err, patch, ctx) => {
+      if (!ctx || ctx.epoch !== getAuthEpoch()) return;
       const st = getPrefsWriteState(qc);
-      if (key !== undefined) st.pending.delete(key);
+      st.pending.delete(ctx.key);
       if (saved) {
         st.confirmed = {
           ...saved,

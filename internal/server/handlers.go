@@ -260,14 +260,18 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 		writeSearchError(w, err)
 		return
 	}
+	scope := s.principalScope(r)
 	if in.vertical == provider.VerticalImages {
-		resp = s.proxyImages(resp)
+		resp = s.proxyImages(resp, scope)
 	}
 	if in.vertical == provider.VerticalVideos {
-		resp = s.proxyVideos(resp)
+		resp = s.proxyVideos(resp, scope)
 	}
 	if s.paywalls != nil && (in.vertical == provider.VerticalWeb || in.vertical == provider.VerticalNews) {
-		resp = s.paywalls.AttachHandles(s.userID(r), in.vertical, resp, policy)
+		resp = s.paywalls.AttachHandlesScoped(s.userID(r), scope, in.vertical, resp, policy)
+	}
+	if scope != "" {
+		w.Header().Set(profileHeaderName, scope)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
@@ -276,7 +280,7 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 // proxyImages points image URLs at the signed same-origin proxy. The
 // response may be shared with the search cache, so results and their image
 // payloads are copied, never mutated.
-func (s *Server) proxyImages(resp *api.SearchResponse) *api.SearchResponse {
+func (s *Server) proxyImages(resp *api.SearchResponse, scope string) *api.SearchResponse {
 	cp := *resp
 	cp.Results = make([]api.Result, 0, len(resp.Results))
 	for _, r := range resp.Results {
@@ -284,8 +288,8 @@ func (s *Server) proxyImages(resp *api.SearchResponse) *api.SearchResponse {
 			continue
 		}
 		img := *r.Image
-		img.Thumbnail = s.images.URL(imgproxy.Thumb, r.Image.Thumbnail)
-		img.Src = s.images.URL(imgproxy.Full, r.Image.Src)
+		img.Thumbnail = s.images.URLScoped(scope, imgproxy.Thumb, r.Image.Thumbnail)
+		img.Src = s.images.URLScoped(scope, imgproxy.Full, r.Image.Src)
 		if img.Thumbnail == "" {
 			continue
 		}
@@ -297,7 +301,7 @@ func (s *Server) proxyImages(resp *api.SearchResponse) *api.SearchResponse {
 
 // Videos without thumbnails still belong in the list. Copy payloads before
 // signing so a cache hit never signs an already proxied URL.
-func (s *Server) proxyVideos(resp *api.SearchResponse) *api.SearchResponse {
+func (s *Server) proxyVideos(resp *api.SearchResponse, scope string) *api.SearchResponse {
 	cp := *resp
 	cp.Results = make([]api.Result, len(resp.Results))
 	copy(cp.Results, resp.Results)
@@ -306,7 +310,7 @@ func (s *Server) proxyVideos(resp *api.SearchResponse) *api.SearchResponse {
 			continue
 		}
 		video := *r.Video
-		video.Thumbnail = s.images.URL(imgproxy.Thumb, video.Thumbnail)
+		video.Thumbnail = s.images.URLScoped(scope, imgproxy.Thumb, video.Thumbnail)
 		cp.Results[i].Video = &video
 	}
 	return &cp
@@ -325,12 +329,13 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	}
 	qs := r.URL.Query()
 	mode, raw := imgproxy.Mode(qs.Get("m")), qs.Get("u")
-	if err := s.images.Verify(mode, raw, qs.Get("s")); err != nil {
+	scope := s.principalScope(r)
+	if err := s.images.VerifyScoped(scope, mode, raw, qs.Get("s")); err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	img, err := s.images.GetScoped(r.Context(), s.principalScope(r), mode, raw)
+	img, err := s.images.GetScoped(r.Context(), scope, mode, raw)
 	if err != nil {
 		// Never log err: fetch errors embed the image URL.
 		w.Header().Set("Cache-Control", "no-store")
@@ -356,15 +361,15 @@ func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 	list := []string{}
 	p, ok := s.optionalProfile(r)
 	if ok {
-		if t := strings.TrimSpace(q); strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
-			// Address-bar bang completion: "!yo" → "!yt", "!youtube"...
-			userBangs, _ := s.store.Bangs(r.Context(), p.userID)
-			for _, b := range s.bangs.Suggest(t, userBangs, 8) {
-				list = append(list, "!"+b.Trigger)
-			}
-		} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") {
-			prefs, err := s.store.Prefs(r.Context(), p.userID)
-			if err == nil && prefs.Suggestions {
+		prefs, err := s.store.Prefs(r.Context(), p.userID)
+		if err == nil && prefs.Suggestions {
+			if t := strings.TrimSpace(q); strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
+				// Address-bar bang completion: "!yo" → "!yt", "!youtube"...
+				userBangs, _ := s.store.Bangs(r.Context(), p.userID)
+				for _, b := range s.bangs.Suggest(t, userBangs, 8) {
+					list = append(list, "!"+b.Trigger)
+				}
+			} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") {
 				if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
 					list = got
 				}

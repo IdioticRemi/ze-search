@@ -17,8 +17,11 @@ import type {
 import {
   aiAnswerURL,
   ApiError,
+  getActiveProfileHeader,
   getAIConfig,
   getAIStatus,
+  getAuthEpoch,
+  streamAIAnswer,
   streamAIFollowUp,
   type SearchParams,
 } from "./api";
@@ -125,8 +128,8 @@ export function useAIAnswer(
       setState(cached);
       return;
     }
-    const es = new EventSource(from ? `${url}&deep=1` : url);
-    sourceRef.current = es;
+    const targetURL = from ? `${url}&deep=1` : url;
+    const epoch = getAuthEpoch();
     deepActive.current = from;
     let meta: AIAnswerMeta | undefined = from?.meta;
     let text = "";
@@ -135,71 +138,96 @@ export function useAIAnswer(
     const show = () => {
       if (meta) setState({ status: "streaming", meta, text, ...pages });
     };
-
-    es.addEventListener("meta", (e) => {
-      meta = JSON.parse((e as MessageEvent<string>).data) as AIAnswerMeta;
-      show();
-    });
-    es.addEventListener("status", (e) => {
-      const st = JSON.parse((e as MessageEvent<string>).data) as AIAnswerStatus;
-      pages = st.read
-        ? st.read.length
-          ? { read: st.read }
-          : { unreadable: true }
-        : { reading: st.reading ?? 0 };
-      show();
-    });
-    es.addEventListener("delta", (e) => {
-      text += (JSON.parse((e as MessageEvent<string>).data) as AIAnswerDelta).text;
-      show();
-    });
-    es.addEventListener("done", () => {
-      settled = true;
-      deepActive.current = null;
-      deepFrom.current = null;
-      es.close();
-      if (!meta) return;
-      // No page could be read: keep the snippet answer, and say so. Either
-      // way the result replaces the snippet answer in the cache, so Back
-      // shows it.
-      const done: AnswerState =
-        from && pages.unreadable
-          ? { ...from, unreadable: true }
-          : { status: "done", meta, text, ...pages };
-      qc.setQueryData(cacheKey, done);
-      setState(done);
-    });
-    // The server's "error" event and the browser's transport error share
-    // this event name; the former carries JSON data, the latter none.
-    es.addEventListener("error", (e) => {
+    const handleEvent = (eventName: string, raw: string) => {
       if (settled) return;
-      settled = true;
-      deepActive.current = null;
-      deepFrom.current = null;
-      es.close();
-      let message = "The AI answer couldn't be loaded.";
-      const data = (e as MessageEvent<string>).data;
-      if (typeof data === "string" && data) {
-        try {
-          message = (JSON.parse(data) as AIAnswerError).message;
-        } catch {
-          // keep the generic message
+      if (eventName === "meta") {
+        meta = JSON.parse(raw) as AIAnswerMeta;
+        show();
+      } else if (eventName === "status") {
+        const st = JSON.parse(raw) as AIAnswerStatus;
+        pages = st.read
+          ? st.read.length
+            ? { read: st.read }
+            : { unreadable: true }
+          : { reading: st.reading ?? 0 };
+        show();
+      } else if (eventName === "delta") {
+        text += (JSON.parse(raw) as AIAnswerDelta).text;
+        show();
+      } else if (eventName === "done") {
+        settled = true;
+        deepActive.current = null;
+        deepFrom.current = null;
+        closeStream();
+        if (!meta || epoch !== getAuthEpoch()) return;
+        const done: AnswerState =
+          from && pages.unreadable
+            ? { ...from, unreadable: true }
+            : { status: "done", meta, text, ...pages };
+        qc.setQueryData(cacheKey, done);
+        setState(done);
+      } else if (eventName === "error") {
+        settled = true;
+        deepActive.current = null;
+        deepFrom.current = null;
+        closeStream();
+        let message = "The AI answer couldn't be loaded.";
+        if (raw) {
+          try {
+            message = (JSON.parse(raw) as AIAnswerError).message;
+          } catch {
+            // keep the generic message
+          }
         }
+        setState(from ? { ...from, deepError: message } : { status: "error", meta, text, message });
       }
-      // A failed Go deeper keeps the snippet answer; pressing it again retries.
-      setState(from ? { ...from, deepError: message } : { status: "error", meta, text, message });
-    });
+    };
+
+    let closeStream: () => void;
+    if (getActiveProfileHeader() !== null) {
+      // Key mode: use fetch+SSE so X-Ze-Profile is sent and 401/409 stale-tab
+      // responses trigger auth invalidation immediately.
+      const ac = new AbortController();
+      closeStream = () => ac.abort();
+      sourceRef.current = { close: closeStream } as EventSource;
+      void streamAIAnswer(targetURL, ac.signal, (ev) => handleEvent(ev.event, ev.data)).catch(
+        (err: unknown) => {
+          if (settled || ac.signal.aborted) return;
+          settled = true;
+          deepActive.current = null;
+          deepFrom.current = null;
+          const message =
+            err instanceof ApiError ? err.message : "The AI answer couldn't be loaded.";
+          setState(
+            from ? { ...from, deepError: message } : { status: "error", meta, text, message },
+          );
+        },
+      );
+    } else {
+      const es = new EventSource(targetURL);
+      closeStream = () => es.close();
+      sourceRef.current = es;
+      es.addEventListener("meta", (e) => handleEvent("meta", (e as MessageEvent<string>).data));
+      es.addEventListener("status", (e) => handleEvent("status", (e as MessageEvent<string>).data));
+      es.addEventListener("delta", (e) => handleEvent("delta", (e as MessageEvent<string>).data));
+      es.addEventListener("done", () => handleEvent("done", ""));
+      es.addEventListener("error", (e) => {
+        const data = (e as MessageEvent<string>).data;
+        handleEvent("error", typeof data === "string" ? data : "");
+      });
+    }
+
     const unsubAuth = onAuthReset(() => {
       settled = true;
       deepActive.current = null;
       deepFrom.current = null;
-      es.close();
+      closeStream();
       sourceRef.current = null;
       setState({ status: "waiting" });
     });
     return () => {
       unsubAuth();
-      es.close();
+      closeStream();
       sourceRef.current = null;
       // Interrupted mid-way (not by Stop): go back to the snippet answer.
       if (from && !settled && deepActive.current === from) {

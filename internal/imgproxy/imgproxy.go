@@ -156,8 +156,13 @@ func New(key []byte, thumb, full Getter) *Service {
 	}
 }
 
-func (s *Service) sign(m Mode, raw string) string {
+func (s *Service) sign(scope string, m Mode, raw string) string {
 	mac := hmac.New(sha256.New, s.key)
+	if scope != "" {
+		mac.Write([]byte("scope:"))
+		mac.Write([]byte(scope))
+		mac.Write([]byte{0})
+	}
 	mac.Write([]byte(m))
 	mac.Write([]byte{0})
 	mac.Write([]byte(raw))
@@ -167,10 +172,16 @@ func (s *Service) sign(m Mode, raw string) string {
 // URL returns the same-origin proxy URL for raw, or "" if raw can't be
 // proxied (not https, credentials, too long).
 func (s *Service) URL(m Mode, raw string) string {
+	return s.URLScoped("", m, raw)
+}
+
+// URLScoped returns a proxy URL whose HMAC is bound to scope (profile ID in
+// key mode) so one profile cannot redeem another profile's signed media URL.
+func (s *Service) URLScoped(scope string, m Mode, raw string) string {
 	if !proxyable(raw) {
 		return ""
 	}
-	return Path + "?" + url.Values{"m": {string(m)}, "u": {raw}, "s": {s.sign(m, raw)}}.Encode()
+	return Path + "?" + url.Values{"m": {string(m)}, "u": {raw}, "s": {s.sign(scope, m, raw)}}.Encode()
 }
 
 func proxyable(raw string) bool {
@@ -183,10 +194,15 @@ func proxyable(raw string) bool {
 
 // Verify checks a proxy request's parameters.
 func (s *Service) Verify(m Mode, raw, sig string) error {
+	return s.VerifyScoped("", m, raw, sig)
+}
+
+// VerifyScoped checks a proxy request's parameters against scope.
+func (s *Service) VerifyScoped(scope string, m Mode, raw, sig string) error {
 	if (m != Thumb && m != Full) || !proxyable(raw) {
 		return ErrBadSignature
 	}
-	if !hmac.Equal([]byte(sig), []byte(s.sign(m, raw))) {
+	if !hmac.Equal([]byte(sig), []byte(s.sign(scope, m, raw))) {
 		return ErrBadSignature
 	}
 	return nil

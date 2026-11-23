@@ -15,7 +15,13 @@ import type {
   SearchResponse,
   TagEffect,
 } from "../gen/api";
-import { createDomainRule, deleteDomainRule, listDomainRules, putDomainTags } from "./api";
+import {
+  createDomainRule,
+  deleteDomainRule,
+  getAuthEpoch,
+  listDomainRules,
+  putDomainTags,
+} from "./api";
 import { invalidateResults } from "./ai";
 import {
   canonicalHost,
@@ -283,26 +289,32 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
                 : `${change.action ? verb[change.action] : "Removed rule for"} ${change.domain}`,
           change: change.undo ? undefined : change,
         });
-      return { previousRules, previousSites, previousPage, previousHidden };
+      return {
+        epoch: getAuthEpoch(),
+        previousRules,
+        previousSites,
+        previousPage,
+        previousHidden,
+      };
     },
     onError: (_error, change, ctx) => {
-      if (ctx) {
-        qc.setQueryData(domainRulesQuery.queryKey, ctx.previousRules);
-        qc.setQueryData(domainTagsQuery.queryKey, ctx.previousSites);
-        qc.setQueryData(change.searchKey, ctx.previousPage);
-        if (activeVisit.current === change.visit)
-          knownHidden.current = ctx.previousHidden && {
-            revision: qc.getQueryState(change.searchKey)?.dataUpdateCount,
-            pages: ctx.previousHidden,
-          };
-      }
+      if (!ctx || ctx.epoch !== getAuthEpoch()) return;
+      qc.setQueryData(domainRulesQuery.queryKey, ctx.previousRules);
+      qc.setQueryData(domainTagsQuery.queryKey, ctx.previousSites);
+      qc.setQueryData(change.searchKey, ctx.previousPage);
+      if (activeVisit.current === change.visit)
+        knownHidden.current = ctx.previousHidden && {
+          revision: qc.getQueryState(change.searchKey)?.dataUpdateCount,
+          pages: ctx.previousHidden,
+        };
       if (activeVisit.current === change.visit)
         setNotice({
           identity: change.identity,
           text: `Couldn't save ${change.tags !== undefined ? "tags" : "the rule"} for ${change.domain}`,
         });
     },
-    onSuccess: (saved, change) => {
+    onSuccess: (saved, change, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
       if (saved && "tags" in saved) {
         const savedDomain = canonicalHost(saved.domain);
         qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) => [

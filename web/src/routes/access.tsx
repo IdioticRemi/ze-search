@@ -4,7 +4,12 @@ import { Loader2, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Logo } from "../components/chrome";
 import { ApiError, exchangeAccessKey, getAuthSession } from "../lib/api";
-import { applyAuthSession, clearProfileClientState, parseAccessFragment } from "../lib/auth";
+import {
+  applyAuthSession,
+  captureAccessFragment,
+  clearCapturedAccess,
+  clearProfileClientState,
+} from "../lib/auth";
 
 type AccessState =
   | { kind: "working" }
@@ -22,17 +27,7 @@ type AccessState =
 export function AccessPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [captured] = useState(() => {
-    const parsed = parseAccessFragment(window.location.hash);
-    if (window.location.hash) {
-      try {
-        window.history.replaceState(null, "", "/access");
-      } catch {
-        /* Best effort in non-standard environments. */
-      }
-    }
-    return parsed;
-  });
+  const [captured] = useState(captureAccessFragment);
   const [state, setState] = useState<AccessState>(() =>
     captured.key
       ? { kind: "working" }
@@ -46,6 +41,7 @@ export function AccessPage() {
   }, []);
 
   async function finishAuthenticated(q: string) {
+    clearCapturedAccess();
     try {
       const sess = await getAuthSession();
       applyAuthSession(qc, sess, true);
@@ -146,6 +142,7 @@ export function AccessPage() {
                 <Link
                   to="/"
                   replace
+                  onClick={clearCapturedAccess}
                   className="inline-flex h-10 items-center rounded-xl border border-line-strong px-4 text-sm font-medium text-fg hover:bg-raised pointer-coarse:min-h-11"
                 >
                   Stay signed in
@@ -163,6 +160,7 @@ export function AccessPage() {
               <Link
                 to="/"
                 replace
+                onClick={clearCapturedAccess}
                 className="inline-flex h-10 items-center rounded-xl bg-fg px-4 text-sm font-medium text-bg pointer-coarse:min-h-11"
               >
                 Go to sign in
