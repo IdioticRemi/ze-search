@@ -18,6 +18,7 @@ import {
   parsePastedClaimInput,
   safeReturnPath,
   setPendingClaimHandoff,
+  useAuthSession,
 } from "../lib/auth";
 import { Logo } from "./chrome";
 
@@ -415,6 +416,10 @@ export function RotatedKeyScreen({
   issued: IssuedKeyResponse;
   onContinueSignIn: () => void;
 }) {
+  // Keep an active authSessionQuery observer mounted while RootLayout renders
+  // this screen instead of <Outlet />, so cross-tab sign-ins to another profile
+  // still refetch /api/auth/session and clear pendingRotatedKey immediately.
+  useAuthSession();
   return (
     <div className="safe-area-x flex min-h-dvh flex-col items-center justify-center py-12">
       <div className="w-full max-w-[33rem] space-y-6">

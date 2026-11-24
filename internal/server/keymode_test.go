@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -415,12 +416,25 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 		t.Fatalf("A bang redirect = %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 
-	// Cross-site GET navigations to /api/search, /api/rates, /fav/{host} rejected with 403 in key mode!
+	// Cross-site GET navigations rejected on /api/search, /api/rates, /fav/{host}, /img, /suggest, and /search!
 	for _, p := range []string{"/api/search?q=cats", "/api/rates", "/fav/example.com"} {
 		if rec := env.do("GET", p, nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusForbidden {
 			t.Fatalf("cross-site GET %s = %d, want 403", p, rec.Code)
 		}
 	}
+	// Cross-site GET /search must redirect to / without resolving custom bangs or rendering ?q=.
+	if rec := env.do("GET", "/search?q=!priv+test", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("cross-site GET /search = %d loc=%q, want 303 /", rec.Code, rec.Header().Get("Location"))
+	}
+	// Cross-site GET /suggest returns empty list without touching bangs or upstream even when Suggestions=true.
+	prefsSug := store.NewMemberPrefs()
+	prefsSug.Suggestions = true
+	env.do("PUT", "/api/prefs", prefsSug, []*http.Cookie{cookieA}, hdrA)
+	if rec := env.do("GET", "/suggest?q=!priv", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `["!priv",[]]` {
+		t.Fatalf("cross-site GET /suggest leaked suggestions: %d %s", rec.Code, rec.Body.String())
+	}
+	// Restore prefsA (with ArticlePaywallCheck enabled) for the paywall test below.
+	env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieA}, hdrA)
 
 	// Same-query search: Profile A has blocked.org blocked & paywall handles attached; Profile B sees both results and CANNOT use Profile A's paywall handles!
 	callsBefore := env.prov.calls
@@ -713,6 +727,10 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	if rec := env.do("GET", imgURLA, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("Profile A failed to load own imgproxy URL: got %d", rec.Code)
 	}
+	// Cross-site GET /img rejected with 403 even with Profile A's valid signature and cookie.
+	if rec := env.do("GET", imgURLA, nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site GET /img = %d, want 403", rec.Code)
+	}
 
 	hdrA := map[string]string{profileHeaderName: issuedA.ProfileID}
 
@@ -756,7 +774,11 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 		t.Fatalf("Profile B AI stream shared A's cache or failed = %d %s", recAIB.Code, recAIB.Body.String())
 	}
 
-	// 4. Expired session logout clears dead cookie (204), while stale-tab logout returns 409 and keeps B intact.
+	// 4. Expired session logout clears dead cookie (204), while missing/mismatched X-Ze-Profile logout returns 409 and keeps B intact.
+	missingHdrLogout := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieB}, nil)
+	if missingHdrLogout.Code != http.StatusConflict {
+		t.Fatalf("logout missing X-Ze-Profile = %d, want 409", missingHdrLogout.Code)
+	}
 	staleLogout := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieB}, map[string]string{profileHeaderName: issuedA.ProfileID})
 	if staleLogout.Code != http.StatusConflict {
 		t.Fatalf("stale-tab logout = %d, want 409", staleLogout.Code)
@@ -888,5 +910,79 @@ func TestKeyModeLegacyUpgradeReadbackThroughHTTP(t *testing.T) {
 	}
 	if rec := env.do("GET", "/manage/api/ai/config", nil, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hasApiKey":true`) || !strings.Contains(rec.Body.String(), "ai.mig.example") {
 		t.Fatalf("GET /manage/api/ai/config = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestClientIPAndAuthRateLimiterCap(t *testing.T) {
+	srv := &Server{
+		cfg: &config.Config{
+			TrustedProxies: []netip.Prefix{
+				netip.MustParsePrefix("10.0.0.0/8"),
+				netip.MustParsePrefix("127.0.0.1/32"),
+			},
+		},
+	}
+	cases := []struct {
+		name       string
+		remoteAddr string
+		xffHeaders []string
+		want       string
+	}{
+		{
+			name:       "untrusted peer ignores XFF",
+			remoteAddr: "198.51.100.20:4321",
+			xffHeaders: []string{"203.0.113.5"},
+			want:       "198.51.100.20",
+		},
+		{
+			name:       "trusted IPv4 proxy walks XFF right to left",
+			remoteAddr: "10.0.0.5:4321",
+			xffHeaders: []string{"1.2.3.4, 203.0.113.9, 10.0.0.2"},
+			want:       "203.0.113.9",
+		},
+		{
+			name:       "IPv4-mapped IPv6 proxy matches IPv4 CIDR",
+			remoteAddr: "[::ffff:10.0.0.7]:4321",
+			xffHeaders: []string{"198.51.100.44"},
+			want:       "198.51.100.44",
+		},
+		{
+			name:       "multiple XFF headers prevent spoofing first header",
+			remoteAddr: "127.0.0.1:4321",
+			xffHeaders: []string{"192.0.2.99", "203.0.113.77"},
+			want:       "203.0.113.77",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/api/auth/login", nil)
+			req.RemoteAddr = tc.remoteAddr
+			for _, h := range tc.xffHeaders {
+				req.Header.Add("X-Forwarded-For", h)
+			}
+			if got := srv.clientIP(req); got != tc.want {
+				t.Fatalf("clientIP = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Verify authRateLimiter enforces the 1024-bucket hard cap via oldest eviction.
+	lim := newAuthRateLimiter()
+	base := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
+	for i := range 1100 {
+		ip := fmt.Sprintf("203.0.%d.%d", i/250, i%250)
+		if !lim.allow(ip, base.Add(time.Duration(i)*time.Millisecond)) {
+			t.Fatalf("expected first request for %s to succeed", ip)
+		}
+	}
+	lim.mu.Lock()
+	nBuckets := len(lim.buckets)
+	_, oldestPresent := lim.buckets["203.0.0.0"]
+	lim.mu.Unlock()
+	if nBuckets != 1024 {
+		t.Fatalf("rate limiter bucket count = %d, want 1024", nBuckets)
+	}
+	if oldestPresent {
+		t.Fatal("expected oldest bucket 203.0.0.0 to be evicted once cap reached")
 	}
 }

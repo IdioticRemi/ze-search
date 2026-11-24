@@ -42,9 +42,10 @@ Visited favicon hosts are **never** written to SQLite in `ZE_AUTH=key` mode; fav
    - Losing `ZE_SECRET_KEY` makes all encrypted settings permanently unrecoverable. Account recovery (`accounts recover`) issues a new login key for the same encrypted profile, **not** a new master key.
    - Store `ZE_SECRET_KEY` in a separate password manager or offline secret store, not inside the data volume.
 
-3. **Canonical HTTPS public origin (`ZE_PUBLIC_URL`) and TLS termination:**
+3. **Canonical HTTPS public origin (`ZE_PUBLIC_URL`), TLS termination, and reverse-proxy rate limiting (`ZE_TRUSTED_PROXIES`):**
    - Set `ZE_PUBLIC_URL` to your exact bare HTTPS origin (for example `https://search.example.com`, with no path, query or trailing slash).
    - Terminate TLS at your reverse proxy (Caddy, nginx, Traefik, Tailscale Serve, etc.) and forward directly to `ze-search:8080`.
+   - Set `ZE_TRUSTED_PROXIES` to the CIDR(s) of your reverse proxy (for example `127.0.0.1/32,::1/128` or your Docker proxy bridge subnet) so authentication rate limiting reads the real client IP from `X-Forwarded-For` instead of putting every user in the proxy's single bucket.
    - **Important:** Do **not** configure HTTP redirects (301/302/307/308) on the canonical `https://<origin>/access` URL (for example adding/removing a trailing slash or `www.`). Browsers can carry `#fragment` credentials across redirects.
    - **Loopback development exception only:** For local testing on `localhost`, `127.0.0.1` or `::1` without TLS, set `ZE_ALLOW_INSECURE_HTTP=1` together with an `http://127.0.0.1:<port>` or `http://localhost:<port>` `ZE_PUBLIC_URL`. Non-loopback HTTP origins are always rejected.
 
@@ -85,6 +86,8 @@ services:
       ZE_AUTH: key
       ZE_PUBLIC_URL: https://search.example.com
       ZE_SECRET_KEY: ${ZE_SECRET_KEY}
+      # Set to your reverse proxy's CIDR(s) so auth rate limiting uses per-client IPs:
+      ZE_TRUSTED_PROXIES: 127.0.0.1/32,::1/128
       # Optional: only needed during first cutover from a shorter/different legacy secret:
       # ZE_LEGACY_SECRET_KEY: ${ZE_LEGACY_SECRET_KEY}
       # Optional: suppress printing the 15-minute owner claim link to container stdout:
@@ -203,24 +206,26 @@ Open **Settings → Browser setup** for copyable URLs.
    docker compose stop ze-search
    VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$(docker compose ps -aq ze-search)")"
    docker run --rm -v "${VOLUME}:/data:ro" -v "$PWD/backups:/backup" alpine \
-     sh -c 'd="/backup/ze-$(date +%F)" && mkdir -p "$d" && cp -a /data/ze-search.db "$d/" && for s in -wal -shm; do [ -f "/data/ze-search.db$s" ] && cp -a "/data/ze-search.db$s" "$d/"; done'
+     sh -c 'd="/backup/ze-$(date +%F)" && mkdir -p "$d" && cp -a /data/ze-search.db "$d/" && for s in -wal -shm; do if [ -f "/data/ze-search.db$s" ]; then cp -a "/data/ze-search.db$s" "$d/"; fi; done'
    docker compose start ze-search
    ```
    (Keep `ZE_SECRET_KEY` backed up separately. Explicitly copying `ze-search.db`, `-wal`, and `-shm` preserves uncheckpointed frames without accidentally copying `.staging`/`.ready` files.)
 2. **Test the restore on a throwaway directory before deleting pre-upgrade backups:**
-   The container runs as distroless `nonroot` (`UID 65532`, `GID 65532`), so grant that UID write access to the throwaway restore directory (and bind `ZE_LISTEN=127.0.0.1:8080` or use loopback port publishing when using `ZE_ALLOW_INSECURE_HTTP=1`):
+   The container runs as distroless `nonroot` (`UID 65532`, `GID 65532`), so grant that UID write access to the throwaway restore directory:
    ```sh
    mkdir -p /tmp/ze-restore-test
    cp -a "$PWD/backups/ze-YYYY-MM-DD"/ze-search.db /tmp/ze-restore-test/
-   for s in -wal -shm; do [ -f "$PWD/backups/ze-YYYY-MM-DD/ze-search.db$s" ] && cp -a "$PWD/backups/ze-YYYY-MM-DD/ze-search.db$s" /tmp/ze-restore-test/; done
+   for s in -wal -shm; do if [ -f "$PWD/backups/ze-YYYY-MM-DD/ze-search.db$s" ]; then cp -a "$PWD/backups/ze-YYYY-MM-DD/ze-search.db$s" /tmp/ze-restore-test/; fi; done
    chown -R 65532:65532 /tmp/ze-restore-test
-   docker run --rm -p 127.0.0.1:18080:8080 \
+
+   # Option A — direct local loopback test without a TLS proxy (Linux):
+   docker run --rm --network host \
      -e ZE_AUTH=key \
-     -e ZE_LISTEN=0.0.0.0:8080 \
-     -e ZE_PUBLIC_URL=https://search.example.com \
+     -e ZE_LISTEN=127.0.0.1:18080 \
+     -e ZE_PUBLIC_URL=http://127.0.0.1:18080 \
+     -e ZE_ALLOW_INSECURE_HTTP=1 \
      -e ZE_SECRET_KEY="$ZE_SECRET_KEY" \
      -v /tmp/ze-restore-test:/data \
      ghcr.io/idioticremi/ze-search:latest
    ```
-   For a local loopback HTTP smoke test without a reverse proxy, run on `--network host` (Linux) with `-e ZE_LISTEN=127.0.0.1:18080 -e ZE_PUBLIC_URL=http://127.0.0.1:18080 -e ZE_ALLOW_INSECURE_HTTP=1`.
-   Verify you can sign in with your account key, see your preferences, lenses, rules, tags and bangs, and sign in to `/manage` with your management key. Only after verifying the restored copy should you remove the pre-upgrade `none`-mode backup (and `ZE_LEGACY_SECRET_KEY` if used).
+   Open `http://127.0.0.1:18080` and verify you can sign in with your account key, see your preferences, lenses, rules, tags and bangs, and sign in to `/manage` with your management key. (If you prefer to verify behind your HTTPS reverse proxy instead, publish `-p 127.0.0.1:18080:8080` with `-e ZE_LISTEN=0.0.0.0:8080 -e ZE_PUBLIC_URL=https://<staging-host>`, omit `ZE_ALLOW_INSECURE_HTTP`, and browse via your TLS proxy forwarding to `127.0.0.1:18080`.) Only after verifying the restored copy should you remove the pre-upgrade `none`-mode backup (and `ZE_LEGACY_SECRET_KEY` if used).

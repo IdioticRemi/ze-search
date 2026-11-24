@@ -96,12 +96,14 @@ func (s *Server) clientIP(r *http.Request) string {
 	if err != nil {
 		return host
 	}
+	remoteAddr = remoteAddr.Unmap()
 	isTrusted := func(a netip.Addr) bool {
 		if s.cfg == nil {
 			return false
 		}
+		u := a.Unmap()
 		for _, pfx := range s.cfg.TrustedProxies {
-			if pfx.Contains(a) {
+			if pfx.Contains(u) || pfx.Contains(a) {
 				return true
 			}
 		}
@@ -110,15 +112,20 @@ func (s *Server) clientIP(r *http.Request) string {
 	if !isTrusted(remoteAddr) {
 		return remoteAddr.String()
 	}
-	// Walk X-Forwarded-For right-to-left skipping configured trusted proxies.
-	xff := r.Header.Get("X-Forwarded-For")
+	// Join all X-Forwarded-For header occurrences so proxies that append a new
+	// header field cannot be spoofed by an attacker-supplied earlier header.
+	xff := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
 	parts := strings.Split(xff, ",")
 	for i := len(parts) - 1; i >= 0; i-- {
 		cand := strings.TrimSpace(parts[i])
+		if cand == "" {
+			continue
+		}
 		addr, err := netip.ParseAddr(cand)
 		if err != nil {
 			break
 		}
+		addr = addr.Unmap()
 		if !isTrusted(addr) {
 			return addr.String()
 		}
@@ -262,6 +269,15 @@ func (s *Server) optionalProfile(r *http.Request) (principal, bool) {
 	return principal{userID: sess.UserID, profileID: sess.ProfileID}, true
 }
 
+func isAllowedFetchSite(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+		return true
+	default:
+		return false
+	}
+}
+
 // requireProfile enforces a valid profile session in key mode, blocks
 // cross-site top-level GET navigations from triggering outbound work, and
 // enforces the X-Ze-Profile stale-tab precondition (required on all mutations).
@@ -274,9 +290,7 @@ func (s *Server) requireProfile(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		switch r.Header.Get("Sec-Fetch-Site") {
-		case "", "same-origin", "none":
-		default:
+		if !isAllowedFetchSite(r) {
 			writeError(w, http.StatusForbidden, "cross_origin", "cross-origin request rejected")
 			return
 		}

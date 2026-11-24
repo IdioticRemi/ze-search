@@ -145,11 +145,13 @@ export function useAuthCoordinator(enabled: boolean) {
     const resync = (wipeFirst: boolean) => {
       if (wipeFirst) {
         clearProfileClientState(qc, false);
-        // Immediately suspend authenticated views while the new session is fetched
-        // so a stale page cannot remain interactive while X-Ze-Profile is cleared.
-        qc.removeQueries({ queryKey: authSessionQuery.queryKey });
+        // resetQueries synchronously resets status to "pending" (data: undefined),
+        // notifies active useAuthSession() observers so authenticated views unmount
+        // immediately, and triggers a fresh /api/auth/session fetch.
+        void qc.resetQueries({ queryKey: authSessionQuery.queryKey });
+      } else {
+        void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
       }
-      void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
     };
     const unsubInvalid = onAuthInvalidated(() => resync(true));
     const ch = authChannel();

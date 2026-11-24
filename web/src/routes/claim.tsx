@@ -11,6 +11,7 @@ import {
   captureClaimToken,
   clearCapturedClaim,
   clearProfileClientState,
+  onAuthReset,
   useAuthSession,
 } from "../lib/auth";
 
@@ -66,13 +67,24 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const [loadingPreview, setLoadingPreview] = useState<boolean>(!!token);
   const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [issued, setIssued] = useState<IssuedKeyResponse | null>(null);
+  const [sessionChanged, setSessionChanged] = useState(false);
   const { session } = useAuthSession();
-  // Hide any issued-key screen immediately if another tab signs into a different profile.
-  const visibleIssued =
-    issued &&
-    !(session?.authenticated && session.profileId && session.profileId !== issued.profileId)
-      ? issued
-      : null;
+
+  useEffect(() => {
+    return onAuthReset(() => {
+      setIssued(null);
+      setPreview(null);
+      setSessionChanged(true);
+    });
+  }, []);
+
+  // Hide any issued-key or preview state immediately if another tab signs out,
+  // deletes this profile, or switches to a different profile.
+  const sessionMismatch = Boolean(
+    issued && session && (!session.authenticated || session.profileId !== issued.profileId),
+  );
+  const showSessionChanged = sessionChanged || sessionMismatch;
+  const visibleIssued = !showSessionChanged ? issued : null;
 
   useEffect(() => {
     document.title = copy.pageTitle;
@@ -110,9 +122,16 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
       try {
         const sess = await getAuthSession();
         applyAuthSession(qc, sess, true);
+        if (!sess.authenticated || sess.profileId !== res.profileId) {
+          setIssued(null);
+          setPreview(null);
+          setSessionChanged(true);
+          return;
+        }
       } catch {
         /* Ignore follow-up sync failure; cookie is already set. */
       }
+      setSessionChanged(false);
       setIssued(res);
     },
   });
@@ -124,7 +143,21 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
           <Logo size="lg" wordmark="always" />
         </div>
 
-        {visibleIssued ? (
+        {showSessionChanged ? (
+          <div className="space-y-4 rounded-2xl border border-line bg-surface p-5 sm:p-6">
+            <h1 className="text-base font-semibold text-fg">Session changed</h1>
+            <p className="text-sm text-muted">
+              This browser&apos;s session was signed out or switched in another tab.
+            </p>
+            <Link
+              to="/"
+              onClick={clearCapturedClaim}
+              className="inline-flex h-10 items-center rounded-xl bg-fg px-4 text-sm font-medium text-bg pointer-coarse:min-h-11"
+            >
+              Back to home
+            </Link>
+          </div>
+        ) : visibleIssued ? (
           <IssuedKeyCard
             issued={visibleIssued}
             title={copy.issuedTitle}

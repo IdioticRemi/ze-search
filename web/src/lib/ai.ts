@@ -140,45 +140,56 @@ export function useAIAnswer(
     };
     const handleEvent = (eventName: string, raw: string) => {
       if (settled) return;
-      if (eventName === "meta") {
-        meta = JSON.parse(raw) as AIAnswerMeta;
-        show();
-      } else if (eventName === "status") {
-        const st = JSON.parse(raw) as AIAnswerStatus;
-        pages = st.read
-          ? st.read.length
-            ? { read: st.read }
-            : { unreadable: true }
-          : { reading: st.reading ?? 0 };
-        show();
-      } else if (eventName === "delta") {
-        text += (JSON.parse(raw) as AIAnswerDelta).text;
-        show();
-      } else if (eventName === "done") {
-        settled = true;
-        deepActive.current = null;
-        deepFrom.current = null;
-        closeStream();
-        if (!meta || epoch !== getAuthEpoch()) return;
-        const done: AnswerState =
-          from && pages.unreadable
-            ? { ...from, unreadable: true }
-            : { status: "done", meta, text, ...pages };
-        qc.setQueryData(cacheKey, done);
-        setState(done);
-      } else if (eventName === "error") {
-        settled = true;
-        deepActive.current = null;
-        deepFrom.current = null;
-        closeStream();
-        let message = "The AI answer couldn't be loaded.";
-        if (raw) {
-          try {
-            message = (JSON.parse(raw) as AIAnswerError).message;
-          } catch {
-            // keep the generic message
+      try {
+        if (eventName === "meta") {
+          meta = JSON.parse(raw) as AIAnswerMeta;
+          show();
+        } else if (eventName === "status") {
+          const st = JSON.parse(raw) as AIAnswerStatus;
+          pages = st.read
+            ? st.read.length
+              ? { read: st.read }
+              : { unreadable: true }
+            : { reading: st.reading ?? 0 };
+          show();
+        } else if (eventName === "delta") {
+          text += (JSON.parse(raw) as AIAnswerDelta).text;
+          show();
+        } else if (eventName === "done") {
+          settled = true;
+          deepActive.current = null;
+          deepFrom.current = null;
+          closeStream();
+          if (!meta || epoch !== getAuthEpoch()) return;
+          const done: AnswerState =
+            from && pages.unreadable
+              ? { ...from, unreadable: true }
+              : { status: "done", meta, text, ...pages };
+          qc.setQueryData(cacheKey, done);
+          setState(done);
+        } else if (eventName === "error") {
+          settled = true;
+          deepActive.current = null;
+          deepFrom.current = null;
+          closeStream();
+          let message = "The AI answer couldn't be loaded.";
+          if (raw) {
+            try {
+              message = (JSON.parse(raw) as AIAnswerError).message;
+            } catch {
+              // keep the generic message
+            }
           }
+          setState(
+            from ? { ...from, deepError: message } : { status: "error", meta, text, message },
+          );
         }
+      } catch {
+        settled = true;
+        deepActive.current = null;
+        deepFrom.current = null;
+        closeStream();
+        const message = "The AI answer couldn't be read.";
         setState(from ? { ...from, deepError: message } : { status: "error", meta, text, message });
       }
     };

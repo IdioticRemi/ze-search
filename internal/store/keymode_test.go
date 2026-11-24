@@ -3,11 +3,13 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -369,6 +371,120 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if fileExists(filepath.Join(dir, dbFilename+"-wal")) || fileExists(filepath.Join(dir, dbFilename+"-shm")) {
 			t.Fatal("failed preflight created WAL/SHM sidecars!")
 		}
+	})
+
+	t.Run("wrong key preflight with WAL and missing SHM does not touch ZE_DATA_DIR", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		box, _ := secrets.New("legacy-key-16-chars!!")
+		sealedAI, _ := box.Seal("ai.apiKey", []byte("sk-wal-test"))
+		// Disable automatic WAL checkpointing so uncheckpointed frames remain in -wal.
+		if _, err := legacy.db.ExecContext(ctx, `PRAGMA wal_autocheckpoint = 0`); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.SetSetting(ctx, "ai", map[string]any{"enabled": true, "baseUrl": "https://ai.example/v1", "model": "m", "apiKeySealed": sealedAI}); err != nil {
+			t.Fatal(err)
+		}
+		// Copy db + wal to a fresh volume WITHOUT -shm (simulating a crash/backup with WAL only).
+		walDir := t.TempDir()
+		if err := copyFile(filepath.Join(dir, dbFilename), filepath.Join(walDir, dbFilename)); err != nil {
+			t.Fatal(err)
+		}
+		if !fileExists(filepath.Join(dir, dbFilename+"-wal")) {
+			t.Fatal("expected legacy -wal file to exist")
+		}
+		if err := copyFile(filepath.Join(dir, dbFilename+"-wal"), filepath.Join(walDir, dbFilename+"-wal")); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+
+		dbBefore, _ := os.ReadFile(filepath.Join(walDir, dbFilename))
+		walBefore, _ := os.ReadFile(filepath.Join(walDir, dbFilename+"-wal"))
+
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: walDir, SecretKey: testMasterKey}); !errors.Is(err, ErrWrongSecretKey) {
+			t.Fatalf("wrong secret with WAL-only = %v, want ErrWrongSecretKey", err)
+		}
+		if fileExists(filepath.Join(walDir, dbFilename+"-shm")) {
+			t.Fatal("wrong-key preflight created -shm sidecar in ZE_DATA_DIR!")
+		}
+		dbAfter, _ := os.ReadFile(filepath.Join(walDir, dbFilename))
+		walAfter, _ := os.ReadFile(filepath.Join(walDir, dbFilename+"-wal"))
+		if !bytes.Equal(dbBefore, dbAfter) || !bytes.Equal(walBefore, walAfter) {
+			t.Fatal("wrong-key preflight modified legacy db or -wal bytes!")
+		}
+	})
+
+	t.Run("SQLITE_BUSY from external writer maps to ErrUpgradeInProgress", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		legacy.Close()
+
+		// Simulate an un-upgraded binary holding a SQLite write transaction without ze-search.data.lock.
+		extDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, dbFilename)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer extDB.Close()
+		conn, err := extDB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = conn.ExecContext(context.Background(), `ROLLBACK`) }()
+
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey}); !errors.Is(err, ErrUpgradeInProgress) {
+			t.Fatalf("cutover against locked SQLite writer = %v, want ErrUpgradeInProgress", err)
+		}
+	})
+
+	t.Run("ready artifact preserved on verification failure and abandoned staging cleaned on none rollback", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		if err := legacy.UpsertBang(ctx, OwnerID, api.BangInput{Trigger: "roll", Name: "Roll", URL: "https://roll.example/?q={q}"}); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+
+		// Abandoned Phase 1 staging file must NOT block rolling back to ZE_AUTH=none.
+		if err := os.WriteFile(filepath.Join(dir, stagingFilename), []byte("partial-staging"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		noneAgain, err := Open(ctx, dir)
+		if err != nil {
+			t.Fatalf("rollback to none after Phase 1 crash failed: %v", err)
+		}
+		noneAgain.Close()
+		if fileExists(filepath.Join(dir, stagingFilename)) {
+			t.Fatal("expected abandoned staging file to be cleaned on none-mode open")
+		}
+
+		// Convert cleanly, then simulate a Phase 2 crash by moving db to .ready.
+		st, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+		readyPath := filepath.Join(dir, readyFilename)
+		if err := os.Rename(filepath.Join(dir, dbFilename), readyPath); err != nil {
+			t.Fatal(err)
+		}
+		// Wrong key during Phase 2 resume must fail with actionable guidance AND keep .ready intact!
+		_, _, err = OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testWrongKey})
+		if !errors.Is(err, ErrWrongSecretKey) || !strings.Contains(err.Error(), readyFilename) {
+			t.Fatalf("Phase 2 wrong-key error = %v, want ErrWrongSecretKey mentioning %s", err, readyFilename)
+		}
+		if !fileExists(readyPath) {
+			t.Fatal("Phase 2 verification failure deleted ze-search.db.ready!")
+		}
+		// Retrying with the right key resumes cleanly.
+		resumed, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
+		if err != nil {
+			t.Fatalf("Phase 2 retry with right key failed: %v", err)
+		}
+		resumed.Close()
 	})
 
 	t.Run("legacy volume without tag tables and with pretty-printed provider JSON migrates cleanly", func(t *testing.T) {

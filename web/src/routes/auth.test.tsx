@@ -13,6 +13,7 @@ import {
   parsePastedClaimInput,
   safeReturnPath,
   setPendingRotatedKey,
+  useAuthCoordinator,
 } from "../lib/auth";
 import {
   ApiError,
@@ -29,18 +30,22 @@ import {
   rotateProfileKey,
   setActiveProfileHeader,
 } from "../lib/api";
+import { RootLayout } from "../components/root-layout";
 import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
 import { AccessPage } from "./access";
 import { ClaimPage } from "./claim";
 import { ManagePage } from "./manage";
 import { SettingsPage } from "./settings";
 
-const navMock = vi.hoisted(() => ({ navigate: vi.fn() }));
+const navMock = vi.hoisted(() => ({ navigate: vi.fn(), pathname: "/" }));
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navMock.navigate,
   useCanGoBack: () => false,
   useRouter: () => ({ history: { back: vi.fn() } }),
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string } }) => unknown }) =>
+    select({ location: { pathname: navMock.pathname } }),
+  Outlet: () => <div data-testid="outlet">OutletView</div>,
   Link: ({
     children,
     to = "/",
@@ -356,7 +361,7 @@ describe("Personal Settings vs /manage boundary", () => {
     );
   });
 
-  test("stale queued prefs write cannot overwrite Profile B or re-populate Profile A cache", async () => {
+  test("queued Profile A prefs edit cannot steal Profile B header when B also queues a save", async () => {
     setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
     qc.setQueryData(prefsQuery.queryKey, {
       ...DEFAULT_PREFS,
@@ -364,14 +369,20 @@ describe("Personal Settings vs /manage boundary", () => {
     });
 
     let rejectFirst!: (err: unknown) => void;
-    vi.mocked(putPrefs).mockImplementationOnce(
-      () =>
-        new Promise((_res, rej) => {
-          rejectFirst = rej;
-        }),
-    );
+    vi.mocked(putPrefs)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            rejectFirst = rej;
+          }),
+      )
+      .mockImplementationOnce((payload) => Promise.resolve({ ...DEFAULT_PREFS, ...payload }));
 
-    let mutatePrefs!: (patch: { openInNewTab?: boolean; favicons?: boolean }) => void;
+    let mutatePrefs!: (patch: {
+      openInNewTab?: boolean;
+      favicons?: boolean;
+      safeSearch?: 0 | 1 | 2;
+    }) => void;
     function Harness() {
       const m = useUpdatePrefs();
       mutatePrefs = m.mutate;
@@ -386,27 +397,189 @@ describe("Personal Settings vs /manage boundary", () => {
       );
     });
 
-    // Queue two edits under Profile A.
+    // Queue two edits under Profile A (first is in flight, second queued).
     await act(async () => {
       mutatePrefs({ openInNewTab: true });
       mutatePrefs({ favicons: false });
     });
 
-    // Switch browser to Profile B before either resolves.
+    // Switch browser to Profile B and queue a B edit BEFORE Profile A's first save settles.
     clearProfileClientState(qc, false);
     setActiveProfileHeader("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    qc.setQueryData(prefsQuery.queryKey, {
+      ...DEFAULT_PREFS,
+      homeArea: { label: "HomeB", lat: 48, lon: 2, countryCode: "fr" },
+    });
+    await act(async () => {
+      mutatePrefs({ safeSearch: 2 });
+    });
 
-    // First mutation rejects with 409 profile_mismatch.
+    // Profile A's first save now rejects with 409.
     await act(async () => {
       rejectFirst(new ApiError(409, "profile_mismatch", "profile switched"));
     });
     await flush();
+    await flush();
 
-    // Second queued mutation MUST NOT call putPrefs under Profile B, and Profile A's
-    // confirmed prefs MUST NOT be written back into the wiped cache!
-    expect(putPrefs).toHaveBeenCalledTimes(1);
-    expect(putPrefs).toHaveBeenCalledWith(expect.anything(), "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
-    expect(qc.getQueryData(prefsQuery.queryKey)).toBeUndefined();
+    // Exact 2 putPrefs calls: A's first (in-flight) and B's save. A's queued second edit
+    // MUST NEVER send A's patch/homeArea under Profile B's header!
+    expect(putPrefs).toHaveBeenCalledTimes(2);
+    expect(putPrefs).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        homeArea: { label: "SecretA", lat: 50, lon: 4, countryCode: "be" },
+      }),
+      "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    expect(putPrefs).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        safeSearch: 2,
+        favicons: true,
+        homeArea: { label: "HomeB", lat: 48, lon: 2, countryCode: "fr" },
+      }),
+      "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+  });
+
+  test("useAuthCoordinator resetQueries immediately unmounts Profile A and refetches session", async () => {
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+
+    function CoordinatorAndSettings() {
+      useAuthCoordinator(true);
+      return <SettingsPage />;
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <CoordinatorAndSettings />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(container.textContent).toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    // Simulate cross-tab sign-out / 401 invalidation with a pending refetch so we verify
+    // BOTH synchronous unmount of Profile A AND an actual /api/auth/session refetch!
+    let resolveNextSession!: (v: { authMode: "key"; authenticated: false }) => void;
+    vi.mocked(getAuthSession).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveNextSession = res;
+        }),
+    );
+
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "ze.auth.ping", newValue: "2" }));
+    });
+    await flush();
+
+    // Profile A must already be unmounted while session refetch is in flight.
+    expect(container.textContent).not.toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    expect(getAuthSession).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveNextSession({ authMode: "key", authenticated: false });
+    });
+    await flush();
+    expect(container.textContent).toContain("Private search profiles");
+  });
+
+  test("RootLayout RotatedKeyScreen keeps session observer mounted and clears key on cross-tab Profile B sign-in", async () => {
+    navMock.pathname = "/settings";
+    const newKey = "R".repeat(43);
+    setPendingRotatedKey({
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      accountKey: newKey,
+    });
+    vi.mocked(getAuthSession).mockResolvedValueOnce({ authMode: "key", authenticated: false });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <RootLayout />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(container.textContent).toContain("Account key replaced");
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      newKey,
+    );
+
+    // Another tab signs in as Profile B and triggers cross-tab invalidation (storage ping).
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "ze.auth.ping", newValue: "1" }));
+    });
+    await flush();
+    await flush();
+
+    expect(getAuthSession).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain(newKey);
+    expect(container.textContent).toContain("OutletView");
+  });
+
+  test("ClaimPage clears issued key and stale preview on cross-tab sign-out or profile switch", async () => {
+    const issuedKey = "C".repeat(43);
+    window.history.replaceState(null, "", "/claim#t=claimtok-switch");
+    vi.mocked(getAuthSession).mockResolvedValue({ authMode: "key", authenticated: false });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "owner_claim",
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      expiresAt: "2026-11-24T00:00:00Z",
+    });
+    vi.mocked(redeemClaim).mockResolvedValueOnce({
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      accountKey: issuedKey,
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="owner_claim" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    // After redeem, getAuthSession returns the newly claimed Profile A.
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    const btn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Claim profile"),
+    )!;
+    await act(async () => {
+      btn.click();
+    });
+    await flush();
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      issuedKey,
+    );
+
+    // Tab 2 signs out (or switches to Profile B) -> clearProfileClientState fires onAuthReset!
+    await act(async () => {
+      clearProfileClientState(qc, false);
+    });
+    await flush();
+
+    // Must hide Profile A's key AND must NOT fall back to Profile A's stale preview/profileId.
+    expect(container.textContent).not.toContain(issuedKey);
+    expect(container.textContent).not.toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    expect(container.textContent).toContain("Session changed");
   });
 
   test("fetchSearch discards cross-profile or stale-401 __zeBoot responses", async () => {

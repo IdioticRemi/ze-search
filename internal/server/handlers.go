@@ -38,6 +38,14 @@ func (s *Server) principalScope(r *http.Request) string { return s.principal(r).
 // GET /search?q=... — address-bar entry point: bangs redirect immediately when
 // authenticated; everything else gets the SPA shell.
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
+	if s.keyMode() && !isAllowedFetchSite(r) {
+		// Reject cross-site top-level GETs to /search so external pages cannot
+		// trigger private custom bang redirects or same-origin #ze-boot search/AI
+		// prefetches using a SameSite=Lax profile cookie.
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
 	p, ok := s.optionalProfile(r)
 	if !ok {
 		// Unauthenticated in key mode: never resolve bangs or touch user data.
@@ -243,12 +251,19 @@ func writeSearchError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, "no_providers", "no search provider is configured")
 	case errors.Is(err, context.Canceled):
 		// client went away
+	case errors.Is(err, context.DeadlineExceeded):
+		slog.Warn("search failed", "reason", "deadline_exceeded")
+		writeError(w, http.StatusGatewayTimeout, "timeout", "search timed out")
 	case errors.Is(err, search.ErrAllFailed):
 		// Never log raw err: upstream errors must not echo provider hosts or queries.
 		slog.Warn("search failed", "reason", "all_providers_failed")
 		writeError(w, http.StatusBadGateway, "upstream_unavailable", "search providers are not responding")
 	default:
-		slog.Error("search failed", "reason", "internal")
+		reason := "internal"
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidCredential) {
+			reason = "store_error"
+		}
+		slog.Error("search failed", "reason", reason)
 		writeError(w, http.StatusInternalServerError, "internal", "could not complete search")
 	}
 }
@@ -363,23 +378,25 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	list := []string{}
-	p, ok := s.optionalProfile(r)
-	if ok {
-		prefs, err := s.store.Prefs(r.Context(), p.userID)
-		if err == nil {
-			t := strings.TrimSpace(q)
-			if strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
-				// In key mode, honor prefs.Suggestions for bang completion too;
-				// in none mode preserve local bang completion regardless.
-				if !s.keyMode() || prefs.Suggestions {
-					userBangs, _ := s.store.Bangs(r.Context(), p.userID)
-					for _, b := range s.bangs.Suggest(t, userBangs, 8) {
-						list = append(list, "!"+b.Trigger)
+	if !s.keyMode() || isAllowedFetchSite(r) {
+		p, ok := s.optionalProfile(r)
+		if ok {
+			prefs, err := s.store.Prefs(r.Context(), p.userID)
+			if err == nil {
+				t := strings.TrimSpace(q)
+				if strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
+					// In key mode, honor prefs.Suggestions for bang completion too;
+					// in none mode preserve local bang completion regardless.
+					if !s.keyMode() || prefs.Suggestions {
+						userBangs, _ := s.store.Bangs(r.Context(), p.userID)
+						for _, b := range s.bangs.Suggest(t, userBangs, 8) {
+							list = append(list, "!"+b.Trigger)
+						}
 					}
-				}
-			} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions {
-				if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
-					list = got
+				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions {
+					if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
+						list = got
+					}
 				}
 			}
 		}

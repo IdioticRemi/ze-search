@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -87,12 +90,12 @@ func openSQLite(ctx context.Context, path string) (*sql.DB, error) {
 }
 
 func openSQLiteReadOnly(ctx context.Context, path string) (*sql.DB, error) {
-	// When no -wal/-shm sidecars exist, immutable=1 prevents SQLite from
+	// When no -wal/-shm/-journal sidecars exist, immutable=1 prevents SQLite from
 	// creating sidecars in a writable directory even on WAL-mode databases.
-	// When a -wal exists (unclean shutdown), omit immutable=1 so WAL frames
-	// are still read cleanly.
+	// When any sidecar exists (unclean shutdown), omit immutable=1 so WAL or
+	// hot-journal frames are still read cleanly.
 	dsn := "file:" + filepath.ToSlash(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
-	if !fileExists(path+"-wal") && !fileExists(path+"-shm") {
+	if !fileExists(path+"-wal") && !fileExists(path+"-shm") && !fileExists(path+"-journal") {
 		dsn += "&immutable=1"
 	}
 	db, err := sql.Open("sqlite", dsn)
@@ -104,6 +107,65 @@ func openSQLiteReadOnly(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open read-only %s: %w", path, err)
 	}
 	return db, nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// openSQLiteReadOnlyIsolated guarantees zero filesystem writes or sidecar
+// creation in the source directory (even when a -wal exists without -shm, or a
+// hot -journal is present) by staging a temporary copy when sidecars exist.
+func openSQLiteReadOnlyIsolated(ctx context.Context, path string) (*sql.DB, func(), error) {
+	if !fileExists(path+"-wal") && !fileExists(path+"-shm") && !fileExists(path+"-journal") {
+		db, err := openSQLiteReadOnly(ctx, path)
+		if err != nil {
+			return nil, nil, err
+		}
+		return db, func() { _ = db.Close() }, nil
+	}
+	tmpDir, err := os.MkdirTemp("", "ze-preflight-*")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create preflight temp dir: %w", err)
+	}
+	tmpDB := filepath.Join(tmpDir, filepath.Base(path))
+	if err := copyFile(path, tmpDB); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return nil, nil, fmt.Errorf("stage preflight db copy: %w", err)
+	}
+	// Copy db plus -wal/-journal into tmpDir; intentionally omit -shm because
+	// SQLite rebuilds the WAL index in tmpDir from -wal and a live writer holds
+	// mandatory byte-range locks on -shm on Windows.
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if fileExists(path + suffix) {
+			if err := copyFile(path+suffix, tmpDB+suffix); err != nil {
+				_ = os.RemoveAll(tmpDir)
+				return nil, nil, fmt.Errorf("stage preflight sidecar %s: %w", suffix, err)
+			}
+		}
+	}
+	db, err := openSQLiteReadOnly(ctx, tmpDB)
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return nil, nil, err
+	}
+	return db, func() {
+		_ = db.Close()
+		_ = os.RemoveAll(tmpDir)
+	}, nil
 }
 
 func runMigrations(ctx context.Context, db *sql.DB) error {
@@ -220,8 +282,13 @@ func checkNotConverted(ctx context.Context, dataDir string) error {
 			return ErrConvertedStore
 		}
 	}
-	if fileExists(filepath.Join(dataDir, stagingFilename)) {
-		return ErrUpgradeInProgress
+	// Open() already holds the shared OS data lock, so a live upgrade cannot be
+	// running here. Any leftover .staging file is an abandoned Phase 1 artifact
+	// whose legacy database is untouched; clean it so rollback to none succeeds.
+	if staging := filepath.Join(dataDir, stagingFilename); fileExists(staging) {
+		if err := removeDBAndSidecars(staging); err != nil {
+			return fmt.Errorf("clean abandoned staging artifact: %w", err)
+		}
 	}
 	return nil
 }
@@ -292,9 +359,9 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 	// readyPath is only created via atomic rename after checkpoint + fsync.
 	if fileExists(readyPath) {
 		if err := verifyConvertedFile(ctx, readyPath, keyring); err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("verify ready cutover database (restore from backup or remove %s to retry from backup): %w", readyFilename, err)
 		}
-		if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath); err != nil {
+		if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath, nil); err != nil {
 			return nil, nil, fmt.Errorf("resume cutover: %w", err)
 		}
 		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
@@ -360,14 +427,15 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 }
 
 func tryOpenConverted(ctx context.Context, dbPath string, keyring *secrets.Keyring, nowFn func() time.Time) (*Store, bool, error) {
-	// Verify mode and master sentinel strictly read-only first so a wrong
-	// ZE_SECRET_KEY or legacy DB never triggers WAL creation or header writes.
-	ro, err := openSQLiteReadOnly(ctx, dbPath)
+	// Verify mode and master sentinel strictly read-only without mutating
+	// ZE_DATA_DIR (even when -wal exists without -shm) so a wrong ZE_SECRET_KEY
+	// or legacy DB never triggers WAL/SHM creation or header writes.
+	ro, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath)
 	if err != nil {
 		return nil, false, err
 	}
 	meta, exists, err := readMetaMap(ctx, ro)
-	ro.Close()
+	cleanup()
 	if err != nil {
 		return nil, false, err
 	}
@@ -413,13 +481,20 @@ func verifyConvertedFile(ctx context.Context, path string, keyring *secrets.Keyr
 	return nil
 }
 
-func commitReadyFile(dbPath, readyPath, legacyCleanupPath string) error {
+func commitReadyFile(dbPath, readyPath, legacyCleanupPath string, releaseLegacyLock func()) error {
 	dir := filepath.Dir(dbPath)
 	if err := syncFile(readyPath); err != nil {
 		return fmt.Errorf("fsync ready db: %w", err)
 	}
 	if err := syncDir(dir); err != nil {
 		return fmt.Errorf("fsync data dir before swap: %w", err)
+	}
+	// On Windows, open handles block renaming dbPath, so release the legacy
+	// exclusive lock immediately before moving dbPath aside. On Unix/Linux, keep
+	// the exclusive lock held across both renames so an un-upgraded binary cannot
+	// commit writes into dbPath before replacement.
+	if runtime.GOOS == "windows" && releaseLegacyLock != nil {
+		releaseLegacyLock()
 	}
 	if fileExists(dbPath) {
 		if err := removeDBAndSidecars(legacyCleanupPath); err != nil {
@@ -439,6 +514,9 @@ func commitReadyFile(dbPath, readyPath, legacyCleanupPath string) error {
 	}
 	if err := syncDir(dir); err != nil {
 		return fmt.Errorf("fsync data dir after activation: %w", err)
+	}
+	if releaseLegacyLock != nil {
+		releaseLegacyLock()
 	}
 	if err := removeSQLiteSidecars(readyPath); err != nil {
 		return fmt.Errorf("remove ready sidecars: %w", err)
@@ -562,48 +640,101 @@ type legacyAISettings struct {
 	ReadPages    bool   `json:"readPages,omitempty"`
 }
 
-func preflightReadLegacy(ctx context.Context, dbPath string, opts KeyModeOptions, exclusive bool) (*legacySnapshot, error) {
-	// Phase 0 opens strictly read-only so a wrong/missing ZE_SECRET_KEY never
-	// modifies legacy files. Phase 1 re-reads under BEGIN EXCLUSIVE so even a
-	// pre-upgrade binary that does not honor ze-search.data.lock cannot race
-	// the snapshot with concurrent writes.
-	var (
-		rawDB *sql.DB
-		err   error
-	)
-	if exclusive {
-		dsn := "file:" + filepath.ToSlash(dbPath) + "?_pragma=busy_timeout(100)"
-		rawDB, err = sql.Open("sqlite", dsn)
-		if err == nil {
-			err = rawDB.PingContext(ctx)
+// preflightVerifyLegacyKey validates ZE_SECRET_KEY / ZE_LEGACY_SECRET_KEY
+// against any legacy sealed AI key without creating sidecars or modifying a
+// single byte in ZE_DATA_DIR (even when -wal exists without -shm).
+func preflightVerifyLegacyKey(ctx context.Context, dbPath string, opts KeyModeOptions) error {
+	db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	var found string
+	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='app_settings'`).Scan(&found); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
 		}
-	} else {
-		rawDB, err = openSQLiteReadOnly(ctx, dbPath)
+		return err
+	}
+	var raw string
+	err = db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = 'ai'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
 	}
 	if err != nil {
-		if rawDB != nil {
-			rawDB.Close()
-		}
-		return nil, err
+		return fmt.Errorf("read legacy ai settings: %w", err)
 	}
-	defer rawDB.Close()
+	var aiCfg legacyAISettings
+	if err := json.Unmarshal([]byte(raw), &aiCfg); err != nil {
+		return fmt.Errorf("parse legacy ai settings: %w", err)
+	}
+	if aiCfg.APIKeySealed != "" {
+		if _, err := decryptLegacyAIKey(aiCfg.APIKeySealed, opts.SecretKey, opts.LegacySecretKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
+func isSQLiteBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
+}
+
+// lockAndReadLegacy acquires an exclusive SQLite lock on the legacy DB, reads
+// a consistent snapshot, and returns a release callback so the caller can hold
+// the lock across staging, validation, and (on Unix) atomic cutover swap.
+func lockAndReadLegacy(ctx context.Context, dbPath string, opts KeyModeOptions) (*legacySnapshot, func(), error) {
+	dsn := "file:" + filepath.ToSlash(dbPath) + "?_pragma=busy_timeout(100)"
+	rawDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := rawDB.PingContext(ctx); err != nil {
+		rawDB.Close()
+		return nil, nil, err
+	}
 	db, err := rawDB.Conn(ctx)
 	if err != nil {
-		return nil, err
+		rawDB.Close()
+		return nil, nil, err
 	}
-	defer db.Close()
-	beginSQL := `BEGIN DEFERRED`
-	if exclusive {
-		beginSQL = `BEGIN EXCLUSIVE`
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_, _ = db.ExecContext(context.Background(), `ROLLBACK`)
+			_ = db.Close()
+			_ = rawDB.Close()
+		})
 	}
-	if _, err := db.ExecContext(ctx, beginSQL); err != nil {
-		if exclusive && strings.Contains(err.Error(), "SQLITE_BUSY") {
-			return nil, ErrUpgradeInProgress
+	if _, err := db.ExecContext(ctx, `PRAGMA locking_mode = EXCLUSIVE`); err != nil {
+		release()
+		if isSQLiteBusy(err) {
+			return nil, nil, ErrUpgradeInProgress
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	defer func() { _, _ = db.ExecContext(context.Background(), `ROLLBACK`) }()
+	if _, err := db.ExecContext(ctx, `BEGIN EXCLUSIVE`); err != nil {
+		release()
+		if isSQLiteBusy(err) {
+			return nil, nil, ErrUpgradeInProgress
+		}
+		return nil, nil, err
+	}
+
+	snap, err := readLegacySnapshot(ctx, db, opts)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return snap, release, nil
+}
+
+func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) (*legacySnapshot, error) {
 
 	hasTable := func(name string) bool {
 		var found string
@@ -830,17 +961,19 @@ func decryptLegacyAIKey(sealed, masterSecret, legacySecret string) (string, erro
 }
 
 func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacyCleanupPath string, keyring *secrets.Keyring, opts KeyModeOptions, nowFn func() time.Time) (*BootstrapResult, error) {
-	// Phase 0: read-only preflight validates ZE_SECRET_KEY / ZE_LEGACY_SECRET_KEY
-	// before acquiring any write lock or modifying legacy files.
-	if _, err := preflightReadLegacy(ctx, dbPath, opts, false); err != nil {
+	// Phase 0: read-only isolated preflight validates ZE_SECRET_KEY /
+	// ZE_LEGACY_SECRET_KEY without creating sidecars or mutating ZE_DATA_DIR.
+	if err := preflightVerifyLegacyKey(ctx, dbPath, opts); err != nil {
 		return nil, err
 	}
-	// Phase 1a: take an exclusive SQLite snapshot so even an un-upgraded legacy
-	// binary that does not check ze-search.data.lock cannot race writes.
-	snap, err := preflightReadLegacy(ctx, dbPath, opts, true)
+	// Phase 1a: acquire an exclusive SQLite lock on the legacy DB and hold it
+	// across staging, validation, and (on Unix) atomic cutover swap so even an
+	// un-upgraded binary that ignores ze-search.data.lock cannot commit writes.
+	snap, releaseLegacyLock, err := lockAndReadLegacy(ctx, dbPath, opts)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseLegacyLock()
 
 	// Phase 1: build clean encrypted replacement in stagingPath (never touches legacy tables).
 	db, err := openSQLite(ctx, stagingPath)
@@ -1018,11 +1151,12 @@ func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacy
 		return nil, fmt.Errorf("checkpoint staging db: %w", err)
 	}
 
-	// Phase 2: commit & remove legacy DB/WAL/temp files.
+	// Phase 2: commit & remove legacy DB/WAL/temp files while holding the legacy
+	// exclusive lock across the swap on Unix (and releasing just before rename on Windows).
 	if err := os.Rename(stagingPath, readyPath); err != nil {
 		return nil, fmt.Errorf("mark staging ready: %w", err)
 	}
-	if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath); err != nil {
+	if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath, releaseLegacyLock); err != nil {
 		return nil, fmt.Errorf("commit cutover: %w", err)
 	}
 	return boot, nil

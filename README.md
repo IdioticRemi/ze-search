@@ -36,7 +36,7 @@ This stores providers in `./data` (`ZE_DATA_DIR`) on first start; afterwards the
 | `ZE_LEGACY_SECRET_KEY`        |                         | Optional pre-upgrade secret used once during `none` → `key` cutover when transitioning from a shorter/old key.   |
 | `ZE_ALLOW_INSECURE_HTTP`      | `false`                 | Loopback-only development exception allowing `http://localhost` or `http://127.0.0.1` in `key` mode.             |
 | `ZE_SUPPRESS_BOOTSTRAP_CLAIM` | `false`                 | In `key` mode, skip printing the initial 15-minute owner claim link to stdout (use CLI recovery instead).        |
-| `ZE_TRUSTED_PROXIES`          |                         | CIDRs allowed to set identity headers (for the future `proxy` auth mode).                                        |
+| `ZE_TRUSTED_PROXIES`          |                         | Comma-separated reverse-proxy CIDRs trusted for `X-Forwarded-For` per-client auth rate limiting (and future `proxy` auth mode). |
 
 Optional reputation lists (off by default):
 

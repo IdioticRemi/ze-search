@@ -144,9 +144,10 @@ jobs:
           [ "${#rkey}" = 43 ] && [ "$rkey" != "$mkey" ] || { echo "bad rotated management key"; exit 1; }
           # Restart must not re-print any claim link and must reject ZE_AUTH=none.
           docker rm -f ze-key
-          if docker run --rm -e ZE_AUTH=none -v "$kd:/data" "$TAG" >/dev/null 2>&1; then
+          if out=$(docker run --rm -e ZE_AUTH=none -v "$kd:/data" "$TAG" 2>&1); then
             echo "converted volume should reject ZE_AUTH=none"; exit 1
           fi
+          echo "$out" | grep -q "converted to ZE_AUTH=key" || { echo "unexpected ZE_AUTH=none refusal error: $out"; exit 1; }
           docker run -d --name ze-key2 -p 8081:8080 \
             -e ZE_AUTH=key \
             -e ZE_PUBLIC_URL=https://search.example \

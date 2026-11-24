@@ -159,6 +159,9 @@ type Change = {
   tag?: DomainTag;
   /** Set when the click didn't change what the result shows. */
   outcome?: string;
+  /** Bound synchronously when the mutation is queued so profile switches cannot retarget it. */
+  epoch: number;
+  profileId: string | null;
 };
 function tagNotice(change: Change) {
   const tag = change.tag ?? "";
@@ -194,11 +197,10 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
     activeVisit.current = visit.number;
     knownHidden.current = undefined;
   }, [visit.number]);
-  const pendingQueue = useRef<Array<{ epoch: number; profileId: string | null }>>([]);
   const mutation = useMutation({
+    scope: { id: "site-rules" },
     mutationFn: async (change: Change) => {
-      const entry = pendingQueue.current.shift();
-      if (!entry || entry.epoch !== getAuthEpoch()) {
+      if (change.epoch !== getAuthEpoch()) {
         throw new ApiError(409, "profile_mismatch", "profile changed before save could run");
       }
       if (change.tags !== undefined) {
@@ -207,22 +209,28 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           tags: change.tags,
           dismissed: change.dismissed ?? [],
         };
-        return withProfileHeader(entry.profileId, () => putDomainTags(body));
+        return withProfileHeader(change.profileId, () => putDomainTags(body));
       }
       if (change.action) {
         const body = { domain: domainInput(change.domain), action: change.action };
-        return withProfileHeader(entry.profileId, () => createDomainRule(body));
+        return withProfileHeader(change.profileId, () => createDomainRule(body));
       }
       if (change.previous) {
-        await withProfileHeader(entry.profileId, () => deleteDomainRule(change.previous!.id));
+        await withProfileHeader(change.profileId, () => deleteDomainRule(change.previous!.id));
       }
     },
     onMutate: async (change) => {
-      // Capture auth epoch and profile ID synchronously BEFORE any await so a
-      // profile switch during cancelQueries cannot contaminate Profile B.
-      const epoch = getAuthEpoch();
-      const profileId = getActiveProfileHeader();
-      pendingQueue.current.push({ epoch, profileId });
+      const epoch = change.epoch;
+      if (epoch !== getAuthEpoch()) {
+        return {
+          epoch,
+          aborted: true as const,
+          previousRules: [] as DomainRule[],
+          previousSites: [] as DomainTags[],
+          previousPage: undefined as ResultPages | undefined,
+          previousHidden: undefined as Map<unknown, Result[]> | undefined,
+        };
+      }
       await qc.cancelQueries({ queryKey: ["search"] });
       await qc.cancelQueries({ queryKey: ["paywall-checks"] });
       await qc.cancelQueries({ queryKey: domainRulesQuery.queryKey });
@@ -446,6 +454,8 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           searchKey,
           identity: searchIdentity,
           visit: visit.number,
+          epoch: getAuthEpoch(),
+          profileId: getActiveProfileHeader(),
         });
     },
     change: (host: string, action?: DomainAction) => {
@@ -460,6 +470,8 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           searchKey,
           identity: searchIdentity,
           visit: visit.number,
+          epoch: getAuthEpoch(),
+          profileId: getActiveProfileHeader(),
         });
     },
     notice: notice?.identity === searchIdentity ? notice : undefined,
@@ -479,6 +491,8 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           dismissed: change.previousDismissed,
           previousDismissed: change.dismissed,
           tag: change.tag,
+          epoch: getAuthEpoch(),
+          profileId: getActiveProfileHeader(),
         });
     },
   };
