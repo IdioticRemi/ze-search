@@ -58,6 +58,16 @@ export function getActiveProfileHeader(): string | null {
 }
 
 /**
+ * A full-page /search URL bound to the active profile with `_p`, so the server
+ * refuses it (303 to /) if another tab switched the cookie first.
+ */
+export function boundSearchURL(qs: string): string {
+  const params = new URLSearchParams(qs);
+  if (activeProfileHeader) params.set("_p", activeProfileHeader);
+  return `/search?${params.toString()}`;
+}
+
+/**
  * Synchronously pins X-Ze-Profile for the request initiated by `fn()` to the
  * profile captured when a mutation was enqueued, without changing API arity.
  */

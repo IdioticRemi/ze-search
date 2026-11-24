@@ -174,10 +174,17 @@ func sweepStalePreflightDirs(dataDir string) error {
 		}
 		return nil
 	}
-	if err := cleanDir(dataDir, legacyPreflightTempPrefix); err != nil {
+	tmp := os.TempDir()
+	sharedTmp := tmp != "" && filepath.Clean(tmp) == filepath.Clean(dataDir)
+	dataPrefix := legacyPreflightTempPrefix
+	if sharedTmp {
+		// ZE_DATA_DIR is the shared temp dir: other volumes' copies live here too.
+		dataPrefix = legacyPreflightPrefixFor(dataDir)
+	}
+	if err := cleanDir(dataDir, dataPrefix); err != nil {
 		return err
 	}
-	if tmp := os.TempDir(); tmp != "" && filepath.Clean(tmp) != filepath.Clean(dataDir) {
+	if tmp != "" && !sharedTmp {
 		if err := cleanDir(tmp, legacyPreflightPrefixFor(dataDir)); err != nil {
 			return err
 		}

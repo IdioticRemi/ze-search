@@ -44,8 +44,10 @@ export function AccessPage() {
     clearCapturedAccess();
     try {
       const sess = await getAuthSession();
+      // The exchange may already have set a new cookie: other tabs must drop the
+      // previous profile's state too, so these failure paths broadcast.
       if (!sess.authenticated || (expectedProfileId && sess.profileId !== expectedProfileId)) {
-        clearProfileClientState(qc, false);
+        clearProfileClientState(qc, true);
         setSwitching(false);
         setState({
           kind: "error",
@@ -56,7 +58,7 @@ export function AccessPage() {
       }
       applyAuthSession(qc, sess, true);
     } catch {
-      clearProfileClientState(qc, false);
+      clearProfileClientState(qc, true);
       setSwitching(false);
       setState({
         kind: "error",

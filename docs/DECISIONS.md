@@ -418,4 +418,9 @@ mode while preserving `ZE_AUTH=none` for unconverted single-owner volumes.
   one `__Host-ze_profile` cookie, so a delayed logout's `Set-Cookie` deletion
   could erase the cookie another tab just set for a different profile. The
   revoked cookie stays until it expires and only earns 401s; don't restore the
-  `Max-Age=-1` clear.
+  `Max-Age=-1` clear. The same applies to management logout.
+- **Cross-site `/search` navigations go home in key mode:** a link to
+  `/search?q=…` from another site (`Sec-Fetch-Site: cross-site`) is redirected
+  to `/` before any session, bang or boot-prefetch work, so other sites can't
+  run searches or custom-bang redirects with the Lax profile cookie. Shared
+  search links lose their query; we accept that over a confirmation screen.

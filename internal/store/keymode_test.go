@@ -899,6 +899,32 @@ func TestKeyModeProbeLockingAndPreflightSweep(t *testing.T) {
 		}
 	})
 
+	t.Run("sweep with ZE_DATA_DIR set to the shared temp dir spares other volumes' copies", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("TMPDIR", tmp)
+		t.Setenv("TMP", tmp)
+		t.Setenv("TEMP", tmp)
+		if filepath.Clean(os.TempDir()) != filepath.Clean(tmp) {
+			t.Skip("cannot redirect os.TempDir on this platform")
+		}
+		mine := filepath.Join(tmp, legacyPreflightPrefixFor(tmp)+"mine")
+		other := filepath.Join(tmp, legacyPreflightPrefixFor(filepath.Join(tmp, "other-volume"))+"other")
+		for _, d := range []string{mine, other} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := sweepStalePreflightDirs(tmp); err != nil {
+			t.Fatal(err)
+		}
+		if fileExists(mine) {
+			t.Fatal("own preflight copy in the shared temp dir must be swept")
+		}
+		if !fileExists(other) {
+			t.Fatal("another volume's preflight copy in the shared temp dir must not be swept")
+		}
+	})
+
 	t.Run("store.Open replays a hot rollback journal left by a DELETE-mode crash", func(t *testing.T) {
 		srcDir := t.TempDir()
 		legacy := open(t, srcDir)

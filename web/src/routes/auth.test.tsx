@@ -744,6 +744,29 @@ describe("Personal Settings vs /manage boundary", () => {
 
     expect(container.textContent).toContain("session changed before search could run");
     expect(navMock.navigate).not.toHaveBeenCalled();
+    expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
+  });
+
+  test("AccessPage tells other tabs to drop the old profile when the follow-up session check fails", async () => {
+    window.history.replaceState(null, "", "/access#k=secretkey&q=cats");
+    vi.mocked(exchangeAccessKey).mockResolvedValueOnce({
+      status: "authenticated",
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+    vi.mocked(getAuthSession).mockRejectedValueOnce(new ApiError(0, "network_error", "offline"));
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <AccessPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    expect(container.textContent).toContain("Could not verify the signed-in profile");
+    // The exchange already set B's cookie: a tab still showing A must be told.
+    expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
   });
 
   test("canceled authSessionQuery lookup cannot overwrite activeProfileHeader after resetQueries", async () => {

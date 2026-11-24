@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import type { DomainAction, DomainTags, Result } from "../gen/api";
+import { boundSearchURL } from "../lib/api";
 import { usePrefs } from "../lib/queries";
 import {
   isRankEffect,
@@ -310,7 +311,9 @@ export function SiteMenuProvider({
                         <Menu.Separator className="my-1 border-t border-line" />
                         <Menu.LinkItem
                           className={itemClass}
-                          href={`/search?q=${encodeURIComponent(`site:${result.host} ${query}`)}`}
+                          href={boundSearchURL(
+                            new URLSearchParams({ q: `site:${result.host} ${query}` }).toString(),
+                          )}
                         >
                           More from this site
                         </Menu.LinkItem>
