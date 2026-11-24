@@ -208,16 +208,17 @@ Open **Settings → Browser setup** for copyable URLs.
    docker compose stop ze-search
    VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$(docker compose ps -aq ze-search)")"
    docker run --rm -v "${VOLUME}:/data:ro" -v "$PWD/backups:/backup" alpine \
-     sh -c 'd="/backup/ze-$(date +%F)" && mkdir -p "$d" && cp -a /data/ze-search.db "$d/" && for s in -wal -shm; do if [ -f "/data/ze-search.db$s" ]; then cp -a "/data/ze-search.db$s" "$d/"; fi; done'
+     sh -c 'd="/backup/ze-$(date +%Y%m%d-%H%M%S)" && mkdir "$d" && cp -a /data/ze-search.db "$d/" && for s in -wal -shm; do if [ -f "/data/ze-search.db$s" ]; then cp -a "/data/ze-search.db$s" "$d/"; fi; done'
    docker compose start ze-search
    ```
-   (Keep `ZE_SECRET_KEY` backed up separately. Explicitly copying `ze-search.db`, `-wal`, and `-shm` preserves uncheckpointed frames without accidentally copying `.staging`/`.ready` files.)
+   (Keep `ZE_SECRET_KEY` backed up separately. Explicitly copying `ze-search.db`, `-wal`, and `-shm` preserves uncheckpointed frames without accidentally copying `.staging`/`.ready` files. Each run writes a new timestamped directory, and `mkdir` without `-p` refuses to reuse one, so a later snapshot can never mix with an earlier snapshot's `-wal`.)
 2. **Test the restore on a throwaway directory before deleting pre-upgrade backups:**
    The container runs as distroless `nonroot` (`UID 65532`, `GID 65532`), so grant that UID write access to the throwaway restore directory:
    ```sh
-   mkdir -p /tmp/ze-restore-test
-   cp -a "$PWD/backups/ze-YYYY-MM-DD"/ze-search.db /tmp/ze-restore-test/
-   for s in -wal -shm; do if [ -f "$PWD/backups/ze-YYYY-MM-DD/ze-search.db$s" ]; then cp -a "$PWD/backups/ze-YYYY-MM-DD/ze-search.db$s" /tmp/ze-restore-test/; fi; done
+   B="$PWD/backups/ze-YYYYMMDD-HHMMSS"   # the snapshot directory to test
+   rm -rf /tmp/ze-restore-test && mkdir /tmp/ze-restore-test   # start empty: no sidecars from an earlier test
+   cp -a "$B"/ze-search.db /tmp/ze-restore-test/
+   for s in -wal -shm; do if [ -f "$B/ze-search.db$s" ]; then cp -a "$B/ze-search.db$s" /tmp/ze-restore-test/; fi; done
    chown -R 65532:65532 /tmp/ze-restore-test
 
    # Option A — direct local loopback test without a TLS proxy (Linux):

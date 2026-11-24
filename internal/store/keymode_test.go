@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -896,6 +897,19 @@ func TestKeyModeProbeLockingAndPreflightSweep(t *testing.T) {
 		}
 		if !fileExists(otherVolume) {
 			t.Fatal("store.Open must not sweep another volume's preflight copy from the shared temp dir")
+		}
+	})
+
+	t.Run("preflight prefix is the same for every spelling of one data dir", func(t *testing.T) {
+		dir := t.TempDir()
+		spellings := []string{dir, dir + string(filepath.Separator), filepath.Join(dir, "x", "..")}
+		if runtime.GOOS == "windows" {
+			spellings = append(spellings, strings.ToUpper(dir), strings.ToLower(dir))
+		}
+		for _, s := range spellings {
+			if got, want := legacyPreflightPrefixFor(s), legacyPreflightPrefixFor(dir); got != want {
+				t.Errorf("prefix(%q) = %q, want %q", s, got, want)
+			}
 		}
 	})
 

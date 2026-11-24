@@ -747,6 +747,74 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
   });
 
+  test("ClaimPage broadcasts when the redeem response is lost after the cookie may have switched", async () => {
+    window.history.replaceState(null, "", "/claim#t=claimtok-lost-body");
+    vi.mocked(getAuthSession).mockResolvedValue({ authMode: "key", authenticated: false });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "owner_claim",
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      expiresAt: "2026-11-24T00:00:00Z",
+    });
+    vi.mocked(redeemClaim).mockRejectedValueOnce(new TypeError("network error"));
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="owner_claim" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(localStorage.getItem("ze.auth.ping")).toBeNull();
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Claim profile"))!
+        .click();
+    });
+    await flush();
+    expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
+  });
+
+  test("key sign-in broadcasts on a lost response but not on a refused key", async () => {
+    qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+    vi.mocked(getAuthSession).mockResolvedValue({ authMode: "key", authenticated: false });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({ code: "invalid_key", error: "That key isn't valid." }, { status: 401 }),
+      )
+      .mockRejectedValueOnce(new TypeError("network error"));
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <SettingsPage />
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+      const submitKey = async () => {
+        const input = container.querySelector<HTMLInputElement>('input[type="password"]')!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+            input,
+            "K".repeat(43),
+          );
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await act(async () => {
+          input.closest("form")!.requestSubmit();
+        });
+        await flush();
+      };
+      await submitKey();
+      expect(localStorage.getItem("ze.auth.ping")).toBeNull();
+      await submitKey();
+      expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   test("AccessPage broadcasts when the exchange response is lost, but not on an API refusal", async () => {
     window.history.replaceState(null, "", "/access#k=secretkey&q=cats");
     vi.mocked(exchangeAccessKey).mockRejectedValueOnce(new ApiError(401, "invalid_key", "nope"));

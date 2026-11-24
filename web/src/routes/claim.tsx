@@ -152,6 +152,13 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
     mutationFn: (vars: { confirmSwitch: boolean; expectedProfileId?: string }) =>
       redeemClaim(kind, token, vars.confirmSwitch, vars.expectedProfileId),
     onError: (err) => {
+      if (!(err instanceof ApiError) || err.status === 0) {
+        // The response may have been lost after Set-Cookie switched profiles:
+        // tell other tabs, and this one, to recheck the session.
+        clearProfileClientState(qc, true);
+        void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
+        return;
+      }
       if (err instanceof ApiError && err.code === "confirm_switch_required") {
         // Refresh session so the confirmation checkbox updates to the newly signed-in profile.
         setConfirmedForProfile(null);

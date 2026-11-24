@@ -140,10 +140,20 @@ func sameDir(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
 
+// legacyPreflightPrefixFor names this volume's preflight copies in the shared
+// temp dir. It hashes a canonical path (absolute, symlinks resolved, and
+// case-folded on Windows) so a restart that spells ZE_DATA_DIR differently
+// still finds and sweeps a copy left by a crash.
 func legacyPreflightPrefixFor(dataDir string) string {
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {
 		abs = filepath.Clean(dataDir)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
+	if runtime.GOOS == "windows" {
+		abs = strings.ToLower(abs)
 	}
 	sum := sha256.Sum256([]byte(filepath.ToSlash(abs)))
 	return legacyPreflightTempPrefix + hex.EncodeToString(sum[:6]) + "-"

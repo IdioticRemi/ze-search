@@ -15,6 +15,8 @@ import type { IssuedKeyResponse } from "../gen/api";
 import { ApiError, loginWithKey } from "../lib/api";
 import {
   applyAuthSession,
+  authSessionQuery,
+  clearProfileClientState,
   parsePastedClaimInput,
   resumeTarget,
   safeReturnPath,
@@ -57,6 +59,13 @@ export function SignInGate({
         return;
       }
       void navigate({ to: "/", replace: true });
+    },
+    onError: (err) => {
+      if (!(err instanceof ApiError) || err.status === 0) {
+        // A lost response can follow a Set-Cookie that already signed in.
+        clearProfileClientState(qc, true);
+        void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
+      }
     },
   });
 
