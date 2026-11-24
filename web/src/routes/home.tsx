@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
+import { SignInGate } from "../components/auth-views";
 import { Logo, SettingsLink } from "../components/chrome";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
+import { useAuthSession } from "../lib/auth";
 
 const SHORTCUTS = [
   { trigger: "w", name: "Wikipedia" },
@@ -10,13 +12,21 @@ const SHORTCUTS = [
 ];
 
 export function HomePage() {
+  const { session, keyMode, authenticated, isPending } = useAuthSession();
   const box = useRef<SearchBoxHandle>(null);
   useEffect(() => {
     document.title = "ze-search";
   }, []);
 
+  if (isPending && !session) {
+    return <div className="min-h-dvh" />;
+  }
+  if (keyMode && !authenticated) {
+    return <SignInGate />;
+  }
+
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div key={session?.profileId ?? "none"} className="flex min-h-dvh flex-col">
       <header className="safe-area-x flex justify-end py-2 [--page-gutter:0.5rem] sm:py-3 sm:[--page-gutter:0.75rem]">
         <SettingsLink />
       </header>

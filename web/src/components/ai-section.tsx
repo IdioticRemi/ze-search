@@ -2,9 +2,10 @@ import { Autocomplete } from "@base-ui/react/autocomplete";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, KeyRound, Loader2, Search as SearchIcon, TriangleAlert } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
-import type { AIConfig, AIConfigInput } from "../gen/api";
-import { aiConfigQuery } from "../lib/ai";
-import { ApiError, discoverAIModels, putAIConfig } from "../lib/api";
+import type { AIConfig, AIConfigInput, AIModelsRequest, AIModelsResponse } from "../gen/api";
+import { aiConfigQuery, aiStatusQuery } from "../lib/ai";
+import { ApiError, discoverAIModels, getAIConfig, putAIConfig } from "../lib/api";
+import { useAuthSession } from "../lib/auth";
 import { prefsQuery, useUpdatePrefs } from "../lib/queries";
 import { Switch } from "./controls";
 import { Section } from "./settings-section";
@@ -12,8 +13,45 @@ import { Section } from "./settings-section";
 const inputCls =
   "h-10 pointer-coarse:min-h-11 w-full rounded-lg border border-line bg-bg px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link disabled:opacity-60";
 
+export type AIAdminApi = {
+  queryKey: readonly string[];
+  get: () => Promise<AIConfig>;
+  put: (c: AIConfigInput) => Promise<AIConfig>;
+  discover: (r: AIModelsRequest) => Promise<AIModelsResponse>;
+};
+
+const DEFAULT_AI_API: AIAdminApi = {
+  queryKey: aiConfigQuery.queryKey,
+  get: getAIConfig,
+  put: putAIConfig,
+  discover: discoverAIModels,
+};
+
+/** Installation-level AI service configuration (used in `/manage` and none-mode Settings). */
+export function AIAdminSection({
+  api = DEFAULT_AI_API,
+  description = "Answers grounded on search results, from any OpenAI-compatible API (OpenAI, OpenRouter, Ollama, LiteLLM…).",
+}: {
+  api?: AIAdminApi;
+  description?: string;
+}) {
+  const { data: cfg, isError } = useQuery({
+    queryKey: api.queryKey,
+    queryFn: api.get,
+    staleTime: 5 * 60_000,
+  });
+  return (
+    <Section id="ai" title="AI answers" description={description}>
+      {isError && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
+      {cfg && <AIForm cfg={cfg} api={api} />}
+    </Section>
+  );
+}
+
 export function AISection() {
-  const { data: cfg, isError } = useQuery(aiConfigQuery);
+  const { keyMode } = useAuthSession();
+  const { data: cfg, isError: cfgErr } = useQuery({ ...aiConfigQuery, enabled: !keyMode });
+  const { data: status, isError: statusErr } = useQuery({ ...aiStatusQuery, enabled: keyMode });
   const prefsQ = useQuery(prefsQuery);
   const prefs = prefsQ.data;
   const updatePrefs = useUpdatePrefs();
@@ -22,10 +60,30 @@ export function AISection() {
     <Section
       id="ai"
       title="AI answers"
-      description="Answers grounded on your search results, from any OpenAI-compatible API (OpenAI, OpenRouter, Ollama, LiteLLM…). Only the question and the top results' titles, URLs and snippets are sent, and only when an answer is requested."
+      description="Answers grounded on your search results. Only your question and the top results' titles, URLs and snippets are sent to the installation's configured AI service, and only when an answer is requested."
     >
-      {isError && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
-      {cfg && <AIForm cfg={cfg} />}
+      {!keyMode && cfgErr && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
+      {!keyMode && cfg && <AIForm cfg={cfg} api={DEFAULT_AI_API} />}
+      {keyMode && (
+        <div className="py-3 text-sm text-fg-soft">
+          {statusErr ? (
+            <span className="text-danger">Couldn't check AI availability.</span>
+          ) : status ? (
+            status.enabled ? (
+              <span>
+                AI answers are enabled on this installation
+                {status.readPages ? " (with optional “Go deeper” page reading)." : "."}
+              </span>
+            ) : (
+              <span className="text-muted">
+                AI answers are not currently enabled by the installation administrator.
+              </span>
+            )
+          ) : (
+            <span className="text-muted">Checking availability…</span>
+          )}
+        </div>
+      )}
       <div className="py-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium text-fg">Automatic answers</h3>
@@ -59,7 +117,7 @@ export function AISection() {
   );
 }
 
-function AIForm({ cfg }: { cfg: AIConfig }) {
+function AIForm({ cfg, api }: { cfg: AIConfig; api: AIAdminApi }) {
   const qc = useQueryClient();
   const ids = { base: useId(), key: useId(), model: useId(), tokens: useId() };
   const [baseUrl, setBaseUrl] = useState(cfg.baseUrl);
@@ -71,15 +129,16 @@ function AIForm({ cfg }: { cfg: AIConfig }) {
   const [apiKey, setApiKey] = useState<string | undefined>(undefined);
 
   const save = useMutation({
-    mutationFn: (input: AIConfigInput) => putAIConfig(input),
+    mutationFn: (input: AIConfigInput) => api.put(input),
     onSuccess: (next) => {
-      qc.setQueryData(aiConfigQuery.queryKey, next);
+      qc.setQueryData(api.queryKey, next);
       qc.removeQueries({ queryKey: ["ai", "answer"] });
+      void qc.invalidateQueries({ queryKey: aiStatusQuery.queryKey });
       setApiKey(undefined);
     },
   });
   const discover = useMutation({
-    mutationFn: () => discoverAIModels({ baseUrl, ...(apiKey !== undefined ? { apiKey } : {}) }),
+    mutationFn: () => api.discover({ baseUrl, ...(apiKey !== undefined ? { apiKey } : {}) }),
   });
   const models = discover.data?.models ?? [];
 

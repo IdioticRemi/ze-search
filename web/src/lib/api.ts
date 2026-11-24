@@ -1,27 +1,33 @@
 import type { VerticalId } from "./verticals";
 import type {
-  VerticalsResponse,
+  AccessResponse,
+  AICapabilities,
   AIConfig,
   AIConfigInput,
   AIFollowUpRequest,
   AIModelsRequest,
   AIModelsResponse,
+  AuthSession,
   Bang,
   BangInput,
-  Lens,
-  LensInput,
-  ProviderInput,
-  ProvidersResponse,
-  ProviderTestResult,
+  ClaimPreviewResponse,
   DomainRule,
   DomainRuleInput,
   DomainTags,
   ErrorResponse,
+  IssuedKeyResponse,
+  Lens,
+  LensInput,
+  ManagementSession,
   PaywallChecksResponse,
   Prefs,
+  ProviderInput,
+  ProvidersResponse,
+  ProviderTestResult,
   Rates,
   SearchResponse,
   TagList,
+  VerticalsResponse,
 } from "../gen/api";
 
 export class ApiError extends Error {
@@ -37,7 +43,96 @@ export class ApiError extends Error {
 const networkError = () =>
   new ApiError(0, "network", "Can't reach ze-search. Check your connection and try again.");
 
-async function parse<T>(res: Response): Promise<T> {
+// In-memory profile precondition sent as X-Ze-Profile on profile API calls so
+// a stale tab from Profile A can neither read nor overwrite Profile B after a
+// cross-tab cookie switch. Never persisted to browser storage.
+let activeProfileHeader: string | null = null;
+let scopedProfileOverride: string | null | undefined;
+
+export function setActiveProfileHeader(profileId: string | null) {
+  activeProfileHeader = profileId || null;
+}
+
+export function getActiveProfileHeader(): string | null {
+  return activeProfileHeader;
+}
+
+/**
+ * A full-page /search URL bound to the active profile with `_p`, so the server
+ * refuses it (303 to /) if another tab switched the cookie first.
+ */
+export function boundSearchURL(qs: string): string {
+  const params = new URLSearchParams(qs);
+  if (activeProfileHeader) params.set("_p", activeProfileHeader);
+  return `/search?${params.toString()}`;
+}
+
+/**
+ * Synchronously pins X-Ze-Profile for the request initiated by `fn()` to the
+ * profile captured when a mutation was enqueued, without changing API arity.
+ */
+export function withProfileHeader<T>(profileId: string | null, fn: () => T): T {
+  const prev = scopedProfileOverride;
+  scopedProfileOverride = profileId;
+  try {
+    return fn();
+  } finally {
+    scopedProfileOverride = prev;
+  }
+}
+
+// Monotonically incremented whenever profile client state is wiped (logout,
+// profile switch, rotation, 401/409). In-flight queries and queued mutations
+// check this epoch so stale Profile A work can never write into Profile B.
+let authEpoch = 0;
+
+export function getAuthEpoch(): number {
+  return authEpoch;
+}
+
+export function bumpAuthEpoch(): number {
+  authEpoch += 1;
+  return authEpoch;
+}
+
+type InvalidationListener = (reason: "unauthenticated" | "profile_mismatch") => void;
+const invalidationListeners = new Set<InvalidationListener>();
+
+export function onAuthInvalidated(fn: InvalidationListener): () => void {
+  invalidationListeners.add(fn);
+  return () => invalidationListeners.delete(fn);
+}
+
+function notifyAuthInvalidated(reason: "unauthenticated" | "profile_mismatch") {
+  for (const fn of invalidationListeners) fn(reason);
+}
+
+const manageInvalidationListeners = new Set<() => void>();
+
+export function onManagementInvalidated(fn: () => void): () => void {
+  manageInvalidationListeners.add(fn);
+  return () => manageInvalidationListeners.delete(fn);
+}
+
+function notifyManagementInvalidated() {
+  for (const fn of manageInvalidationListeners) fn();
+}
+
+function isProfileScopedPath(path: string): boolean {
+  if (path.startsWith("/suggest")) return true;
+  if (!path.startsWith("/api/")) return false;
+  if (
+    path.startsWith("/api/auth/session") ||
+    path.startsWith("/api/auth/login") ||
+    path.startsWith("/api/auth/access") ||
+    path.startsWith("/api/auth/claim/")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function parse<T>(res: Response, path: string): Promise<T> {
   if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T;
   let body: Partial<ErrorResponse> = {};
   try {
@@ -45,12 +140,41 @@ async function parse<T>(res: Response): Promise<T> {
   } catch {
     // non-JSON error body (e.g. reverse proxy page)
   }
-  throw new ApiError(res.status, body.code ?? `http_${res.status}`, body.error ?? res.statusText);
+  const code = body.code ?? `http_${res.status}`;
+  if (isProfileScopedPath(path)) {
+    if (res.status === 409 && code === "profile_mismatch") {
+      notifyAuthInvalidated("profile_mismatch");
+    } else if (res.status === 401 && code === "unauthenticated") {
+      notifyAuthInvalidated("unauthenticated");
+    }
+  } else if (
+    path.startsWith("/manage/api/") &&
+    !path.startsWith("/manage/api/session") &&
+    !path.startsWith("/manage/api/login") &&
+    res.status === 401 &&
+    code === "management_unauthenticated"
+  ) {
+    notifyManagementInvalidated();
+  }
+  throw new ApiError(res.status, code, body.error ?? res.statusText);
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  profileHeaderOverride?: string | null,
+): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body) headers["Content-Type"] = "application/json";
+  const headerProfile =
+    profileHeaderOverride !== undefined
+      ? profileHeaderOverride
+      : scopedProfileOverride !== undefined
+        ? scopedProfileOverride
+        : activeProfileHeader;
+  if (headerProfile && isProfileScopedPath(path)) {
+    headers["X-Ze-Profile"] = headerProfile;
+  }
   let res: Response;
   try {
     res = await fetch(path, { ...init, headers, credentials: "same-origin" });
@@ -58,8 +182,90 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw networkError();
   }
-  return parse<T>(res);
+  return parse<T>(res, path);
 }
+
+// ---- auth & claims ----
+
+export type ClaimKind = "owner_claim" | "invite" | "recovery";
+
+export const getAuthSession = (signal?: AbortSignal) =>
+  request<AuthSession>("/api/auth/session", { signal });
+export const loginWithKey = (key: string) =>
+  request<AuthSession>("/api/auth/login", { method: "POST", body: JSON.stringify({ key }) });
+export const exchangeAccessKey = (
+  key: string,
+  confirmSwitch = false,
+  expectedCurrentProfileId?: string,
+) =>
+  request<AccessResponse>("/api/auth/access", {
+    method: "POST",
+    body: JSON.stringify({
+      key,
+      confirmSwitch,
+      ...(expectedCurrentProfileId ? { expectedCurrentProfileId } : {}),
+    }),
+  });
+export const previewClaim = (kind: ClaimKind, token: string) =>
+  request<ClaimPreviewResponse>("/api/auth/claim/preview", {
+    method: "POST",
+    body: JSON.stringify({ kind, token }),
+  });
+export const redeemClaim = (
+  kind: ClaimKind,
+  token: string,
+  confirmSwitch = false,
+  expectedCurrentProfileId?: string,
+) =>
+  request<IssuedKeyResponse>("/api/auth/claim/redeem", {
+    method: "POST",
+    body: JSON.stringify({
+      kind,
+      token,
+      confirmSwitch,
+      ...(expectedCurrentProfileId ? { expectedCurrentProfileId } : {}),
+    }),
+  });
+export const logoutProfile = () => request<void>("/api/auth/logout", { method: "POST" });
+export const rotateProfileKey = () =>
+  request<IssuedKeyResponse>("/api/auth/rotate-key", { method: "POST" });
+export const deleteProfile = () => request<void>("/api/auth/profile", { method: "DELETE" });
+
+// ---- installation management (/manage/api/*) ----
+
+export const getManageSession = () => request<ManagementSession>("/manage/api/session");
+export const loginManage = (key: string) =>
+  request<ManagementSession>("/manage/api/login", {
+    method: "POST",
+    body: JSON.stringify({ key }),
+  });
+export const logoutManage = () => request<void>("/manage/api/logout", { method: "POST" });
+
+export const manageListProviders = () => request<ProvidersResponse>("/manage/api/providers");
+export const manageCreateProvider = (p: ProviderInput) =>
+  request<ProvidersResponse>("/manage/api/providers", { method: "POST", body: JSON.stringify(p) });
+export const manageUpdateProvider = (id: number, p: ProviderInput) =>
+  request<ProvidersResponse>(`/manage/api/providers/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(p),
+  });
+export const manageDeleteProvider = (id: number) =>
+  request<ProvidersResponse>(`/manage/api/providers/${id}`, { method: "DELETE" });
+export const manageReorderProviders = (ids: number[]) =>
+  request<ProvidersResponse>("/manage/api/providers/order", {
+    method: "PUT",
+    body: JSON.stringify({ ids }),
+  });
+export const manageTestProvider = (p: ProviderInput & { id?: number }) =>
+  request<ProviderTestResult>("/manage/api/providers/test", {
+    method: "POST",
+    body: JSON.stringify(p),
+  });
+export const manageGetAIConfig = () => request<AIConfig>("/manage/api/ai/config");
+export const managePutAIConfig = (c: AIConfigInput) =>
+  request<AIConfig>("/manage/api/ai/config", { method: "PUT", body: JSON.stringify(c) });
+export const manageDiscoverAIModels = (r: AIModelsRequest) =>
+  request<AIModelsResponse>("/manage/api/ai/models", { method: "POST", body: JSON.stringify(r) });
 
 // ---- search ----
 
@@ -74,12 +280,14 @@ export type SearchParams = {
 declare global {
   interface Window {
     /** Set by the inline boot script in index.html on direct /search loads. */
-    __zeBoot?: { search: string; res: Promise<Response> };
+    __zeBoot?: { search: string; res: Promise<Response>; abort?: AbortController | null };
   }
 }
 
 /** Consumes the request the boot script started, if it matches exactly. */
-function takeBootRequest(p: SearchParams): Promise<Response> | undefined {
+function takeBootRequest(
+  p: SearchParams,
+): { res: Promise<Response>; wantProfile: string | null } | undefined {
   const boot = window.__zeBoot;
   if (!boot) return undefined;
   window.__zeBoot = undefined;
@@ -90,7 +298,7 @@ function takeBootRequest(p: SearchParams): Promise<Response> | undefined {
     (b.get("time") ?? "") === (p.time ?? "") &&
     (b.get("type") ?? "") === (p.type ?? "") &&
     (b.get("lens") ?? "") === (p.lens ?? "");
-  return same ? boot.res : undefined;
+  return same ? { res: boot.res, wantProfile: b.get("_p")?.trim() || null } : undefined;
 }
 
 export function searchQueryString(p: SearchParams): string {
@@ -105,13 +313,38 @@ export function searchQueryString(p: SearchParams): string {
 export async function fetchSearch(p: SearchParams, signal?: AbortSignal): Promise<SearchResponse> {
   const boot = takeBootRequest(p);
   if (boot) {
-    let res: Response;
-    try {
-      res = await boot;
-    } catch {
-      throw networkError();
+    // If this search came from an /access?_p=<profileId> handoff and the active
+    // profile already changed, abort instead of falling back to another profile!
+    if (boot.wantProfile && activeProfileHeader && boot.wantProfile !== activeProfileHeader) {
+      throw new ApiError(409, "profile_mismatch", "profile switched before search could run");
     }
-    return parse<SearchResponse>(res);
+    let res: Response | null = null;
+    try {
+      res = await boot.res;
+    } catch {
+      res = null;
+    }
+    if (boot.wantProfile && res && res.status === 409) {
+      notifyAuthInvalidated("profile_mismatch");
+      throw new ApiError(409, "profile_mismatch", "profile switched before search could run");
+    }
+    // Only adopt the inline boot prefetch when it succeeded AND (in key mode)
+    // the server confirmed it belongs to the currently active profile. A stale
+    // 401 or a response fetched under another profile cookie is discarded and
+    // re-requested cleanly with X-Ze-Profile (unless bound to _p, which aborts).
+    if (res && res.ok) {
+      const bootProfile = res.headers.get("X-Ze-Profile");
+      if (boot.wantProfile && bootProfile && bootProfile !== boot.wantProfile) {
+        notifyAuthInvalidated("profile_mismatch");
+        throw new ApiError(409, "profile_mismatch", "profile switched before search could run");
+      }
+      if (!activeProfileHeader || bootProfile === activeProfileHeader) {
+        return parse<SearchResponse>(res, "/api/search");
+      }
+      if (boot.wantProfile) {
+        throw new ApiError(409, "profile_mismatch", "profile switched before search could run");
+      }
+    }
   }
   return request<SearchResponse>(`/api/search?${searchQueryString(p)}`, { signal });
 }
@@ -142,11 +375,15 @@ export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck"> & {
 };
 
 export const getPrefs = () => request<Prefs>("/api/prefs");
-export const putPrefs = (p: PrefsUpdate) =>
-  request<Prefs>("/api/prefs", {
-    method: "PUT",
-    body: JSON.stringify({ ...p, homeArea: p.homeArea ?? null }),
-  });
+export const putPrefs = (p: PrefsUpdate, profileHeaderOverride?: string | null) =>
+  request<Prefs>(
+    "/api/prefs",
+    {
+      method: "PUT",
+      body: JSON.stringify({ ...p, homeArea: p.homeArea ?? null }),
+    },
+    profileHeaderOverride,
+  );
 
 /** ECB reference rates, downloaded by the server; 404 rates_disabled when turned off. */
 export const getRates = (signal?: AbortSignal) => request<Rates>("/api/rates", { signal });
@@ -172,7 +409,7 @@ export const putCustomBang = (b: BangInput) =>
 export const deleteCustomBang = (trigger: string) =>
   request<void>(`/api/bangs/custom/${encodeURIComponent(trigger)}`, { method: "DELETE" });
 
-// ---- providers ----
+// ---- providers (none mode legacy API) ----
 
 export const listProviders = () => request<ProvidersResponse>("/api/providers");
 export const createProvider = (p: ProviderInput) =>
@@ -201,6 +438,7 @@ export async function lookupBang(trigger: string, signal?: AbortSignal): Promise
 
 // ---- AI ----
 
+export const getAIStatus = () => request<AICapabilities>("/api/ai/status");
 export const getAIConfig = () => request<AIConfig>("/api/ai/config");
 export const putAIConfig = (c: AIConfigInput) =>
   request<AIConfig>("/api/ai/config", { method: "PUT", body: JSON.stringify(c) });
@@ -270,12 +508,17 @@ export async function streamAIFollowUp(
   signal: AbortSignal,
   onEvent: (e: SSEEvent) => void,
 ): Promise<void> {
+  const headers: Record<string, string> = {
+    Accept: "text/event-stream",
+    "Content-Type": "application/json",
+  };
+  if (activeProfileHeader) headers["X-Ze-Profile"] = activeProfileHeader;
   let res: Response;
   try {
     res = await fetch("/api/ai/followup", {
       method: "POST",
       body: JSON.stringify(body),
-      headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
+      headers,
       credentials: "same-origin",
       signal,
     });
@@ -283,7 +526,47 @@ export async function streamAIFollowUp(
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw networkError();
   }
-  if (!res.ok) await parse<never>(res);
+  if (!res.ok) await parse<never>(res, "/api/ai/followup");
+  if (!res.body) throw networkError();
+  const reader = res.body.getReader();
+  const parser = sseParser(onEvent);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parser.push(value);
+    }
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw networkError();
+  }
+  parser.end();
+}
+
+/**
+ * Streams an AI answer over fetch+SSE so X-Ze-Profile is sent in key mode and
+ * 401/409 stale-tab responses trigger auth invalidation.
+ */
+export async function streamAIAnswer(
+  url: string,
+  signal: AbortSignal,
+  onEvent: (e: SSEEvent) => void,
+): Promise<void> {
+  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  if (activeProfileHeader) headers["X-Ze-Profile"] = activeProfileHeader;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "GET",
+      headers,
+      credentials: "same-origin",
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw networkError();
+  }
+  if (!res.ok) await parse<never>(res, "/api/ai/answer");
   if (!res.body) throw networkError();
   const reader = res.body.getReader();
   const parser = sseParser(onEvent);

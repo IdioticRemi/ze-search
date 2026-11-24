@@ -14,6 +14,8 @@ import {
   ApiError,
   checkPaywalls,
   fetchSearch,
+  getActiveProfileHeader,
+  getAuthEpoch,
   getPrefs,
   getRates,
   listLenses,
@@ -140,23 +142,32 @@ function applyPrefsPatch(base: Prefs, patch: PrefsPatch): Prefs {
   };
 }
 
+type BoundPrefsPatch = {
+  patch: PrefsPatch;
+  epoch: number;
+  profileId: string | null;
+  key: symbol;
+};
+
 type PrefsWriteState = {
+  epoch: number;
   confirmed: Prefs;
   pending: Map<symbol, PrefsPatch>;
 };
 
 const prefsWrites = new WeakMap<QueryClient, PrefsWriteState>();
 
-function getPrefsWriteState(qc: QueryClient): PrefsWriteState {
+function getPrefsWriteState(qc: QueryClient, epoch: number): PrefsWriteState {
   let st = prefsWrites.get(qc);
-  if (!st) {
-    st = { confirmed: DEFAULT_PREFS, pending: new Map() };
+  if (!st || st.epoch !== epoch) {
+    st = { epoch, confirmed: DEFAULT_PREFS, pending: new Map() };
     prefsWrites.set(qc, st);
   }
   return st;
 }
 
 function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
+  if (st.epoch !== getAuthEpoch()) return;
   let visible = st.confirmed;
   for (const patch of st.pending.values()) visible = applyPrefsPatch(visible, patch);
   qc.setQueryData(prefsQuery.queryKey, visible);
@@ -166,39 +177,50 @@ function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
  * Serialized optimistic preference update with server-confirmed rollback and
  * cross-device opt-out preservation (articlePaywallCheck is only included when
  * explicitly patched, so unrelated saves on another device cannot re-enable checks).
+ * Each mutation binds its own auth epoch and profile ID synchronously at call time
+ * so queued saves from a prior profile can never adopt a new profile's header.
  */
 export function useUpdatePrefs() {
   const qc = useQueryClient();
-  return useMutation({
+  const mutation = useMutation({
+    networkMode: "always",
     scope: { id: "prefs" },
-    mutationFn: (patch: PrefsPatch) => {
-      const st = getPrefsWriteState(qc);
+    mutationFn: ({ patch, epoch, profileId }: BoundPrefsPatch) => {
+      if (epoch !== getAuthEpoch()) {
+        return Promise.reject(
+          new ApiError(409, "profile_mismatch", "profile changed before save could run"),
+        );
+      }
+      const st = getPrefsWriteState(qc, epoch);
       const next = applyPrefsPatch(st.confirmed, patch);
       if (patch.articlePaywallCheck !== undefined) {
-        return putPrefs(next);
+        return profileId ? putPrefs(next, profileId) : putPrefs(next);
       }
       const { articlePaywallCheck: _, ...withoutPaywall } = next;
       const payload: PrefsUpdate = withoutPaywall;
-      return putPrefs(payload);
+      return profileId ? putPrefs(payload, profileId) : putPrefs(payload);
     },
-    onMutate: async (patch) => {
-      const st = getPrefsWriteState(qc);
+    onMutate: async ({ patch, epoch, key }: BoundPrefsPatch) => {
+      if (epoch !== getAuthEpoch()) {
+        return { key, epoch, aborted: true as const };
+      }
+      const st = getPrefsWriteState(qc, epoch);
       const cancelPrefs = qc.cancelQueries({ queryKey: prefsQuery.queryKey });
       if (st.pending.size === 0) {
         st.confirmed = qc.getQueryData(prefsQuery.queryKey) ?? DEFAULT_PREFS;
       }
-      const key = Symbol();
       st.pending.set(key, patch);
       showPendingPrefs(qc, st);
       if (patch.articlePaywallCheck !== undefined) {
         await qc.cancelQueries({ queryKey: ["paywall-checks"] });
       }
       await cancelPrefs;
-      return key;
+      return { key, epoch, aborted: false as const };
     },
-    onSettled: (saved, _err, patch, key) => {
-      const st = getPrefsWriteState(qc);
-      if (key !== undefined) st.pending.delete(key);
+    onSettled: (saved, _err, { patch }, ctx) => {
+      if (!ctx || ctx.aborted || ctx.epoch !== getAuthEpoch()) return;
+      const st = getPrefsWriteState(qc, ctx.epoch);
+      st.pending.delete(ctx.key);
       if (saved) {
         st.confirmed = {
           ...saved,
@@ -212,6 +234,19 @@ export function useUpdatePrefs() {
       if (saved) invalidateResults(qc);
     },
   });
+  return {
+    ...mutation,
+    mutate: (patch: PrefsPatch, options?: Parameters<typeof mutation.mutate>[1]) =>
+      mutation.mutate(
+        { patch, epoch: getAuthEpoch(), profileId: getActiveProfileHeader(), key: Symbol() },
+        options,
+      ),
+    mutateAsync: (patch: PrefsPatch, options?: Parameters<typeof mutation.mutateAsync>[1]) =>
+      mutation.mutateAsync(
+        { patch, epoch: getAuthEpoch(), profileId: getActiveProfileHeader(), key: Symbol() },
+        options,
+      ),
+  };
 }
 
 /** Only requested for a currency query with the setting on; never retried. */

@@ -1,5 +1,6 @@
 // Package favicon fetches, validates, and caches site icons so the browser
-// never contacts result sites directly.
+// never contacts result sites directly. In key mode, favicons are kept only in
+// bounded transient memory so visited hosts are never persisted to SQLite.
 package favicon
 
 import (
@@ -14,36 +15,54 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/IdioticRemi/ze-search/internal/cache"
 	"github.com/IdioticRemi/ze-search/internal/fetch"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 const (
-	positiveTTL = 14 * 24 * time.Hour
-	negativeTTL = 24 * time.Hour
-	maxBytes    = 64 << 10
-	maxDim      = 512
+	positiveTTL      = 14 * 24 * time.Hour
+	negativeTTL      = 24 * time.Hour
+	maxBytes         = 64 << 10
+	maxDim           = 512
+	memoryCacheLimit = 512
+	globalLimit      = 8
+	perScopeLimit    = 4
 )
 
 var ErrNoIcon = errors.New("favicon: no icon")
 
 type Service struct {
 	store   *store.Store
+	mem     *cache.LRU[store.Favicon] // non-nil in key mode (no disk persistence)
 	fetcher *fetch.Client
 	sem     chan struct{}
+	scopeMu sync.Mutex
+	scopes  map[string]*scopeSlot
 	sf      singleflight.Group
 }
 
+type scopeSlot struct {
+	sem  chan struct{}
+	refs int
+}
+
 func NewService(s *store.Store) *Service {
-	return &Service{
+	svc := &Service{
 		store:   s,
 		fetcher: fetch.New(fetch.Options{Timeout: 3 * time.Second, MaxSize: maxBytes, MaxRedirects: 2}),
-		sem:     make(chan struct{}, 8),
+		sem:     make(chan struct{}, globalLimit),
+		scopes:  map[string]*scopeSlot{},
 	}
+	if s != nil && s.KeyMode() {
+		svc.mem = cache.NewLRU[store.Favicon](memoryCacheLimit)
+	}
+	return svc
 }
 
 // hostRe accepts lowercase DNS names with at least one dot and no port.
@@ -60,11 +79,16 @@ func NormalizeHost(h string) string {
 
 // Get returns icon bytes and content type, or ErrNoIcon.
 func (s *Service) Get(ctx context.Context, host string) ([]byte, string, error) {
+	return s.GetScoped(ctx, "", host)
+}
+
+// GetScoped returns icon bytes scoped to principal (empty in none mode).
+func (s *Service) GetScoped(ctx context.Context, scope, host string) ([]byte, string, error) {
 	host = NormalizeHost(host)
 	if host == "" {
 		return nil, "", ErrNoIcon
 	}
-	if f, err := s.store.Favicon(ctx, host); err == nil {
+	if f, ok := s.loadCached(ctx, scope, host); ok {
 		ttl := positiveTTL
 		if f.Data == nil {
 			ttl = negativeTTL
@@ -77,22 +101,20 @@ func (s *Service) Get(ctx context.Context, host string) ([]byte, string, error) 
 		}
 	}
 
-	v, err, _ := s.sf.Do(host, func() (any, error) {
-		select {
-		case s.sem <- struct{}{}:
-			defer func() { <-s.sem }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	sfKey := scope + "\x00" + host
+	v, err, _ := s.sf.Do(sfKey, func() (any, error) {
+		release, err := s.acquire(ctx, scope)
+		if err != nil {
+			return nil, err
 		}
+		defer release()
 		ctx := context.WithoutCancel(ctx)
 		data, ct, ferr := s.fetch(ctx, host)
 		rec := store.Favicon{FetchedAt: time.Now()}
 		if ferr == nil {
 			rec.Data, rec.ContentType = data, ct
 		}
-		if err := s.store.PutFavicon(ctx, host, rec); err != nil {
-			slog.Warn("favicon cache write failed", "err", err)
-		}
+		s.saveCached(ctx, scope, host, rec)
 		return rec, nil
 	})
 	if err != nil {
@@ -103,6 +125,79 @@ func (s *Service) Get(ctx context.Context, host string) ([]byte, string, error) 
 		return nil, "", ErrNoIcon
 	}
 	return rec.Data, rec.ContentType, nil
+}
+
+func (s *Service) loadCached(ctx context.Context, scope, host string) (store.Favicon, bool) {
+	if s.mem != nil {
+		return s.mem.Get(scope + "\x00" + host)
+	}
+	f, err := s.store.Favicon(ctx, host)
+	return f, err == nil
+}
+
+func (s *Service) saveCached(ctx context.Context, scope, host string, rec store.Favicon) {
+	if s.mem != nil {
+		ttl := positiveTTL
+		if rec.Data == nil {
+			ttl = negativeTTL
+		}
+		s.mem.Set(scope+"\x00"+host, rec, ttl)
+		return
+	}
+	if err := s.store.PutFavicon(ctx, host, rec); err != nil {
+		slog.Warn("favicon cache write failed", "err", err)
+	}
+}
+
+func (s *Service) acquire(ctx context.Context, scope string) (func(), error) {
+	var held []chan struct{}
+	var releaseScope func()
+	if scope != "" {
+		s.scopeMu.Lock()
+		slot := s.scopes[scope]
+		if slot == nil {
+			slot = &scopeSlot{sem: make(chan struct{}, perScopeLimit)}
+			s.scopes[scope] = slot
+		}
+		slot.refs++
+		s.scopeMu.Unlock()
+		releaseScope = func() {
+			s.scopeMu.Lock()
+			if sl := s.scopes[scope]; sl != nil {
+				if sl.refs--; sl.refs == 0 {
+					delete(s.scopes, scope)
+				}
+			}
+			s.scopeMu.Unlock()
+		}
+		select {
+		case slot.sem <- struct{}{}:
+			held = append(held, slot.sem)
+		case <-ctx.Done():
+			releaseScope()
+			return nil, ctx.Err()
+		}
+	}
+	select {
+	case s.sem <- struct{}{}:
+		held = append(held, s.sem)
+	case <-ctx.Done():
+		for _, c := range held {
+			<-c
+		}
+		if releaseScope != nil {
+			releaseScope()
+		}
+		return nil, ctx.Err()
+	}
+	return func() {
+		for _, c := range held {
+			<-c
+		}
+		if releaseScope != nil {
+			releaseScope()
+		}
+	}, nil
 }
 
 func (s *Service) fetch(ctx context.Context, host string) ([]byte, string, error) {
@@ -152,12 +247,17 @@ func isICO(b []byte) bool {
 // Cached returns an icon only if it is already cached; it never fetches.
 // Used where a lookup must not contact the site (e.g. while typing bangs).
 func (s *Service) Cached(ctx context.Context, host string) ([]byte, string, error) {
+	return s.CachedScoped(ctx, "", host)
+}
+
+// CachedScoped returns an icon only if already cached for scope; never fetches.
+func (s *Service) CachedScoped(ctx context.Context, scope, host string) ([]byte, string, error) {
 	host = NormalizeHost(host)
 	if host == "" {
 		return nil, "", ErrNoIcon
 	}
-	f, err := s.store.Favicon(ctx, host)
-	if err != nil || f.Data == nil {
+	f, ok := s.loadCached(ctx, scope, host)
+	if !ok || f.Data == nil {
 		return nil, "", ErrNoIcon
 	}
 	return f.Data, f.ContentType, nil

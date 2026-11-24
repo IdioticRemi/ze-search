@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
@@ -19,7 +20,13 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 )
 
-// GET /api/ai/config
+// GET /api/ai/status — profile-safe AI availability flags.
+func (s *Server) handleGetAIStatus(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.ai.Capabilities())
+}
+
+// GET /api/ai/config (none mode) or GET /manage/api/ai/config (key mode)
 func (s *Server) handleGetAIConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.ai.Config())
 }
@@ -87,10 +94,9 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deep := r.URL.Query().Get("deep") == "1"
-	// GETs skip the sameOrigin check, but deep=1 makes the server contact
-	// result sites: like /img, refuse cross-site requests (another site
-	// navigating here) before any outbound work.
-	if deep {
+	// GETs skip the sameOrigin middleware, so refuse cross-site navigations
+	// in key mode (and whenever deep=1) before triggering outbound AI/page work.
+	if deep || s.keyMode() {
 		switch r.Header.Get("Sec-Fetch-Site") {
 		case "", "same-origin", "none":
 		default:
@@ -102,34 +108,51 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "pages_disabled", "reading pages is not enabled")
 		return
 	}
-	ctx := r.Context()
+	ctx, cancelStream := s.watchStreamSession(r)
+	defer cancelStream()
+	scope := s.principalScope(r)
 	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
+		if s.keyMode() && r.Context().Err() == nil && !s.sessionStillValid(r.Context(), r) {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+			return
+		}
 		writeSearchError(w, err)
 		return
 	}
+	if !s.sessionStillValid(ctx, r) {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+		return
+	}
+	valid := func() bool { return s.sessionStillValid(ctx, r) }
 	send := startEvents(w)
 	if len(sources) == 0 {
 		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
 		return
 	}
 	if deep {
-		if send("meta", meta) != nil || !s.readPages(ctx, send, in.text, sources) || ctx.Err() != nil {
+		if !valid() || send("meta", meta) != nil || !s.readPages(ctx, scope, valid, send, in.text, sources) || ctx.Err() != nil || !valid() {
 			// Nothing read: the browser keeps its snippet answer.
-			send("done", struct{}{})
+			if ctx.Err() == nil && valid() {
+				send("done", struct{}{})
+			}
 			return
 		}
 	}
-	if text, ok := s.ai.Cached(in.text, sources); ok {
+	if text, ok := s.ai.CachedScoped(scope, in.text, sources); ok {
 		// A deep answer already sent its meta before reading pages.
+		if !valid() {
+			return
+		}
 		meta.Cached = !deep
-		if (deep || send("meta", meta) == nil) && send("delta", api.AIAnswerDelta{Text: text}) == nil {
+		// Re-check between events: the session can be revoked while meta flushes.
+		if (deep || send("meta", meta) == nil) && valid() && send("delta", api.AIAnswerDelta{Text: text}) == nil && valid() {
 			send("done", struct{}{})
 		}
 		return
 	}
-	streamAnswer(ctx, send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
-		return s.ai.Answer(ctx, in.text, sources, emit)
+	streamAnswer(ctx, s.keyMode(), valid, send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
+		return s.ai.AnswerScoped(ctx, scope, in.text, sources, emit)
 	})
 }
 
@@ -168,10 +191,19 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "ai_disabled", "AI answers are not enabled")
 		return
 	}
-	ctx := r.Context()
+	ctx, cancelStream := s.watchStreamSession(r)
+	defer cancelStream()
 	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
+		if s.keyMode() && r.Context().Err() == nil && !s.sessionStillValid(r.Context(), r) {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+			return
+		}
 		writeSearchError(w, err)
+		return
+	}
+	if !s.sessionStillValid(ctx, r) {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
 		return
 	}
 	send := startEvents(w)
@@ -179,9 +211,57 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
 		return
 	}
-	streamAnswer(ctx, send, meta, true, "ai follow-up failed", func(emit func(string) error) error {
-		return s.ai.FollowUp(ctx, in.text, sources, turns, emit)
+	streamAnswer(ctx, s.keyMode(), func() bool { return s.sessionStillValid(ctx, r) }, send, meta, true, "ai follow-up failed", func(emit func(string) error) error {
+		return s.ai.FollowUpScoped(ctx, s.principalScope(r), in.text, sources, turns, emit)
 	})
+}
+
+// watchStreamSession cancels an open AI stream context promptly when the
+// initiating profile session is revoked (e.g. CLI recovery, key rotation,
+// logout or profile deletion), aborting the upstream LLM request as well.
+func (s *Server) watchStreamSession(r *http.Request) (context.Context, context.CancelFunc) {
+	if !s.keyMode() {
+		return r.Context(), func() {}
+	}
+	tok := s.principal(r).sessionToken
+	if tok == "" {
+		return r.Context(), func() {}
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := s.store.ValidateProfileSession(ctx, tok); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
+}
+
+func (s *Server) sessionStillValid(ctx context.Context, r *http.Request) bool {
+	if !s.keyMode() {
+		return true
+	}
+	tok := s.principal(r).sessionToken
+	if tok == "" {
+		return false
+	}
+	_, err := s.store.ValidateProfileSession(ctx, tok)
+	return err == nil
 }
 
 // followUpTurns validates a thread: alternating turns that start with the
@@ -227,7 +307,13 @@ func followUpTurns(msgs []api.AITurn) ([]ai.Message, string) {
 // the first MaxSources results, skipping sites tagged Unreliable. First
 // answers and follow-ups share it so citation numbers can't drift apart.
 func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput) ([]ai.Source, api.AIAnswerMeta, error) {
-	meta := api.AIAnswerMeta{Model: s.ai.Model(), Sources: []api.AISource{}}
+	model := s.ai.Model()
+	if s.keyMode() {
+		// Installation AI configuration (model name, endpoint URL, API key) is
+		// operator-owned in key mode and hidden from personal profiles.
+		model = ""
+	}
+	meta := api.AIAnswerMeta{Model: model, Sources: []api.AISource{}}
 	resp, err := s.runSearch(ctx, r, in)
 	if err != nil {
 		return nil, meta, err
@@ -249,7 +335,10 @@ func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput)
 // readPages reads the first pages.MaxPages https sources and attaches the
 // passages it found to them. It sends the two "status" events and reports
 // whether any page was read. Unread sources keep their snippets.
-func (s *Server) readPages(ctx context.Context, send sendEvent, question string, sources []ai.Source) bool {
+func (s *Server) readPages(ctx context.Context, scope string, valid func() bool, send sendEvent, question string, sources []ai.Source) bool {
+	if ctx.Err() != nil || (valid != nil && !valid()) {
+		return false
+	}
 	var idx []int
 	var urls []string
 	for i, src := range sources {
@@ -266,12 +355,15 @@ func (s *Server) readPages(ctx context.Context, send sendEvent, question string,
 	}
 	read := []int{}
 	if len(urls) > 0 {
-		for k, passages := range s.pages.Read(ctx, question, urls) {
+		for k, passages := range s.pages.ReadScoped(ctx, scope, question, urls) {
 			if len(passages) > 0 {
 				sources[idx[k]].Passages = passages
 				read = append(read, idx[k]+1)
 			}
 		}
+	}
+	if ctx.Err() != nil || (valid != nil && !valid()) {
+		return false
 	}
 	return send("status", api.AIAnswerStatus{Read: read}) == nil && len(read) > 0
 }
@@ -297,20 +389,27 @@ func startEvents(w http.ResponseWriter) sendEvent {
 }
 
 // streamAnswer sends meta (unless already sent), then the model's deltas,
-// then done or error.
-func streamAnswer(ctx context.Context, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
+// then done or error. In key mode, valid() re-verifies the session before
+// flushing events so CLI recovery or key rotation terminates open streams.
+func streamAnswer(ctx context.Context, keyMode bool, valid func() bool, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
+	if valid != nil && !valid() {
+		return
+	}
 	// Sources go out before the first token so the UI can show them at once.
 	if sendMeta && send("meta", meta) != nil {
 		return
 	}
 	err := run(func(delta string) error {
+		if ctx.Err() != nil || (valid != nil && !valid()) {
+			return context.Canceled
+		}
 		return send("delta", api.AIAnswerDelta{Text: delta})
 	})
-	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-		return // client went away; the upstream request was cancelled with it
+	if errors.Is(err, context.Canceled) || ctx.Err() != nil || (valid != nil && !valid()) {
+		return // client went away or session was revoked; the upstream request was cancelled with it
 	}
 	if err != nil {
-		code, msg := classifyAIError(err)
+		code, msg := classifyAIError(err, keyMode)
 		// Only the classification is logged: upstream text can echo the
 		// question, the answer or credentials.
 		slog.Warn(logMsg, "code", code, "status", aiStatus(err))
@@ -322,7 +421,7 @@ func streamAnswer(ctx context.Context, send sendEvent, meta api.AIAnswerMeta, se
 
 // classifyAIError maps errors to a stable code and a message that is safe
 // to show (never raw upstream text, except a redacted status detail).
-func classifyAIError(err error) (code, msg string) {
+func classifyAIError(err error, keyMode bool) (code, msg string) {
 	var st *ai.ErrStatus
 	switch {
 	case errors.Is(err, ai.ErrBusy):
@@ -334,12 +433,23 @@ func classifyAIError(err error) (code, msg string) {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "ai_timeout", "The AI endpoint took too long to answer."
 	case errors.As(err, &st) && (st.Code == 401 || st.Code == 403):
+		if keyMode {
+			return "ai_auth", "The AI endpoint rejected the configured API key."
+		}
 		return "ai_auth", "The AI endpoint rejected the API key. Check it in Settings → AI answers."
 	case errors.As(err, &st) && st.Code == 429:
 		return "ai_rate_limited", "The AI endpoint is rate limiting requests. Try again later."
 	case errors.As(err, &st):
+		if keyMode {
+			// Upstream error bodies can echo installation model names or internal
+			// endpoint URLs; hide raw details from personal profiles in key mode.
+			return "ai_status", fmt.Sprintf("The AI endpoint returned HTTP %d.", st.Code)
+		}
 		return "ai_status", statusMessage(st)
 	case errors.Is(err, secrets.ErrDecrypt), errors.Is(err, secrets.ErrNoKey):
+		if keyMode {
+			return "ai_key", "The configured AI API key can't be used."
+		}
 		return "ai_key", "The stored API key can't be used. Re-enter it in Settings → AI answers."
 	default:
 		return "ai_failed", "Couldn't reach the AI endpoint."

@@ -74,7 +74,7 @@ func (s *Server) handlePaywallChecks(w http.ResponseWriter, r *http.Request) {
 	reload := func(ctx context.Context) (paywall.Policy, error) {
 		return s.loadPaywallPolicy(ctx, uid)
 	}
-	restricted := s.paywalls.Check(r.Context(), uid, distinct, policy, reload)
+	restricted := s.paywalls.CheckScoped(r.Context(), uid, s.principalScope(r), distinct, policy, reload)
 	if restricted == nil {
 		restricted = []string{}
 	}

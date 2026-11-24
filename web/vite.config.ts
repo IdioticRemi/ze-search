@@ -31,6 +31,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": backend,
+      "/manage/api": backend,
       "/suggest": backend,
       "/opensearch.xml": backend,
       "/fav": backend,

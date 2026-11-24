@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { aiAnswerURL, fetchSearch, sseParser, type SSEEvent } from "./api";
+import {
+  aiAnswerURL,
+  boundSearchURL,
+  fetchSearch,
+  setActiveProfileHeader,
+  sseParser,
+  type SSEEvent,
+} from "./api";
 
 afterEach(() => {
   delete window.__zeBoot;
@@ -64,4 +71,18 @@ test("the last event is delivered without a trailing blank line, with CRLF and m
       { event: "done", data: "{}" },
     ],
   );
+});
+
+test("full-page search URLs carry the active profile as _p only in key mode", () => {
+  setActiveProfileHeader(null);
+  expect(boundSearchURL("q=%21w+x")).toBe("/search?q=%21w+x");
+  setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+  try {
+    expect(new URLSearchParams(boundSearchURL("q=%21w+x").split("?")[1]).get("_p")).toBe(
+      "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    expect(new URLSearchParams(boundSearchURL("q=%21w+x").split("?")[1]).get("q")).toBe("!w x");
+  } finally {
+    setActiveProfileHeader(null);
+  }
 });

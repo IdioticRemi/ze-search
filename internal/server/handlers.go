@@ -28,13 +28,39 @@ import (
 
 const maxQueryLen = 512
 
-// userID resolves the requesting user. Only the owner exists while
-// ZE_AUTH=none; session/proxy auth will plug in here.
-func (s *Server) userID(*http.Request) int64 { return store.OwnerID }
+// userID resolves the authenticated user's internal ID (OwnerID in none mode).
+func (s *Server) userID(r *http.Request) int64 { return s.principal(r).userID }
 
-// GET /search?q=... — address-bar entry point: bangs redirect immediately,
-// everything else gets the SPA shell (whose boot script starts the API call).
+// principalScope returns the non-secret isolation scope (profileID in key mode,
+// empty in none mode) used to isolate caches, flights and admission caps.
+func (s *Server) principalScope(r *http.Request) string { return s.principal(r).profileID }
+
+// GET /search?q=... — address-bar entry point: bangs redirect immediately when
+// authenticated; everything else gets the SPA shell.
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
+	if s.keyMode() && !isAllowedFetchSite(r) {
+		// Reject cross-site top-level GETs to /search so external pages cannot
+		// trigger private custom bang redirects or same-origin #ze-boot search/AI
+		// prefetches using a SameSite=Lax profile cookie.
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	p, ok := s.optionalProfile(r)
+	if s.keyMode() {
+		if want := strings.TrimSpace(r.URL.Query().Get("_p")); want != "" && (!ok || p.profileID != want) {
+			// Profile switched between /access handoff and /search arrival: never
+			// resolve another profile's custom bangs or serve ?q= for #ze-boot.
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+	}
+	if !ok {
+		// Unauthenticated in key mode: never resolve bangs or touch user data.
+		s.serveShellNoStore(w)
+		return
+	}
 	q := r.URL.Query().Get("q")
 	if rest, ok := stripAIBang(q); ok {
 		// `!ai` is handled in-app: search for the rest and ask for an answer.
@@ -45,13 +71,16 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 			if lens := r.URL.Query().Get("lens"); lens != "" {
 				params.Set("lens", lens)
 			}
+			if wantProfile := strings.TrimSpace(r.URL.Query().Get("_p")); s.keyMode() && wantProfile != "" {
+				params.Set("_p", wantProfile)
+			}
 			target = "/search?" + params.Encode()
 		}
 		http.Redirect(w, r, target, http.StatusFound)
 		return
 	}
 	if strings.Contains(q, "!") {
-		user, err := s.store.Bangs(r.Context(), s.userID(r))
+		user, err := s.store.Bangs(r.Context(), p.userID)
 		if err != nil {
 			slog.Error("load bangs", "err", err)
 		}
@@ -151,18 +180,28 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput)
 }
 
 func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in searchInput) (*api.SearchResponse, paywall.Policy, error) {
-	uid := s.userID(r)
+	p := s.principal(r)
+	uid := p.userID
 	prefs, err := s.store.Prefs(ctx, uid)
 	if err != nil {
+		if s.keyMode() {
+			return nil, paywall.Policy{}, err
+		}
 		slog.Error("load prefs", "err", err)
 		prefs = store.DefaultPrefs()
 	}
 	rules, err := s.store.DomainRules(ctx, uid)
 	if err != nil {
+		if s.keyMode() {
+			return nil, paywall.Policy{}, err
+		}
 		slog.Error("load domain rules", "err", err)
 	}
 	tags, err := s.store.DomainTags(ctx, uid)
 	if err != nil {
+		if s.keyMode() {
+			return nil, paywall.Policy{}, err
+		}
 		slog.Error("load site tags", "err", err)
 	}
 	policy := s.paywallPolicyFrom(prefs, rules, tags)
@@ -189,6 +228,7 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		}
 	}
 	resp, err := s.search.Search(ctx, search.Request{
+		Scope:       p.profileID,
 		Text:        text,
 		Vertical:    in.vertical,
 		Cursor:      in.cursor,
@@ -202,6 +242,8 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		HomeArea:    prefs.HomeArea,
 		NearMe:      near,
 		LensDomains: lensDomains,
+
+		HideInstanceNames: s.keyMode(),
 	})
 	if err != nil {
 		return nil, policy, err
@@ -223,14 +265,32 @@ func writeSearchError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, "no_providers", "no search provider is configured")
 	case errors.Is(err, context.Canceled):
 		// client went away
-	default:
-		slog.Warn("search failed", "err", err)
+	case errors.Is(err, context.DeadlineExceeded):
+		slog.Warn("search failed", "reason", "deadline_exceeded")
+		writeError(w, http.StatusGatewayTimeout, "timeout", "search timed out")
+	case errors.Is(err, search.ErrAllFailed):
+		// Never log raw err: upstream errors must not echo provider hosts or queries.
+		slog.Warn("search failed", "reason", "all_providers_failed")
 		writeError(w, http.StatusBadGateway, "upstream_unavailable", "search providers are not responding")
+	default:
+		reason := "internal"
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidCredential) {
+			reason = "store_error"
+		}
+		slog.Error("search failed", "reason", reason)
+		writeError(w, http.StatusInternalServerError, "internal", "could not complete search")
 	}
 }
 
 // GET /api/search?q=&page=&time=
 func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
+	scope := s.principalScope(r)
+	if s.keyMode() {
+		if want := strings.TrimSpace(r.URL.Query().Get("_p")); want != "" && want != scope {
+			writeError(w, http.StatusConflict, "profile_mismatch", "your session switched to another profile; reload to continue")
+			return
+		}
+	}
 	in, ok := s.parseSearchInput(w, r)
 	if !ok {
 		return
@@ -241,13 +301,16 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.vertical == provider.VerticalImages {
-		resp = s.proxyImages(resp)
+		resp = s.proxyImages(resp, scope)
 	}
 	if in.vertical == provider.VerticalVideos {
-		resp = s.proxyVideos(resp)
+		resp = s.proxyVideos(resp, scope)
 	}
 	if s.paywalls != nil && (in.vertical == provider.VerticalWeb || in.vertical == provider.VerticalNews) {
-		resp = s.paywalls.AttachHandles(s.userID(r), in.vertical, resp, policy)
+		resp = s.paywalls.AttachHandlesScoped(s.userID(r), scope, in.vertical, resp, policy)
+	}
+	if scope != "" {
+		w.Header().Set(profileHeaderName, scope)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
@@ -256,7 +319,7 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 // proxyImages points image URLs at the signed same-origin proxy. The
 // response may be shared with the search cache, so results and their image
 // payloads are copied, never mutated.
-func (s *Server) proxyImages(resp *api.SearchResponse) *api.SearchResponse {
+func (s *Server) proxyImages(resp *api.SearchResponse, scope string) *api.SearchResponse {
 	cp := *resp
 	cp.Results = make([]api.Result, 0, len(resp.Results))
 	for _, r := range resp.Results {
@@ -264,8 +327,8 @@ func (s *Server) proxyImages(resp *api.SearchResponse) *api.SearchResponse {
 			continue
 		}
 		img := *r.Image
-		img.Thumbnail = s.images.URL(imgproxy.Thumb, r.Image.Thumbnail)
-		img.Src = s.images.URL(imgproxy.Full, r.Image.Src)
+		img.Thumbnail = s.images.URLScoped(scope, imgproxy.Thumb, r.Image.Thumbnail)
+		img.Src = s.images.URLScoped(scope, imgproxy.Full, r.Image.Src)
 		if img.Thumbnail == "" {
 			continue
 		}
@@ -277,7 +340,7 @@ func (s *Server) proxyImages(resp *api.SearchResponse) *api.SearchResponse {
 
 // Videos without thumbnails still belong in the list. Copy payloads before
 // signing so a cache hit never signs an already proxied URL.
-func (s *Server) proxyVideos(resp *api.SearchResponse) *api.SearchResponse {
+func (s *Server) proxyVideos(resp *api.SearchResponse, scope string) *api.SearchResponse {
 	cp := *resp
 	cp.Results = make([]api.Result, len(resp.Results))
 	copy(cp.Results, resp.Results)
@@ -286,7 +349,7 @@ func (s *Server) proxyVideos(resp *api.SearchResponse) *api.SearchResponse {
 			continue
 		}
 		video := *r.Video
-		video.Thumbnail = s.images.URL(imgproxy.Thumb, video.Thumbnail)
+		video.Thumbnail = s.images.URLScoped(scope, imgproxy.Thumb, video.Thumbnail)
 		cp.Results[i].Video = &video
 	}
 	return &cp
@@ -305,12 +368,18 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	}
 	qs := r.URL.Query()
 	mode, raw := imgproxy.Mode(qs.Get("m")), qs.Get("u")
-	if err := s.images.Verify(mode, raw, qs.Get("s")); err != nil {
-		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+	scope := s.principalScope(r)
+	sig := qs.Get("s")
+	if err := s.images.VerifyScoped(scope, mode, raw, sig); err != nil {
+		// Preserve compatibility with pre-upgrade signed media URLs strictly for
+		// the migrated owner profile; other profiles never accept unscoped URLs.
+		if !s.keyMode() || s.principal(r).userID != store.OwnerID || s.images.Verify(mode, raw, sig) != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 	}
-	img, err := s.images.Get(r.Context(), mode, raw)
+	img, err := s.images.GetScoped(r.Context(), scope, mode, raw)
 	if err != nil {
 		// Never log err: fetch errors embed the image URL.
 		w.Header().Set("Cache-Control", "no-store")
@@ -319,26 +388,41 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", img.ContentType)
-	h.Set("Cache-Control", "private, max-age=86400")
+	if s.keyMode() {
+		h.Set("Cache-Control", "private, no-store")
+	} else {
+		h.Set("Cache-Control", "private, max-age=86400")
+	}
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Write(img.Data)
 }
 
 // GET /suggest?q= — OpenSearch suggestions format, also used by the app.
-// Always answers with a valid (possibly empty) suggestion list.
+// Always answers with a valid (possibly empty) suggestion list. Unauthenticated
+// requests in key mode immediately return empty suggestions without outbound work.
 func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	list := []string{}
-	if t := strings.TrimSpace(q); strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
-		// Address-bar bang completion: "!yo" → "!yt", "!youtube"...
-		for _, b := range s.bangs.Suggest(t, s.userBangs(r), 8) {
-			list = append(list, "!"+b.Trigger)
-		}
-	} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") {
-		prefs, err := s.store.Prefs(r.Context(), s.userID(r))
-		if err == nil && prefs.Suggestions {
-			if got, err := s.search.Suggest(r.Context(), q); err == nil {
-				list = got
+	if !s.keyMode() || isAllowedFetchSite(r) {
+		p, ok := s.optionalProfile(r)
+		if ok {
+			prefs, err := s.store.Prefs(r.Context(), p.userID)
+			if err == nil {
+				t := strings.TrimSpace(q)
+				if strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
+					// In key mode, honor prefs.Suggestions for bang completion too;
+					// in none mode preserve local bang completion regardless.
+					if !s.keyMode() || prefs.Suggestions {
+						userBangs, _ := s.store.Bangs(r.Context(), p.userID)
+						for _, b := range s.bangs.Suggest(t, userBangs, 8) {
+							list = append(list, "!"+b.Trigger)
+						}
+					}
+				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions {
+					if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
+						list = got
+					}
+				}
 			}
 		}
 	}
@@ -396,12 +480,25 @@ func (s *Server) handleOpenSearch(w http.ResponseWriter, _ *http.Request) {
 
 // GET /fav/{host}
 func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
-	get, missTTL := s.favicon.Get, "private, max-age=3600"
+	scope := s.principalScope(r)
+	if s.keyMode() {
+		// A delayed icon load from another profile's results must not fetch
+		// under the profile another tab switched to.
+		if want := strings.TrimSpace(r.URL.Query().Get("_p")); want != "" && want != scope {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
+		}
+	}
+	get, missTTL := s.favicon.GetScoped, "private, max-age=3600"
+	if s.keyMode() {
+		missTTL = "no-store"
+	}
 	if r.URL.Query().Get("cached") == "1" {
 		// A miss may become a hit once the icon is fetched elsewhere.
-		get, missTTL = s.favicon.Cached, "no-store"
+		get, missTTL = s.favicon.CachedScoped, "no-store"
 	}
-	data, ct, err := get(r.Context(), r.PathValue("host"))
+	data, ct, err := get(r.Context(), scope, r.PathValue("host"))
 	if err != nil {
 		w.Header().Set("Cache-Control", missTTL)
 		http.NotFound(w, r)
@@ -409,7 +506,11 @@ func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", ct)
-	h.Set("Cache-Control", "private, max-age=604800")
+	if s.keyMode() {
+		h.Set("Cache-Control", "private, no-store")
+	} else {
+		h.Set("Cache-Control", "private, max-age=604800")
+	}
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Write(data)
 }

@@ -33,7 +33,25 @@ import { Switch, SwitchButton } from "./controls";
 import { Select } from "./select";
 import { Section } from "./settings-section";
 
-const KEY = ["providers"] as const;
+export type ProvidersApi = {
+  queryKey: readonly string[];
+  list: () => Promise<ProvidersResponse>;
+  create: (p: ProviderInput) => Promise<ProvidersResponse>;
+  update: (id: number, p: ProviderInput) => Promise<ProvidersResponse>;
+  remove: (id: number) => Promise<ProvidersResponse>;
+  reorder: (ids: number[]) => Promise<ProvidersResponse>;
+  test: (p: ProviderInput & { id?: number }) => Promise<ProviderTestResult>;
+};
+
+const DEFAULT_API: ProvidersApi = {
+  queryKey: ["providers"],
+  list: listProviders,
+  create: createProvider,
+  update: updateProvider,
+  remove: deleteProvider,
+  reorder: reorderProviders,
+  test: testProvider,
+};
 
 const STATE_STYLE: Record<ProviderState, { dot: string; label: string }> = {
   ok: { dot: "bg-ok", label: "Healthy" },
@@ -43,12 +61,15 @@ const STATE_STYLE: Record<ProviderState, { dot: string; label: string }> = {
   disabled: { dot: "border border-line-strong bg-transparent", label: "Disabled" },
 };
 
-function useProviderMutation<T>(fn: (v: T) => Promise<ProvidersResponse>) {
+function useProviderMutation<T>(
+  queryKey: readonly string[],
+  fn: (v: T) => Promise<ProvidersResponse>,
+) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: fn,
     onSuccess: (data) => {
-      qc.setQueryData(KEY, data);
+      qc.setQueryData(queryKey, data);
       // Provider changes invalidate cached result pages.
       invalidateResults(qc);
       void qc.invalidateQueries({ queryKey: ["verticals"] });
@@ -56,16 +77,18 @@ function useProviderMutation<T>(fn: (v: T) => Promise<ProvidersResponse>) {
   });
 }
 
-export function ProvidersSection() {
+export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) {
   const { data, isPending, isError } = useQuery({
-    queryKey: KEY,
-    queryFn: listProviders,
+    queryKey: api.queryKey,
+    queryFn: api.list,
     refetchInterval: 30_000,
   });
   const [editing, setEditing] = useState<number | "new" | null>(null);
-  const reorder = useProviderMutation(reorderProviders);
-  const toggle = useProviderMutation(({ p, enabled }: { p: ProviderInstance; enabled: boolean }) =>
-    updateProvider(p.id, { type: p.type, name: p.name, config: p.config, enabled }),
+  const reorder = useProviderMutation(api.queryKey, api.reorder);
+  const toggle = useProviderMutation(
+    api.queryKey,
+    ({ p, enabled }: { p: ProviderInstance; enabled: boolean }) =>
+      api.update(p.id, { type: p.type, name: p.name, config: p.config, enabled }),
   );
 
   const instances = data?.instances ?? [];
@@ -168,13 +191,19 @@ export function ProvidersSection() {
             </p>
           )}
           {editing === p.id && (
-            <ProviderEditor key={p.id} types={types} instance={p} onDone={() => setEditing(null)} />
+            <ProviderEditor
+              key={p.id}
+              api={api}
+              types={types}
+              instance={p}
+              onDone={() => setEditing(null)}
+            />
           )}
         </div>
       ))}
       {editing === "new" ? (
         <div className="py-3">
-          <ProviderEditor types={types} onDone={() => setEditing(null)} />
+          <ProviderEditor api={api} types={types} onDone={() => setEditing(null)} />
         </div>
       ) : (
         <div className="py-3">
@@ -232,10 +261,12 @@ function toInput(d: Draft): ProviderInput {
 }
 
 function ProviderEditor({
+  api,
   types,
   instance,
   onDone,
 }: {
+  api: ProvidersApi;
   types: ProviderType[];
   instance?: ProviderInstance;
   onDone: () => void;
@@ -256,12 +287,12 @@ function ProviderEditor({
         },
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const save = useProviderMutation((d: Draft) =>
-    instance ? updateProvider(instance.id, toInput(d)) : createProvider(toInput(d)),
+  const save = useProviderMutation(api.queryKey, (d: Draft) =>
+    instance ? api.update(instance.id, toInput(d)) : api.create(toInput(d)),
   );
-  const remove = useProviderMutation(() => deleteProvider(instance!.id));
+  const remove = useProviderMutation(api.queryKey, () => api.remove(instance!.id));
   const test = useMutation<ProviderTestResult, Error, Draft>({
-    mutationFn: (d) => testProvider({ ...toInput(d), id: instance?.id }),
+    mutationFn: (d) => api.test({ ...toInput(d), id: instance?.id }),
   });
   const typeInfo = types.find((t) => t.type === draft.type);
   const setConfig = (k: string, v: unknown) => {

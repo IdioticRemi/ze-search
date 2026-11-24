@@ -41,11 +41,12 @@ const (
 	maxRetryAfterTTL = time.Hour
 	maxHostCooldowns = 512
 
-	maxBodyBytes = 1 << 20 // 1 MiB decoded HTML prefix
-	fetchTimeout = 3 * time.Second
-	waitGrace    = 500 * time.Millisecond
-	maxRedirects = 1
-	globalLimit  = 4
+	maxBodyBytes  = 1 << 20 // 1 MiB decoded HTML prefix
+	fetchTimeout  = 3 * time.Second
+	waitGrace     = 500 * time.Millisecond
+	maxRedirects  = 1
+	globalLimit   = 4
+	perScopeLimit = 2
 )
 
 // Getter fetches an untrusted public HTTPS URL; *fetch.Client in production.
@@ -106,6 +107,7 @@ func hostAllowed(hp *search.HostPolicy, normHost string) bool {
 
 type handleEntry struct {
 	userID   int64
+	scope    string
 	vertical provider.Vertical
 	url      string
 	dedupKey string
@@ -137,9 +139,10 @@ type Service struct {
 	verdicts     *cache.LRU[verdictKind]
 	hostCooldown *cache.LRU[struct{}]
 
-	globalSem   chan struct{}
-	hostMu      sync.Mutex
-	activeHosts map[string]struct{}
+	globalSem    chan struct{}
+	hostMu       sync.Mutex
+	activeHosts  map[string]struct{}
+	activeScopes map[string]int
 
 	flightMu sync.Mutex
 	flights  map[string]*flight
@@ -170,6 +173,7 @@ func New(get Getter, now func() time.Time) *Service {
 		hostCooldown: cache.NewLRUWithClock[struct{}](maxHostCooldowns, now),
 		globalSem:    make(chan struct{}, globalLimit),
 		activeHosts:  map[string]struct{}{},
+		activeScopes: map[string]int{},
 		flights:      map[string]*flight{},
 	}
 }
@@ -178,6 +182,12 @@ func New(get Getter, now func() time.Time) *Service {
 // attached to up to MaxCandidates eligible rows in final display order. The
 // input response is never mutated (it may be shared with the search cache).
 func (s *Service) AttachHandles(userID int64, vertical provider.Vertical, resp *api.SearchResponse, policy Policy) *api.SearchResponse {
+	return s.AttachHandlesScoped(userID, "", vertical, resp, policy)
+}
+
+// AttachHandlesScoped binds issued handles to both userID and principal scope
+// (profileID in key mode).
+func (s *Service) AttachHandlesScoped(userID int64, scope string, vertical provider.Vertical, resp *api.SearchResponse, policy Policy) *api.SearchResponse {
 	if resp == nil || len(resp.Results) == 0 || !policy.AllowsVertical(vertical) {
 		return resp
 	}
@@ -209,6 +219,7 @@ func (s *Service) AttachHandles(userID int64, vertical provider.Vertical, resp *
 		seen[dedupKey] = struct{}{}
 		handle, err := s.issueHandle(handleEntry{
 			userID:   userID,
+			scope:    scope,
 			vertical: vertical,
 			url:      cleanURL,
 			dedupKey: dedupKey,
@@ -237,6 +248,12 @@ func (s *Service) AttachHandles(userID int64, vertical provider.Vertical, resp *
 // If reload is non-nil, it is re-queried before opening the initial publisher
 // request and again before following any redirect hop.
 func (s *Service) Check(ctx context.Context, userID int64, handles []string, policy Policy, reload PolicyLoader) []string {
+	return s.CheckScoped(ctx, userID, "", handles, policy, reload)
+}
+
+// CheckScoped isolates cached verdicts, in-flight fetches and per-profile
+// admission caps by scope (profileID in key mode, empty in none mode).
+func (s *Service) CheckScoped(ctx context.Context, userID int64, scope string, handles []string, policy Policy, reload PolicyLoader) []string {
 	out := []string{}
 	if len(handles) == 0 || policy.Scope == api.ArticlePaywallCheckOff || ctx.Err() != nil {
 		return out
@@ -259,16 +276,20 @@ func (s *Service) Check(ctx context.Context, userID int64, handles []string, pol
 		}
 		seenHandle[h] = struct{}{}
 		entry, ok := s.handles.Get(h)
-		if !ok || entry.userID != userID {
+		if !ok || entry.userID != userID || entry.scope != scope {
 			continue
 		}
 		if !policy.AllowsVertical(entry.vertical) || !hostAllowed(hp, entry.normHost) {
 			continue
 		}
+		vkey := urlDigest(entry.dedupKey)
+		if scope != "" {
+			vkey = scope + "\x00" + vkey
+		}
 		cands = append(cands, candidate{
 			handle: h,
 			entry:  entry,
-			key:    urlDigest(entry.dedupKey),
+			key:    vkey,
 		})
 	}
 	if len(cands) == 0 {
@@ -333,7 +354,7 @@ func (s *Service) Check(ctx context.Context, userID int64, handles []string, pol
 			s.flightMu.Unlock()
 			continue
 		}
-		if !s.tryAcquire(c.entry.normHost) {
+		if !s.tryAcquire(scope, c.entry.normHost) {
 			s.flightMu.Unlock()
 			continue
 		}
@@ -341,7 +362,7 @@ func (s *Service) Check(ctx context.Context, userID int64, handles []string, pol
 		s.flights[c.key] = fl
 		s.flightMu.Unlock()
 
-		go s.runFetch(fl, c.key, c.entry.url, c.entry.normHost, c.entry.vertical, policy, reload)
+		go s.runFetch(fl, scope, c.key, c.entry.url, c.entry.normHost, c.entry.vertical, policy, reload)
 		waits = append(waits, pending{handle: c.handle, fl: fl})
 	}
 
@@ -385,14 +406,14 @@ waitLoop:
 
 var errPolicyDenied = errors.New("paywall: denied by live policy")
 
-func (s *Service) runFetch(fl *flight, key, rawURL, normHost string, vertical provider.Vertical, policy Policy, reload PolicyLoader) {
+func (s *Service) runFetch(fl *flight, scope, key, rawURL, normHost string, vertical provider.Vertical, policy Policy, reload PolicyLoader) {
 	defer func() {
 		s.flightMu.Lock()
 		if s.flights[key] == fl {
 			delete(s.flights, key)
 		}
 		s.flightMu.Unlock()
-		s.release(normHost)
+		s.release(scope, normHost)
 		close(fl.done)
 	}()
 
@@ -478,26 +499,36 @@ func (s *Service) recordError(key, normHost string, err error) {
 	}
 }
 
-func (s *Service) tryAcquire(normHost string) bool {
+func (s *Service) tryAcquire(scope, normHost string) bool {
 	select {
 	case s.globalSem <- struct{}{}:
 	default:
 		return false
 	}
 	s.hostMu.Lock()
-	if _, busy := s.activeHosts[normHost]; busy {
+	if _, busy := s.activeHosts[normHost]; busy || (scope != "" && s.activeScopes[scope] >= perScopeLimit) {
 		s.hostMu.Unlock()
 		<-s.globalSem
 		return false
 	}
 	s.activeHosts[normHost] = struct{}{}
+	if scope != "" {
+		s.activeScopes[scope]++
+	}
 	s.hostMu.Unlock()
 	return true
 }
 
-func (s *Service) release(normHost string) {
+func (s *Service) release(scope, normHost string) {
 	s.hostMu.Lock()
 	delete(s.activeHosts, normHost)
+	if scope != "" {
+		if n := s.activeScopes[scope] - 1; n <= 0 {
+			delete(s.activeScopes, scope)
+		} else {
+			s.activeScopes[scope] = n
+		}
+	}
 	s.hostMu.Unlock()
 	<-s.globalSem
 }

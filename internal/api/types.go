@@ -516,3 +516,76 @@ type AITurn struct {
 	Role    string `json:"role"` // "assistant" or "user"
 	Content string `json:"content"`
 }
+
+// AICapabilities is the profile-safe view of installation AI availability.
+// It never exposes endpoint URLs, model config or credential metadata.
+type AICapabilities struct {
+	Enabled   bool `json:"enabled"`
+	ReadPages bool `json:"readPages"`
+}
+
+// ---- auth, profiles & installation management ----
+
+// AuthSession reports the current profile session state for the browser.
+type AuthSession struct {
+	AuthMode      string     `json:"authMode"` // "none" or "key"
+	Authenticated bool       `json:"authenticated"`
+	ProfileID     string     `json:"profileId,omitempty"`
+	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+}
+
+// KeyLoginRequest submits a permanent profile or management key via POST body.
+type KeyLoginRequest struct {
+	Key string `json:"key"`
+}
+
+// AccessRequest exchanges a profile account key from the /access fragment shell.
+type AccessRequest struct {
+	Key                      string `json:"key"`
+	ConfirmSwitch            bool   `json:"confirmSwitch,omitempty"`
+	ExpectedCurrentProfileID string `json:"expectedCurrentProfileId,omitempty"`
+}
+
+// AccessResponse reports whether /access authenticated immediately or needs
+// explicit confirmation before switching a signed-in browser to another profile.
+type AccessResponse struct {
+	Status           string `json:"status"` // "authenticated" or "confirm_switch"
+	ProfileID        string `json:"profileId,omitempty"`
+	CurrentProfileID string `json:"currentProfileId,omitempty"`
+	TargetProfileID  string `json:"targetProfileId,omitempty"`
+}
+
+// ClaimPreviewRequest validates a one-time claim/invite/recovery token without
+// consuming it.
+type ClaimPreviewRequest struct {
+	Kind  string `json:"kind"` // "owner_claim", "invite", or "recovery"
+	Token string `json:"token"`
+}
+
+type ClaimPreviewResponse struct {
+	Kind             string    `json:"kind"`
+	ProfileID        string    `json:"profileId,omitempty"`
+	ExpiresAt        time.Time `json:"expiresAt"`
+	CurrentProfileID string    `json:"currentProfileId,omitempty"`
+}
+
+// ClaimRedeemRequest atomically consumes a one-time claim/invite/recovery token.
+type ClaimRedeemRequest struct {
+	Kind                     string `json:"kind"`
+	Token                    string `json:"token"`
+	ConfirmSwitch            bool   `json:"confirmSwitch,omitempty"`
+	ExpectedCurrentProfileID string `json:"expectedCurrentProfileId,omitempty"`
+}
+
+// IssuedKeyResponse returns a newly issued permanent account key exactly once.
+type IssuedKeyResponse struct {
+	ProfileID  string `json:"profileId"`
+	AccountKey string `json:"accountKey"`
+}
+
+// ManagementSession reports the current /manage session state.
+type ManagementSession struct {
+	AuthMode      string     `json:"authMode"` // "none" or "key"
+	Authenticated bool       `json:"authenticated"`
+	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+}

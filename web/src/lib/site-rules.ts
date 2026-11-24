@@ -15,7 +15,16 @@ import type {
   SearchResponse,
   TagEffect,
 } from "../gen/api";
-import { createDomainRule, deleteDomainRule, listDomainRules, putDomainTags } from "./api";
+import {
+  ApiError,
+  createDomainRule,
+  deleteDomainRule,
+  getActiveProfileHeader,
+  getAuthEpoch,
+  listDomainRules,
+  putDomainTags,
+  withProfileHeader,
+} from "./api";
 import { invalidateResults } from "./ai";
 import {
   canonicalHost,
@@ -150,6 +159,9 @@ type Change = {
   tag?: DomainTag;
   /** Set when the click didn't change what the result shows. */
   outcome?: string;
+  /** Bound synchronously when the mutation is queued so profile switches cannot retarget it. */
+  epoch: number;
+  profileId: string | null;
 };
 function tagNotice(change: Change) {
   const tag = change.tag ?? "";
@@ -186,22 +198,54 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
     knownHidden.current = undefined;
   }, [visit.number]);
   const mutation = useMutation({
+    networkMode: "always",
+    scope: { id: "site-rules" },
     mutationFn: async (change: Change) => {
-      if (change.tags !== undefined)
-        return putDomainTags({
+      if (change.epoch !== getAuthEpoch()) {
+        throw new ApiError(409, "profile_mismatch", "profile changed before save could run");
+      }
+      if (change.tags !== undefined) {
+        const body = {
           domain: domainInput(change.domain),
           tags: change.tags,
           dismissed: change.dismissed ?? [],
-        });
-      if (change.action)
-        return createDomainRule({ domain: domainInput(change.domain), action: change.action });
-      if (change.previous) await deleteDomainRule(change.previous.id);
+        };
+        return withProfileHeader(change.profileId, () => putDomainTags(body));
+      }
+      if (change.action) {
+        const body = { domain: domainInput(change.domain), action: change.action };
+        return withProfileHeader(change.profileId, () => createDomainRule(body));
+      }
+      if (change.previous) {
+        await withProfileHeader(change.profileId, () => deleteDomainRule(change.previous!.id));
+      }
     },
     onMutate: async (change) => {
+      const epoch = change.epoch;
+      if (epoch !== getAuthEpoch()) {
+        return {
+          epoch,
+          aborted: true as const,
+          previousRules: [] as DomainRule[],
+          previousSites: [] as DomainTags[],
+          previousPage: undefined as ResultPages | undefined,
+          previousHidden: undefined as Map<unknown, Result[]> | undefined,
+        };
+      }
       await qc.cancelQueries({ queryKey: ["search"] });
       await qc.cancelQueries({ queryKey: ["paywall-checks"] });
       await qc.cancelQueries({ queryKey: domainRulesQuery.queryKey });
       await qc.cancelQueries({ queryKey: domainTagsQuery.queryKey });
+      if (epoch !== getAuthEpoch()) {
+        return {
+          epoch,
+          aborted: true as const,
+          previousRules: [] as DomainRule[],
+          previousSites: [] as DomainTags[],
+          previousPage: undefined as ResultPages | undefined,
+          previousHidden: undefined as Map<unknown, Result[]> | undefined,
+        };
+      }
       const previousRules = qc.getQueryData(domainRulesQuery.queryKey) ?? [];
       const previousSites = qc.getQueryData(domainTagsQuery.queryKey) ?? [];
       const previousPage = qc.getQueryData<ResultPages>(change.searchKey);
@@ -283,26 +327,33 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
                 : `${change.action ? verb[change.action] : "Removed rule for"} ${change.domain}`,
           change: change.undo ? undefined : change,
         });
-      return { previousRules, previousSites, previousPage, previousHidden };
+      return {
+        epoch,
+        aborted: false as const,
+        previousRules,
+        previousSites,
+        previousPage,
+        previousHidden,
+      };
     },
     onError: (_error, change, ctx) => {
-      if (ctx) {
-        qc.setQueryData(domainRulesQuery.queryKey, ctx.previousRules);
-        qc.setQueryData(domainTagsQuery.queryKey, ctx.previousSites);
-        qc.setQueryData(change.searchKey, ctx.previousPage);
-        if (activeVisit.current === change.visit)
-          knownHidden.current = ctx.previousHidden && {
-            revision: qc.getQueryState(change.searchKey)?.dataUpdateCount,
-            pages: ctx.previousHidden,
-          };
-      }
+      if (!ctx || ctx.aborted || ctx.epoch !== getAuthEpoch()) return;
+      qc.setQueryData(domainRulesQuery.queryKey, ctx.previousRules);
+      qc.setQueryData(domainTagsQuery.queryKey, ctx.previousSites);
+      qc.setQueryData(change.searchKey, ctx.previousPage);
+      if (activeVisit.current === change.visit)
+        knownHidden.current = ctx.previousHidden && {
+          revision: qc.getQueryState(change.searchKey)?.dataUpdateCount,
+          pages: ctx.previousHidden,
+        };
       if (activeVisit.current === change.visit)
         setNotice({
           identity: change.identity,
           text: `Couldn't save ${change.tags !== undefined ? "tags" : "the rule"} for ${change.domain}`,
         });
     },
-    onSuccess: (saved, change) => {
+    onSuccess: (saved, change, ctx) => {
+      if (!ctx || ctx.aborted || ctx.epoch !== getAuthEpoch()) return;
       if (saved && "tags" in saved) {
         const savedDomain = canonicalHost(saved.domain);
         qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) => [
@@ -404,6 +455,8 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           searchKey,
           identity: searchIdentity,
           visit: visit.number,
+          epoch: getAuthEpoch(),
+          profileId: getActiveProfileHeader(),
         });
     },
     change: (host: string, action?: DomainAction) => {
@@ -418,6 +471,8 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           searchKey,
           identity: searchIdentity,
           visit: visit.number,
+          epoch: getAuthEpoch(),
+          profileId: getActiveProfileHeader(),
         });
     },
     notice: notice?.identity === searchIdentity ? notice : undefined,
@@ -437,6 +492,8 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           dismissed: change.previousDismissed,
           previousDismissed: change.dismissed,
           tag: change.tag,
+          epoch: getAuthEpoch(),
+          profileId: getActiveProfileHeader(),
         });
     },
   };

@@ -14,7 +14,13 @@ import {
   type Ref,
 } from "react";
 import type { Bang } from "../gen/api";
-import { fetchSuggestions, lookupBang, searchBangs, searchQueryString } from "../lib/api";
+import {
+  boundSearchURL,
+  fetchSuggestions,
+  lookupBang,
+  searchBangs,
+  searchQueryString,
+} from "../lib/api";
 import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
 import { convert } from "../lib/instant/currency";
@@ -258,7 +264,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
     inputRef.current?.blur();
     if (hasBang(query)) {
       // Bangs are resolved by the server with an instant redirect.
-      window.location.assign(`/search?${searchQueryString({ q: query, type, lens })}`);
+      window.location.assign(boundSearchURL(searchQueryString({ q: query, type, lens })));
       return;
     }
     void navigate({ to: "/search", search: { q: query, type, lens } });

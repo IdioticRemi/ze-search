@@ -43,7 +43,16 @@ type Reader struct {
 	pages    *cache.LRU[[]Passage]
 	failures *cache.LRU[struct{}]
 	sem      chan struct{}
+	scopeMu  sync.Mutex
+	scopes   map[string]*pageScopeSlot
 }
+
+type pageScopeSlot struct {
+	sem  chan struct{}
+	refs int
+}
+
+const perScopePagesLimit = 1
 
 func New(get Getter) *Reader {
 	return &Reader{
@@ -51,6 +60,7 @@ func New(get Getter) *Reader {
 		pages:    cache.NewLRU[[]Passage](100),
 		failures: cache.NewLRU[struct{}](200),
 		sem:      make(chan struct{}, maxConcurrent),
+		scopes:   map[string]*pageScopeSlot{},
 	}
 }
 
@@ -66,20 +76,75 @@ func NewDefault() *Reader {
 	}))
 }
 
+func (r *Reader) acquire(ctx context.Context, scope string) (func(), error) {
+	var held []chan struct{}
+	var releaseRef func()
+	if scope != "" {
+		r.scopeMu.Lock()
+		slot := r.scopes[scope]
+		if slot == nil {
+			slot = &pageScopeSlot{sem: make(chan struct{}, perScopePagesLimit)}
+			r.scopes[scope] = slot
+		}
+		slot.refs++
+		r.scopeMu.Unlock()
+		releaseRef = func() {
+			r.scopeMu.Lock()
+			if sl := r.scopes[scope]; sl != nil {
+				if sl.refs--; sl.refs == 0 {
+					delete(r.scopes, scope)
+				}
+			}
+			r.scopeMu.Unlock()
+		}
+		select {
+		case slot.sem <- struct{}{}:
+			held = append(held, slot.sem)
+		case <-ctx.Done():
+			releaseRef()
+			return nil, ctx.Err()
+		}
+	}
+	select {
+	case r.sem <- struct{}{}:
+		held = append(held, r.sem)
+	case <-ctx.Done():
+		for _, c := range held {
+			<-c
+		}
+		if releaseRef != nil {
+			releaseRef()
+		}
+		return nil, ctx.Err()
+	}
+	return func() {
+		for _, c := range held {
+			<-c
+		}
+		if releaseRef != nil {
+			releaseRef()
+		}
+	}, nil
+}
+
 // Read returns the passages of each URL most relevant to question (nil for
 // a page that couldn't be read). Pages are fetched in parallel, once each and
 // never retried; after the total deadline, whatever arrived is used. Failures
 // are remembered for a while so a broken page isn't fetched on every press.
 func (r *Reader) Read(ctx context.Context, question string, urls []string) [][]string {
+	return r.ReadScoped(ctx, "", question, urls)
+}
+
+// ReadScoped isolates cached page text and per-profile concurrency by scope.
+func (r *Reader) ReadScoped(ctx context.Context, scope, question string, urls []string) [][]string {
 	out := make([][]string, len(urls))
 	ctx, cancel := context.WithTimeout(ctx, totalTimeout)
 	defer cancel()
-	select {
-	case r.sem <- struct{}{}:
-		defer func() { <-r.sem }()
-	case <-ctx.Done():
+	release, err := r.acquire(ctx, scope)
+	if err != nil {
 		return out
 	}
+	defer release()
 
 	var (
 		wg               sync.WaitGroup
@@ -87,12 +152,13 @@ func (r *Reader) Read(ctx context.Context, question string, urls []string) [][]s
 		cached, failures int
 	)
 	for i, u := range urls {
-		if p, ok := r.pages.Get(u); ok {
+		cacheKey := scope + "\x00" + u
+		if p, ok := r.pages.Get(cacheKey); ok {
 			out[i] = Select(question, p)
 			cached++
 			continue
 		}
-		if _, failed := r.failures.Get(u); failed {
+		if _, failed := r.failures.Get(cacheKey); failed {
 			mu.Lock()
 			failures++
 			mu.Unlock()
@@ -104,14 +170,14 @@ func (r *Reader) Read(ctx context.Context, question string, urls []string) [][]s
 				// A page that failed on its own is remembered; one cut short
 				// by the total deadline or by the client leaving is not.
 				if ctx.Err() == nil {
-					r.failures.Set(u, struct{}{}, failTTL)
+					r.failures.Set(cacheKey, struct{}{}, failTTL)
 				}
 				mu.Lock()
 				failures++
 				mu.Unlock()
 				return
 			}
-			r.pages.Set(u, p, readTTL)
+			r.pages.Set(cacheKey, p, readTTL)
 			sel := Select(question, p)
 			mu.Lock()
 			out[i] = sel

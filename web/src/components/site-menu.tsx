@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import type { DomainAction, DomainTags, Result } from "../gen/api";
+import { boundSearchURL } from "../lib/api";
 import { usePrefs } from "../lib/queries";
 import {
   isRankEffect,
@@ -310,7 +311,20 @@ export function SiteMenuProvider({
                         <Menu.Separator className="my-1 border-t border-line" />
                         <Menu.LinkItem
                           className={itemClass}
-                          href={`/search?q=${encodeURIComponent(`site:${result.host} ${query}`)}`}
+                          href={`/search?${new URLSearchParams({ q: `site:${result.host} ${query}` }).toString()}`}
+                          onClick={(e) => {
+                            // Keep the visible/copyable link clean; bind only this tab's navigation.
+                            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
+                              return;
+                            e.preventDefault();
+                            window.location.assign(
+                              boundSearchURL(
+                                new URLSearchParams({
+                                  q: `site:${result.host} ${query}`,
+                                }).toString(),
+                              ),
+                            );
+                          }}
                         >
                           More from this site
                         </Menu.LinkItem>

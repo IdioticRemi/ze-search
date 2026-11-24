@@ -3,6 +3,7 @@ import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { authSessionQuery } from "../lib/auth";
 import { DEFAULT_PREFS, lensesQuery, prefsQuery } from "../lib/queries";
 import {
   ApiError,
@@ -32,6 +33,7 @@ vi.mock("../components/ai-section", () => ({ AISection: () => null }));
 vi.mock("../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/api")>()),
   getVerticals: () => new Promise(() => {}),
+  getAuthSession: () => Promise.resolve({ authMode: "none", authenticated: true }),
 
   createDomainRule: vi.fn(),
   listLenses: vi.fn(() => Promise.resolve([])),
@@ -87,6 +89,7 @@ beforeEach(() => {
   });
   notifyManager.setScheduler(queueMicrotask);
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  qc.setQueryData(authSessionQuery.queryKey, { authMode: "none", authenticated: true });
   qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false });
   qc.setQueryData(lensesQuery.queryKey, []);
   qc.setQueryData(["domain-rules"], [{ id: 1, domain: "example.com", action: "block" }]);

@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { aiConfigQuery } from "../lib/ai";
+import { authSessionQuery } from "../lib/auth";
 import {
   ApiError,
   checkPaywalls,
@@ -42,7 +43,11 @@ const mocks = vi.hoisted(() => ({
     lens?: string;
   },
   navigate: vi.fn(),
-  historyState: {} as { zeViewer?: boolean; zeVideoLimit?: { key: string; count: number } },
+  historyState: {} as {
+    zeViewer?: boolean;
+    zeVideoLimit?: { key: string; count: number };
+    zeProfile?: string;
+  },
 }));
 vi.mock("../router", () => ({ searchRoute: { useSearch: () => mocks.params } }));
 vi.mock("../lib/instant", async (original) => ({
@@ -105,6 +110,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     createDomainRule: vi.fn(),
     deleteDomainRule: vi.fn(() => Promise.resolve()),
     getAIConfig: () => new Promise(() => {}),
+    getAuthSession: () => Promise.resolve({ authMode: "none", authenticated: true }),
     getPrefs: () => new Promise(() => {}),
     getVerticals: () => new Promise(() => {}),
     getRates: vi.fn(() => new Promise(() => {})),
@@ -147,7 +153,9 @@ beforeEach(() => {
     .mockReturnValue(new Promise(() => {}));
   vi.mocked(checkPaywalls).mockReset().mockResolvedValue({ restricted: [] });
   mocks.historyState = {};
+  window.history.replaceState(null, "");
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  qc.setQueryData(authSessionQuery.queryKey, { authMode: "none", authenticated: true });
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
     query: mocks.params.q,
     results: [],
@@ -2733,4 +2741,158 @@ test("site menu matches canonical rules and tags for trailing-dot and IDNA hosts
   vi.mocked(deleteDomainRule).mockResolvedValueOnce(undefined);
   await act(async () => removeIdnBtn.click());
   expect(deleteDomainRule).toHaveBeenCalledWith(12);
+});
+
+test("open /search tab never replays Profile A's query under Profile B after a cross-tab switch", async () => {
+  mocks.params = { q: "profile-a-private-query" };
+  vi.mocked(fetchSearch).mockClear();
+  qc.setQueryData(authSessionQuery.queryKey, {
+    authMode: "key",
+    authenticated: true,
+    profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "profile-a-private-query",
+    results: [
+      {
+        id: "1",
+        kind: "web",
+        url: "https://a.example",
+        displayUrl: "a.example",
+        title: "Hit A",
+        snippet: "",
+        host: "a.example",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 1,
+  });
+
+  await render();
+  expect(container.textContent).toContain("Hit A");
+  vi.mocked(fetchSearch).mockClear();
+
+  // Cross-tab switch clears profile caches and switches session to Profile B.
+  await act(async () => {
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "auth" });
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+  });
+
+  expect(container.textContent).toContain("Session changed");
+  expect(container.textContent).not.toContain("Hit A");
+  expect(fetchSearch).not.toHaveBeenCalled();
+});
+
+test("Back to a /search entry created by Profile A never replays its query under Profile B", async () => {
+  mocks.params = { q: "profile-a-history-query" };
+  qc.setQueryData(authSessionQuery.queryKey, {
+    authMode: "key",
+    authenticated: true,
+    profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  await render();
+  // Mounting under A stamps the current history entry with its owner.
+  expect((window.history.state as { zeProfile?: string } | null)?.zeProfile).toBe(
+    "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  );
+  await act(async () => root.unmount());
+
+  // Another tab switched to Profile B; Back remounts the page on A's entry.
+  root = createRoot(container);
+  qc.clear();
+  vi.mocked(fetchSearch).mockClear();
+  qc.setQueryData(authSessionQuery.queryKey, {
+    authMode: "key",
+    authenticated: true,
+    profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  });
+  mocks.historyState = { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" };
+  await render();
+
+  expect(container.textContent).toContain("Session changed");
+  expect(fetchSearch).not.toHaveBeenCalled();
+  expect((window.history.state as { zeProfile?: string } | null)?.zeProfile).toBe(
+    "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  );
+});
+
+test("a Profile A entry seen as Profile B drops its _p-bound boot prefetch", async () => {
+  mocks.params = { q: "cats" };
+  qc.setQueryData(authSessionQuery.queryKey, {
+    authMode: "key",
+    authenticated: true,
+    profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  });
+  mocks.historyState = { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" };
+  window.__zeBoot = {
+    search: "?q=cats&_p=prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    res: Promise.resolve(new Response(null, { status: 409 })),
+  };
+  await render();
+  expect(container.textContent).toContain("Session changed");
+  // Otherwise B's next deliberate search for "cats" would adopt it and fail.
+  expect(window.__zeBoot).toBeUndefined();
+});
+
+test("signing in as Profile B from a signed-out Profile A entry goes home instead of resuming A's search", async () => {
+  mocks.params = { q: "profile-a-signed-out-query" };
+  window.history.replaceState(null, "", "/search?q=profile-a-signed-out-query");
+  mocks.historyState = { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" };
+  qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+  try {
+    await render();
+    const input = container.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "K".repeat(43),
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input.closest("form")!.requestSubmit();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(fetchSpy).toHaveBeenCalledWith("/api/auth/login", expect.anything());
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: "/", replace: true });
+    expect(fetchSearch).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+    window.history.replaceState(null, "", "/");
+  }
+});
+
+test("stripping _p moves the profile binding into history state before the session loads", async () => {
+  window.history.replaceState(null, "", "/search?q=cats&_p=prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+  qc.removeQueries({ queryKey: authSessionQuery.queryKey });
+  try {
+    await render();
+    expect(window.location.search).toBe("?q=cats");
+    expect((window.history.state as { zeProfile?: string } | null)?.zeProfile).toBe(
+      "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
 });

@@ -559,3 +559,82 @@ export interface AITurn {
   role: string; // "assistant" or "user"
   content: string;
 }
+/**
+ * AICapabilities is the profile-safe view of installation AI availability.
+ * It never exposes endpoint URLs, model config or credential metadata.
+ */
+export interface AICapabilities {
+  enabled: boolean;
+  readPages: boolean;
+}
+/**
+ * AuthSession reports the current profile session state for the browser.
+ */
+export interface AuthSession {
+  authMode: string; // "none" or "key"
+  authenticated: boolean;
+  profileId?: string;
+  expiresAt?: string /* RFC3339 */;
+}
+/**
+ * KeyLoginRequest submits a permanent profile or management key via POST body.
+ */
+export interface KeyLoginRequest {
+  key: string;
+}
+/**
+ * AccessRequest exchanges a profile account key from the /access fragment shell.
+ */
+export interface AccessRequest {
+  key: string;
+  confirmSwitch?: boolean;
+  expectedCurrentProfileId?: string;
+}
+/**
+ * AccessResponse reports whether /access authenticated immediately or needs
+ * explicit confirmation before switching a signed-in browser to another profile.
+ */
+export interface AccessResponse {
+  status: string; // "authenticated" or "confirm_switch"
+  profileId?: string;
+  currentProfileId?: string;
+  targetProfileId?: string;
+}
+/**
+ * ClaimPreviewRequest validates a one-time claim/invite/recovery token without
+ * consuming it.
+ */
+export interface ClaimPreviewRequest {
+  kind: string; // "owner_claim", "invite", or "recovery"
+  token: string;
+}
+export interface ClaimPreviewResponse {
+  kind: string;
+  profileId?: string;
+  expiresAt: string /* RFC3339 */;
+  currentProfileId?: string;
+}
+/**
+ * ClaimRedeemRequest atomically consumes a one-time claim/invite/recovery token.
+ */
+export interface ClaimRedeemRequest {
+  kind: string;
+  token: string;
+  confirmSwitch?: boolean;
+  expectedCurrentProfileId?: string;
+}
+/**
+ * IssuedKeyResponse returns a newly issued permanent account key exactly once.
+ */
+export interface IssuedKeyResponse {
+  profileId: string;
+  accountKey: string;
+}
+/**
+ * ManagementSession reports the current /manage session state.
+ */
+export interface ManagementSession {
+  authMode: string; // "none" or "key"
+  authenticated: boolean;
+  expiresAt?: string /* RFC3339 */;
+}

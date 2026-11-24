@@ -9,13 +9,15 @@ import { VERTICALS, supportsLens, type VerticalId } from "../lib/verticals";
 import { LensEmpty, SearchAllSites } from "../components/lens-state";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Clock, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
+import { SignInGate } from "../components/auth-views";
 import { VideoResults } from "../components/videos";
 import { ImageResults } from "../components/images";
-import { aiConfigQuery, aiEvidence, isQuestion } from "../lib/ai";
+import { aiConfigQuery, aiEvidence, aiStatusQuery, isQuestion } from "../lib/ai";
+import { useAuthSession } from "../lib/auth";
 import { Select } from "../components/select";
 import { Logo, SettingsLink } from "../components/chrome";
 import {
@@ -80,6 +82,89 @@ function useResultKeys() {
 }
 
 export function SearchPage() {
+  const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
+  const [ownerProfile, setOwnerProfile] = useState<string | null>(
+    () => new URLSearchParams(window.location.search).get("_p")?.trim() || null,
+  );
+  useEffect(() => {
+    const qs = new URLSearchParams(window.location.search);
+    const bound = qs.get("_p")?.trim();
+    if (qs.has("_p")) {
+      qs.delete("_p");
+      const next = qs.toString();
+      const target = next
+        ? `/search?${next}${window.location.hash}`
+        : `/search${window.location.hash}`;
+      // Move the binding into history state in the same step, so a reload
+      // before the session loads still carries it (boot prefetch sends it as _p).
+      const state = window.history.state as Record<string, unknown> | null;
+      window.history.replaceState(bound ? { ...state, zeProfile: bound } : state, "", target);
+    }
+  }, []);
+  // A history entry remembers the profile that created it: Back/Forward can
+  // remount this page after a cross-tab switch, and must not replay the query.
+  const entryProfile = useRouterState({ select: (s) => s.location.state.zeProfile });
+  const owner = entryProfile ?? ownerProfile;
+  // Bind this search route to the first authenticated key-mode profile that owns
+  // it so a cross-tab switch to Profile B never silently replays Profile A's query.
+  if (keyMode && authenticated && session?.profileId && owner === null) {
+    setOwnerProfile(session.profileId);
+  }
+  const sessionProfile = session?.profileId;
+  useEffect(() => {
+    if (keyMode && owner && sessionProfile && owner !== sessionProfile) {
+      // This entry's boot prefetch is bound to the other profile; drop it so a
+      // later search for the same query isn't refused as a profile mismatch.
+      window.__zeBoot = undefined;
+      return;
+    }
+    if (
+      !keyMode ||
+      !authenticated ||
+      !sessionProfile ||
+      (owner ?? sessionProfile) !== sessionProfile
+    ) {
+      return;
+    }
+    const state = window.history.state as Record<string, unknown> | null;
+    if (state?.zeProfile !== sessionProfile) {
+      window.history.replaceState({ ...state, zeProfile: sessionProfile }, "");
+    }
+  });
+  if (authPending && !session) {
+    return <div className="min-h-dvh" />;
+  }
+  if (keyMode && !authenticated) {
+    return (
+      <SignInGate
+        returnTo={`${window.location.pathname}${window.location.search}`}
+        expectedProfile={owner ?? undefined}
+      />
+    );
+  }
+  if (owner && keyMode && session?.profileId !== owner) {
+    return (
+      <div className="safe-area-x flex min-h-dvh flex-col items-center justify-center py-12">
+        <div className="w-full max-w-[28rem] space-y-4 rounded-2xl border border-line bg-surface p-6">
+          <h1 className="text-base font-semibold text-fg">Session changed</h1>
+          <p className="text-sm text-muted">
+            Your browser switched to another profile before this search could run.
+          </p>
+          <Link
+            to="/"
+            className="inline-flex h-10 items-center rounded-xl bg-fg px-4 text-sm font-medium text-bg pointer-coarse:min-h-11"
+          >
+            Back to home
+          </Link>
+        </div>
+      </div>
+    );
+  }
+  // Key by profileId so switching profiles remounts search state cleanly.
+  return <AuthenticatedSearchPage key={session?.profileId ?? "none"} keyMode={keyMode} />;
+}
+
+function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const qc = useQueryClient();
   const params = searchRoute.useSearch();
   const navigate = useNavigate();
@@ -96,15 +181,21 @@ export function SearchPage() {
   const availability = useQuery(verticalsQuery);
   const hidden = useHiddenTabs();
   const vertical = VERTICALS.find((v) => v.id === (type ?? "web"))!;
-  const aiConfigQ = useQuery(aiConfigQuery);
+  const aiConfigQ = useQuery({ ...aiConfigQuery, enabled: !keyMode });
+  const aiStatusQ = useQuery({ ...aiStatusQuery, enabled: keyMode });
   const prefsQ = useQuery(prefsQuery);
   const aiConfig = aiConfigQ.data;
-  const aiReady = !!aiConfig?.enabled && !!aiConfig.model;
+  const aiStatus = aiStatusQ.data;
+  const aiReady = keyMode ? !!aiStatus?.enabled : !!aiConfig?.enabled && !!aiConfig.model;
+  const aiModelKey = keyMode ? "" : (aiConfig?.model ?? "");
+  const aiReadPages = keyMode ? !!aiStatus?.readPages : !!aiConfig?.readPages;
   // null means a decision still needs data. Any definitive negative releases
   // results immediately; explicit requests don't depend on automatic prefs.
   const explicit = params.ai === "1";
   const wantsAI = web && !page && (explicit || isQuestion(q));
-  const configKnown = aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
+  const configKnown = keyMode
+    ? aiStatus !== undefined || aiStatusQ.isFetched || aiStatusQ.isError
+    : aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
   const autoAllowed = prefsQ.data?.aiOnQuestion;
   const decision =
     !wantsAI ||
@@ -358,14 +449,14 @@ export function SearchPage() {
 
               {showAI && (
                 <AIAnswer
-                  key={JSON.stringify([q, time, lens, aiConfig?.model, evidence])}
+                  key={JSON.stringify([q, time, lens, aiModelKey, evidence])}
                   params={{ q, time, lens }}
                   ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
                   evidence={evidence}
                   favicons={prefs.favicons}
                   newTab={prefs.openInNewTab}
-                  model={aiConfig?.model ?? ""}
-                  readPages={aiConfig?.readPages}
+                  model={aiModelKey}
+                  readPages={aiReadPages}
                 />
               )}
 

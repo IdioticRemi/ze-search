@@ -54,14 +54,34 @@ type Service struct {
 
 	answers *cache.LRU[string]
 	sem     chan struct{}
+	scopeMu sync.Mutex
+	scopes  map[string]*aiScopeSlot
 }
 
+type aiScopeSlot struct {
+	sem  chan struct{}
+	refs int
+}
+
+const perScopeConcurrent = 1
+
 func NewService(ctx context.Context, st *store.Store, box *secrets.Box) (*Service, error) {
-	s := &Service{store: st, box: box, answers: cache.NewLRU[string](200), sem: make(chan struct{}, maxConcurrent)}
+	s := &Service{store: st, box: box, answers: cache.NewLRU[string](200), sem: make(chan struct{}, maxConcurrent), scopes: map[string]*aiScopeSlot{}}
 	if err := st.Setting(ctx, settingsKey, &s.cfg); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// Capabilities returns only profile-safe AI availability flags without
+// disclosing endpoint URLs, model names or credential metadata.
+func (s *Service) Capabilities() api.AICapabilities {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return api.AICapabilities{
+		Enabled:   s.cfg.Enabled && s.cfg.BaseURL != "" && s.cfg.Model != "",
+		ReadPages: s.cfg.ReadPages,
+	}
 }
 
 // Config returns the redacted configuration.
@@ -199,29 +219,108 @@ func (s *Service) Model() string {
 // Cached returns a recent complete answer for the same question, sources
 // and configuration, if any.
 func (s *Service) Cached(question string, sources []Source) (string, bool) {
+	return s.CachedScoped("", question, sources)
+}
+
+// CachedScoped returns a recent complete answer scoped to principal.
+func (s *Service) CachedScoped(scope, question string, sources []Source) (string, bool) {
 	s.mu.RLock()
 	cfg := s.cfg
 	s.mu.RUnlock()
-	return s.answers.Get(cacheKey(cfg, question, sources))
+	return s.answers.Get(cacheKey(scope, cfg, question, sources))
 }
 
 // Answer streams a grounded answer to emit. Complete answers are cached
 // (see Cached); partial or failed answers never are.
 func (s *Service) Answer(ctx context.Context, question string, sources []Source, emit func(string) error) error {
-	return s.stream(ctx, func(now time.Time) []Message { return BuildMessages(question, sources, now) },
-		func(cfg settings) string { return cacheKey(cfg, question, sources) }, emit)
+	return s.AnswerScoped(ctx, "", question, sources, emit)
+}
+
+// AnswerScoped streams a grounded answer scoped to principal.
+func (s *Service) AnswerScoped(ctx context.Context, scope, question string, sources []Source, emit func(string) error) error {
+	return s.stream(ctx, scope, func(now time.Time) []Message { return BuildMessages(question, sources, now) },
+		func(cfg settings) string { return cacheKey(scope, cfg, question, sources) }, emit)
 }
 
 // FollowUp streams the answer to the last user turn of a follow-up thread
 // (see BuildConversation). It shares the concurrency cap with Answer but is
 // never cached: the key would be the whole thread and would almost never hit.
 func (s *Service) FollowUp(ctx context.Context, question string, sources []Source, turns []Message, emit func(string) error) error {
-	return s.stream(ctx, func(now time.Time) []Message { return BuildConversation(question, sources, turns, now) }, nil, emit)
+	return s.FollowUpScoped(ctx, "", question, sources, turns, emit)
+}
+
+// FollowUpScoped streams a follow-up answer with per-principal admission control.
+func (s *Service) FollowUpScoped(ctx context.Context, scope, question string, sources []Source, turns []Message, emit func(string) error) error {
+	return s.stream(ctx, scope, func(now time.Time) []Message { return BuildConversation(question, sources, turns, now) }, nil, emit)
+}
+
+func (s *Service) acquire(ctx context.Context, scope string) (func(), error) {
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	var held []chan struct{}
+	var releaseRef func()
+	if scope != "" {
+		s.scopeMu.Lock()
+		slot := s.scopes[scope]
+		if slot == nil {
+			slot = &aiScopeSlot{sem: make(chan struct{}, perScopeConcurrent)}
+			s.scopes[scope] = slot
+		}
+		slot.refs++
+		s.scopeMu.Unlock()
+		releaseRef = func() {
+			s.scopeMu.Lock()
+			if sl := s.scopes[scope]; sl != nil {
+				if sl.refs--; sl.refs == 0 {
+					delete(s.scopes, scope)
+				}
+			}
+			s.scopeMu.Unlock()
+		}
+		select {
+		case slot.sem <- struct{}{}:
+			held = append(held, slot.sem)
+		case <-ctx.Done():
+			releaseRef()
+			return nil, ctx.Err()
+		case <-timer.C:
+			releaseRef()
+			return nil, ErrBusy
+		}
+	}
+	select {
+	case s.sem <- struct{}{}:
+		held = append(held, s.sem)
+	case <-ctx.Done():
+		for _, c := range held {
+			<-c
+		}
+		if releaseRef != nil {
+			releaseRef()
+		}
+		return nil, ctx.Err()
+	case <-timer.C:
+		for _, c := range held {
+			<-c
+		}
+		if releaseRef != nil {
+			releaseRef()
+		}
+		return nil, ErrBusy
+	}
+	return func() {
+		for _, c := range held {
+			<-c
+		}
+		if releaseRef != nil {
+			releaseRef()
+		}
+	}, nil
 }
 
 // stream runs one chat completion under the concurrency cap. A non-nil key
 // caches the complete answer under that key.
-func (s *Service) stream(ctx context.Context, build func(time.Time) []Message, key func(settings) string, emit func(string) error) error {
+func (s *Service) stream(ctx context.Context, scope string, build func(time.Time) []Message, key func(settings) string, emit func(string) error) error {
 	s.mu.RLock()
 	cfg := s.cfg
 	s.mu.RUnlock()
@@ -232,14 +331,11 @@ func (s *Service) stream(ctx context.Context, build func(time.Time) []Message, k
 		return ErrNotConfigured
 	}
 
-	select {
-	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(10 * time.Second):
-		return ErrBusy
+	release, err := s.acquire(ctx, scope)
+	if err != nil {
+		return err
 	}
+	defer release()
 
 	apiKey, err := s.storedKey(cfg)
 	if err != nil {
@@ -262,9 +358,9 @@ func (s *Service) stream(ctx context.Context, build func(time.Time) []Message, k
 	return err
 }
 
-func cacheKey(cfg settings, question string, sources []Source) string {
+func cacheKey(scope string, cfg settings, question string, sources []Source) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s", cfg.BaseURL, cfg.Model, cfg.MaxTokens, strings.TrimSpace(question))
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d\x00%s", scope, cfg.BaseURL, cfg.Model, cfg.MaxTokens, strings.TrimSpace(question))
 	// Key on the exact evidence given to the model, not just URLs: snippets
 	// change over time and different filters can return the same URLs.
 	for i, src := range sources {

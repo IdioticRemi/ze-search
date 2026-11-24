@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -40,8 +41,10 @@ func main() {
 		case "version", "--version", "-v":
 			fmt.Println(version)
 			return
+		case "accounts", "management":
+			os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
 		default:
-			fmt.Fprintf(os.Stderr, "usage: ze-search [healthcheck|version]\n(configuration is read from ZE_* environment variables)\n")
+			printCLIUsage(os.Stderr)
 			os.Exit(2)
 		}
 	}
@@ -61,9 +64,35 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	st, err := store.Open(ctx, cfg.DataDir)
-	if err != nil {
-		return err
+	var (
+		st   *store.Store
+		boot *store.BootstrapResult
+		box  *secrets.Box
+	)
+	if cfg.Auth == config.AuthKey {
+		st, boot, err = store.OpenKeyMode(ctx, store.KeyModeOptions{
+			DataDir:                cfg.DataDir,
+			SecretKey:              cfg.SecretKey,
+			LegacySecretKey:        cfg.LegacySecretKey,
+			SuppressBootstrapClaim: cfg.SuppressBootstrapClaim,
+		})
+		if err != nil {
+			return err
+		}
+		box = st.Keyring().InstallBox()
+	} else {
+		st, err = store.Open(ctx, cfg.DataDir)
+		if err != nil {
+			return err
+		}
+		box, err = secrets.New(cfg.SecretKey)
+		if err != nil {
+			st.Close()
+			return err
+		}
+		if box == nil {
+			slog.Warn("ZE_SECRET_KEY not set: AI API keys can't be stored (keyless endpoints still work)")
+		}
 	}
 	defer st.Close()
 
@@ -78,13 +107,6 @@ func run() error {
 		slog.Warn("no search providers configured; set ZE_SEARXNG_URL on first start")
 	}
 
-	box, err := secrets.New(cfg.SecretKey)
-	if err != nil {
-		return err
-	}
-	if box == nil {
-		slog.Warn("ZE_SECRET_KEY not set: AI API keys can't be stored (keyless endpoints still work)")
-	}
 	aiSvc, err := ai.NewService(ctx, st, box)
 	if err != nil {
 		return err
@@ -106,10 +128,24 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+
+	// Emit the one-time owner claim notice only after initialization succeeded
+	// and the listener is bound. Ordinary restarts emit no credential or claim.
+	printBootstrapHandoff(os.Stdout, cfg, boot)
+	if cfg.Auth == config.AuthKey && (boot == nil || !boot.Initialized) {
+		if unclaimed, err := st.HasUnclaimedOwner(ctx); err == nil && unclaimed {
+			slog.Warn("initial owner profile is still unclaimed; if you missed the initial claim link, run `ze-search accounts list` and `ze-search accounts recover <profile-id>`")
+		}
+	}
+
 	errc := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "addr", cfg.Listen, "public_url", cfg.PublicURL.String(), "auth", cfg.Auth)
-		errc <- httpSrv.ListenAndServe()
+		errc <- httpSrv.Serve(ln)
 	}()
 	select {
 	case err := <-errc:
@@ -140,7 +176,11 @@ func seedProviders(ctx context.Context, cfg *config.Config, st *store.Store) err
 		Type: searxng.Type, Name: "SearXNG", Config: conf, Enabled: true,
 	})
 	if err == nil {
-		slog.Info("seeded SearXNG provider", "url", cfg.SearXNGURL)
+		if cfg.Auth == config.AuthKey {
+			slog.Info("seeded SearXNG provider")
+		} else {
+			slog.Info("seeded SearXNG provider", "url", cfg.SearXNGURL)
+		}
 	}
 	return err
 }

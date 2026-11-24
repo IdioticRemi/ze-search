@@ -55,6 +55,34 @@ test.each([
 );
 
 test.each([
+  { state: null, want: "/api/search?q=cats" },
+  {
+    state: { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    want: "/api/search?q=cats&_p=prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  },
+])(
+  "boot search prefetch binds a restored entry to its owning profile ($want)",
+  ({ state, want }) => {
+    const fetch = vi.fn(() => Promise.resolve(new Response("{}")));
+    const win: { __zeBoot?: { search: string } } = {};
+    runInNewContext(boot, {
+      localStorage,
+      matchMedia: () => media,
+      document,
+      location: { pathname: "/search", search: "?q=cats" },
+      history: { state },
+      fetch,
+      window: win,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      want,
+      expect.objectContaining({ headers: { Accept: "application/json" } }),
+    );
+    expect(win.__zeBoot?.search).toBe(want.slice("/api/search".length));
+  },
+);
+
+test.each([
   ['["images"]', ["images"]],
   ['["web","junk","images","images"]', ["images"]],
   ["{}", []],

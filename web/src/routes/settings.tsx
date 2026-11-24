@@ -4,7 +4,8 @@ import { useAvailableVerticals } from "../lib/available-verticals";
 import { VERTICALS } from "../lib/verticals";
 import { useHiddenTabs, setTabHidden } from "../lib/device";
 import { invalidateResults } from "../lib/ai";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   Check,
   Circle,
@@ -18,7 +19,9 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
+import { AccountSection, RotatedKeyLostNotice } from "../components/account-section";
 import { AISection } from "../components/ai-section";
+import { RotatedKeyScreen, SignInGate } from "../components/auth-views";
 import { BackLink } from "../components/chrome";
 import { BangsSection } from "../components/bangs-section";
 import { LensesSection } from "../components/lenses-section";
@@ -26,6 +29,13 @@ import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
 import type { DomainAction } from "../gen/api";
 import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
+import {
+  authSessionQuery,
+  setPendingRotatedKey,
+  useAuthSession,
+  usePendingRotatedKey,
+  useProfileMutation,
+} from "../lib/auth";
 import {
   setDensity,
   setTheme,
@@ -40,10 +50,21 @@ import { domainInput } from "../lib/site-tags";
 import { SiteTagsSettings } from "../components/site-tags-settings";
 import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs, type PrefsPatch } from "../lib/queries";
 
-const SECTIONS = [
+const NONE_SECTIONS = [
   { id: "appearance", label: "Appearance" },
   { id: "search", label: "Search" },
   { id: "providers", label: "Providers" },
+  { id: "ai", label: "AI answers" },
+  { id: "domains", label: "Site rules" },
+  { id: "lenses", label: "Lenses" },
+  { id: "bangs", label: "Bangs" },
+  { id: "browser", label: "Browser setup" },
+];
+
+const KEY_SECTIONS = [
+  { id: "account", label: "Account" },
+  { id: "appearance", label: "Appearance" },
+  { id: "search", label: "Search" },
   { id: "ai", label: "AI answers" },
   { id: "domains", label: "Site rules" },
   { id: "lenses", label: "Lenses" },
@@ -64,8 +85,54 @@ const LANGUAGES = [
   { value: "ja", label: "日本語" },
 ];
 
+function SettingsRotatedKey({
+  issued,
+}: {
+  issued: NonNullable<ReturnType<typeof usePendingRotatedKey>>;
+}) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  return (
+    <RotatedKeyScreen
+      issued={issued}
+      onContinueSignIn={() => {
+        setPendingRotatedKey(null);
+        qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+        void navigate({ to: "/", replace: true });
+      }}
+    />
+  );
+}
+
 export function SettingsPage() {
-  const [active, setActive] = useState("appearance");
+  const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
+  const rotatedKey = usePendingRotatedKey();
+  if (rotatedKey) {
+    return <SettingsRotatedKey issued={rotatedKey} />;
+  }
+  if (authPending && !session) {
+    return <div className="min-h-dvh" />;
+  }
+  if (keyMode && !authenticated) {
+    return (
+      <>
+        <RotatedKeyLostNotice />
+        <SignInGate returnTo="/settings" />
+      </>
+    );
+  }
+  // Key by profileId so switching profiles remounts the page and discards any local drafts.
+  return (
+    <>
+      {keyMode && <RotatedKeyLostNotice />}
+      <AuthenticatedSettingsPage key={session?.profileId ?? "none"} keyMode={keyMode} />
+    </>
+  );
+}
+
+function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
+  const sections = keyMode ? KEY_SECTIONS : NONE_SECTIONS;
+  const [active, setActive] = useState(sections[0].id);
   const navRef = useRef<HTMLUListElement>(null);
   const clickedSection = useRef<string | null>(null);
   useEffect(() => {
@@ -99,8 +166,8 @@ export function SettingsPage() {
         window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
       if (wasAtBottom && !atBottom) clickedSection.current = null;
       wasAtBottom = atBottom;
-      let current = SECTIONS[0].id;
-      for (const { id } of SECTIONS) {
+      let current = sections[0].id;
+      for (const { id } of sections) {
         const section = document.getElementById(id);
         if (!section) continue;
         const margin = Number.parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
@@ -113,7 +180,7 @@ export function SettingsPage() {
       }
       // A short final section cannot always reach its scroll margin. Keep an
       // explicit destination until the reader starts scrolling themselves.
-      if (atBottom) current = clickedSection.current ?? SECTIONS[SECTIONS.length - 1].id;
+      if (atBottom) current = clickedSection.current ?? sections[sections.length - 1].id;
       setActive(current);
     };
     const schedule = () => {
@@ -143,7 +210,7 @@ export function SettingsPage() {
       window.removeEventListener("touchmove", resumeTracking);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, []);
+  }, [sections]);
 
   return (
     <div className="mx-auto max-w-[56rem] [--settings-left:max(1rem,env(safe-area-inset-left))] [--settings-right:max(1rem,env(safe-area-inset-right))] pl-[var(--settings-left)] pr-[var(--settings-right)] pt-4 pb-24 sm:[--settings-left:max(1.5rem,env(safe-area-inset-left))] sm:[--settings-right:max(1.5rem,env(safe-area-inset-right))]">
@@ -164,7 +231,7 @@ export function SettingsPage() {
             ref={navRef}
             className="flex overflow-x-auto overscroll-x-contain [scrollbar-width:none] md:sticky md:top-6 md:block md:space-y-0.5"
           >
-            {SECTIONS.map((s) => (
+            {sections.map((s) => (
               <li key={s.id} className="shrink-0">
                 <a
                   href={`#${s.id}`}
@@ -187,14 +254,15 @@ export function SettingsPage() {
           </ul>
         </nav>
         <div className="space-y-10">
+          {keyMode && <AccountSection />}
           <AppearanceSection />
           <SearchSection />
-          <ProvidersSection />
+          {!keyMode && <ProvidersSection />}
           <AISection />
           <DomainsSection />
           <LensesSection />
           <BangsSection />
-          <BrowserSection />
+          <BrowserSection keyMode={keyMode} />
         </div>
       </div>
     </div>
@@ -422,15 +490,25 @@ function DomainsSection() {
     // Rules are applied server-side; cached result pages must refresh.
     invalidateResults(qc);
   };
-  const add = useMutation({
+  const add = useProfileMutation({
     mutationFn: createDomainRule,
     onSuccess: () => {
       setDomain("");
       invalidate();
     },
   });
-  const remove = useMutation({ mutationFn: deleteDomainRule, onSuccess: invalidate });
-  const change = useMutation({ mutationFn: createDomainRule, onSuccess: invalidate });
+  const remove = useProfileMutation({
+    mutationFn: deleteDomainRule,
+    onSuccess: () => {
+      invalidate();
+    },
+  });
+  const change = useProfileMutation({
+    mutationFn: createDomainRule,
+    onSuccess: () => {
+      invalidate();
+    },
+  });
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -589,16 +667,108 @@ function CopyField({ label, value }: { label: string; value: string }) {
   );
 }
 
-function BrowserSection() {
+function BrowserSection({ keyMode }: { keyMode: boolean }) {
   const origin = window.location.origin;
+  const [showKeyed, setShowKeyed] = useState(false);
+  const [localKey, setLocalKey] = useState("");
+  const trimmedKey = localKey.trim();
+  const validKey = /^[A-Za-z0-9_-]{43}$/.test(trimmedKey);
+
   return (
     <Section
       id="browser"
       title="Browser setup"
-      description="Make ze-search your default search engine."
+      description={
+        keyMode
+          ? "Make ze-search your default search engine. Recommended: use the ordinary cookie-backed URL below (contains no credential)."
+          : "Make ze-search your default search engine."
+      }
     >
-      <CopyField label="Search URL" value={`${origin}/search?q=%s`} />
+      <CopyField
+        label={keyMode ? "Search URL (recommended, cookie-backed)" : "Search URL"}
+        value={`${origin}/search?q=%s`}
+      />
       <CopyField label="Suggestions URL (optional)" value={`${origin}/suggest?q=%s`} />
+      {keyMode && (
+        <p className="py-2 text-[0.78rem] text-muted">
+          Address-bar suggestions use your current browser session when signed in and enabled in
+          Search preferences; otherwise they return empty without querying upstreams.
+        </p>
+      )}
+      {keyMode && (
+        <div className="py-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm font-medium text-fg">
+                Private keyed search template (optional)
+              </h3>
+              <p className="mt-0.5 text-[0.82rem] text-muted">
+                Signs in automatically via the URL fragment (<code className="font-mono">#k=…</code>
+                ) before searching, without sending your key in query strings or subsequent pages.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowKeyed((v) => !v)}
+              className="h-9 shrink-0 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised pointer-coarse:min-h-11"
+            >
+              {showKeyed ? "Hide" : "Configure"}
+            </button>
+          </div>
+          {showKeyed && (
+            <div className="mt-3 space-y-3 rounded-xl border border-warn/40 bg-warn/8 p-4 text-sm">
+              <p className="flex items-start gap-2 text-fg-soft">
+                <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+                <span>
+                  <strong>Treat a private template as a saved credential.</strong> Anyone with it
+                  can sign in to your profile, and your browser may sync search engines across
+                  devices. Signing out ends this browser's session, but searching again with an
+                  installed private template will sign you back in until you remove the search
+                  engine from your browser settings (or replace your account key).
+                </span>
+              </p>
+              <div>
+                <label htmlFor="ze-local-template-key" className="mb-1 block text-sm text-fg-soft">
+                  Paste your saved account key (stays in this browser tab only)
+                </label>
+                <input
+                  id="ze-local-template-key"
+                  type="password"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="43-character account key"
+                  value={localKey}
+                  onChange={(e) => setLocalKey(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-line bg-bg px-3 font-mono text-sm text-fg placeholder:text-muted focus-visible:border-link pointer-coarse:min-h-11"
+                />
+                <p className="mt-1 text-[0.78rem] text-muted">
+                  Your session never reveals your permanent key. Paste your saved copy here (or
+                  replace your key under Account) to generate the template locally.
+                </p>
+              </div>
+              {trimmedKey && !validKey && (
+                <p className="text-xs text-danger">
+                  Enter your 43-character base64url account key.
+                </p>
+              )}
+              {validKey && (
+                <div className="divide-y divide-line rounded-lg border border-line bg-surface px-3">
+                  <CopyField
+                    label="Private Search URL (manual %s template)"
+                    value={`${origin}/access#k=${trimmedKey}&q=%s`}
+                  />
+                  <CopyField
+                    label="Personal setup link (sign-in without query)"
+                    value={`${origin}/access#k=${trimmedKey}`}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <div className="space-y-4 py-4 text-sm leading-relaxed text-fg-soft">
         <div>
           <h3 className="font-medium text-fg">Helium, Chrome, Edge, Brave (desktop)</h3>
@@ -607,25 +777,29 @@ function BrowserSection() {
             <code className="font-mono text-[0.82rem] break-all">
               chrome://settings/searchEngines
             </code>
-            . ze-search may already be listed under “Inactive shortcuts”; activate it, or click{" "}
-            <em>Add</em> next to “Site search” and paste the search URL. Then choose{" "}
-            <em>Make default</em>.
+            . Click <em>Add</em> next to “Site search” and paste the Search URL (cookie-backed or
+            private keyed template with <code className="font-mono text-[0.82rem]">%s</code>), then
+            choose <em>Make default</em>. Automatic OpenSearch discovery uses the credential-free
+            URL. To remove a private template later, delete it from this same list.
           </p>
         </div>
         <div>
           <h3 className="font-medium text-fg">Waterfox / Firefox (Android)</h3>
           <p>
             Settings → Search → Default search engine → <em>Add search engine</em>. Name it
-            “ze-search” and paste the search URL (use{" "}
+            “ze-search” and paste the Search URL (use{" "}
             <code className="font-mono text-[0.82rem]">%s</code> as shown). Add the suggestions URL
-            if offered, then select it as default.
+            if offered, then select it as default. Remove it from the same menu to stop automatic
+            private-template sign-in.
           </p>
         </div>
         <div>
-          <h3 className="font-medium text-fg">Firefox family (desktop)</h3>
+          <h3 className="font-medium text-fg">Waterfox / Firefox (desktop)</h3>
           <p>
-            While on this site, right-click the address bar and choose <em>Add “ze-search”</em>,
-            then pick it in Settings → Search → Default search engine.
+            For the cookie-backed engine, right-click the address bar while on this site and choose{" "}
+            <em>Add “ze-search”</em>, then pick it in Settings → Search → Default search engine. For
+            a private keyed template (fragments are never included in OpenSearch XML), add a custom
+            search engine or keyword bookmark pointing to the private Search URL above.
           </p>
         </div>
       </div>

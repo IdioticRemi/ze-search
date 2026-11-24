@@ -39,8 +39,9 @@ Android; any mainstream browser should work).
 | ✅ News | SearXNG news vertical with publisher, age and time filters. |
 | ✅ Videos | SearXNG video rows, proxied thumbnails, explicit batches; no embeds. |
 | ✅ Lenses | Saved, editable sets of sites; scoped Web and Images searches and AI grounding. |
+| ✅ Private profiles | `ZE_AUTH=key` multi-user mode: one 32-byte account key per profile, encrypted settings, separate `/manage` installation management, fragment `/access` bootstrap, staged owner upgrade and container CLI. |
 | Later | Rich provider integrations with their own result kinds and renderers: YouTube (video), Spotify (track/album, OAuth per user), Crunchyroll (series). |
-| Later | Auth modes `password` and `proxy` for exposure beyond a private tailnet; multi-user profiles; opt-in local history; declarative YAML provider config. |
+| Later | Auth modes `password` and `proxy`; opt-in local history; declarative YAML provider config. |
 
 ## Non-goals
 

@@ -5,10 +5,12 @@ services:
     image: ghcr.io/idioticremi/ze-search:latest # or pin a version / sha-xxxxxxx tag
     restart: unless-stopped
     environment:
-      ZE_AUTH: none # trusted network only (e.g. Tailscale)
-      ZE_PUBLIC_URL: https://ze-search.example.ts.net # used in the OpenSearch description
+      ZE_AUTH: none # set to `key` for multi-user private profiles (see docs/DEPLOYMENT.md)
+      ZE_PUBLIC_URL: https://ze-search.example.ts.net # canonical https:// origin (required in key mode)
       ZE_SEARXNG_URL: http://searxng:8080 # only used to seed the provider on first start
-      ZE_SECRET_KEY: ${ZE_SECRET_KEY} # encrypts stored AI API keys; keep it in a .env file
+      ZE_SECRET_KEY: ${ZE_SECRET_KEY} # required (openssl rand -base64 32) in key mode; back up separately from /data
+      # ZE_LEGACY_SECRET_KEY: ${ZE_LEGACY_SECRET_KEY} # optional: only during first cutover from a shorter/older secret
+      # ZE_SUPPRESS_BOOTSTRAP_CLAIM: "1" # optional: suppress printing the 15-minute owner claim link to stdout
     volumes:
       - ze-data:/data # bind mount instead? chown it to 65532:65532 first
     ports:
