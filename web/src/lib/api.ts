@@ -280,7 +280,7 @@ export type SearchParams = {
 declare global {
   interface Window {
     /** Set by the inline boot script in index.html on direct /search loads. */
-    __zeBoot?: { search: string; res: Promise<Response> };
+    __zeBoot?: { search: string; res: Promise<Response>; abort?: AbortController | null };
   }
 }
 

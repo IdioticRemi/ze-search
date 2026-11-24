@@ -71,15 +71,19 @@ export function setPendingRotatedKey(issued: IssuedKeyResponse | null) {
 // Set when a key rotation succeeded but its key had to be hidden (the session
 // could not be confirmed). Lives above the auth gate, like pendingRotatedKey,
 // so the recovery notice survives Settings unmounting to the sign-in gate.
-let rotatedKeyLost: string | null = null;
+type RotatedKeyLost = { profileId: string; uncertain: boolean };
+let rotatedKeyLost: RotatedKeyLost | null = null;
 
-/** Records the profile whose new key was hidden (non-secret ID), or clears it. */
-export function setRotatedKeyLost(profileId: string | null) {
-  rotatedKeyLost = profileId;
+/**
+ * Records the profile whose new key was hidden (non-secret ID), or clears it.
+ * `uncertain` means the response was lost, so the rotation may not have happened.
+ */
+export function setRotatedKeyLost(profileId: string | null, uncertain = false) {
+  rotatedKeyLost = profileId ? { profileId, uncertain } : null;
   for (const fn of rotatedKeyListeners) fn();
 }
 
-export function useRotatedKeyLost(): string | null {
+export function useRotatedKeyLost(): RotatedKeyLost | null {
   return useSyncExternalStore(
     (cb) => {
       rotatedKeyListeners.add(cb);
@@ -131,6 +135,8 @@ export function clearProfileClientState(qc: QueryClient, broadcast = true, cance
   sessionFetchSeq++;
   bumpAuthEpoch();
   if (typeof window !== "undefined") {
+    // Stop a boot prefetch still in flight for the previous profile.
+    window.__zeBoot?.abort?.abort();
     window.__zeBoot = undefined;
   }
   for (const fn of resetCallbacks) {

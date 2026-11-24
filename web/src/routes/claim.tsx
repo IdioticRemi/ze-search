@@ -81,8 +81,9 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const [sessionChanged, setSessionChanged] = useState(false);
   // Set when a redeemed key had to stay hidden: "switched" when the live session
   // is another profile or signed out, "unconfirmed" when it couldn't be checked.
+  // "lost" when the redeem response itself never arrived.
   const [keyHidden, setKeyHidden] = useState<{
-    reason: "switched" | "unconfirmed";
+    reason: "switched" | "unconfirmed" | "lost";
     profileId: string;
   } | null>(null);
   const selfResetting = useRef(false);
@@ -155,8 +156,17 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
       if (!(err instanceof ApiError) || err.status === 0) {
         // The response may have been lost after Set-Cookie switched profiles:
         // tell other tabs, and this one, to recheck the session.
-        clearProfileClientState(qc, true);
+        selfResetting.current = true;
+        try {
+          clearProfileClientState(qc, true);
+        } finally {
+          selfResetting.current = false;
+        }
         void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
+        clearCapturedClaim();
+        setPreview(null);
+        setKeyHidden({ reason: "lost", profileId: preview?.profileId ?? "" });
+        setSessionChanged(true);
         return;
       }
       if (err instanceof ApiError && err.code === "confirm_switch_required") {
@@ -232,9 +242,18 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
             <h1 className="text-base font-semibold text-fg">
               {keyHidden?.reason === "unconfirmed"
                 ? "Couldn't confirm your session"
-                : "Session changed"}
+                : keyHidden?.reason === "lost"
+                  ? "Connection lost"
+                  : "Session changed"}
             </h1>
-            {keyHidden?.reason !== "unconfirmed" && (
+            {keyHidden?.reason === "lost" && (
+              <p role="alert" className="text-sm text-danger">
+                The connection dropped while redeeming this link, so it may already be used. If this
+                browser is now signed in to the new profile, replace its key in Settings → Account.
+                Otherwise ask the server operator for a new link.
+              </p>
+            )}
+            {keyHidden?.reason !== "unconfirmed" && keyHidden?.reason !== "lost" && (
               <p className="text-sm text-muted">
                 This browser&apos;s session was signed out or switched in another tab.
               </p>

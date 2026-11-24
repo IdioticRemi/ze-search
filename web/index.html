@@ -49,9 +49,13 @@
             h = history.state,
             o = h && h.zeProfile;
           if (typeof o === "string" && o && !/[?&]_p=/.test(s)) s += "&_p=" + encodeURIComponent(o);
-          var p = fetch("/api/search" + s, { headers: { Accept: "application/json" } });
+          var c = typeof AbortController === "function" ? new AbortController() : null;
+          var p = fetch("/api/search" + s, {
+            headers: { Accept: "application/json" },
+            signal: c ? c.signal : undefined,
+          });
           p.catch(function () {});
-          window.__zeBoot = { search: s, res: p };
+          window.__zeBoot = { search: s, res: p, abort: c };
         }
       })();
     </script>

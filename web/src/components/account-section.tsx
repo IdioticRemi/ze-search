@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Check, Copy, KeyRound, Loader2, LogOut, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
@@ -24,6 +24,17 @@ import {
 import { PrivacyLimitsNote } from "./auth-views";
 import { Section } from "./settings-section";
 
+/** A transport or body failure: the server may have committed the change. */
+function lostResponse(err: unknown): boolean {
+  return !(err instanceof ApiError) || err.status === 0;
+}
+
+/** Drops profile state in every tab and re-reads the session from the server. */
+function resetAfterLostResponse(qc: QueryClient) {
+  clearProfileClientState(qc, true);
+  void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
+}
+
 export function AccountSection() {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -45,7 +56,9 @@ export function AccountSection() {
         clearProfileClientState(qc, true);
         qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
         void navigate({ to: "/", replace: true });
+        return;
       }
+      if (lostResponse(err)) resetAfterLostResponse(qc);
     },
   });
 
@@ -101,6 +114,15 @@ export function AccountSection() {
       setConfirmRotate(false);
       setRotatedKeyLost(issued.profileId);
     },
+    onError: (err) => {
+      if (!lostResponse(err)) return;
+      // The server may have replaced the key and revoked every session without
+      // this tab seeing the new key: say so, and make every tab recheck.
+      const profileId = getActiveProfileHeader();
+      setConfirmRotate(false);
+      resetAfterLostResponse(qc);
+      setRotatedKeyLost(profileId, true);
+    },
   });
 
   const remove = useProfileMutation({
@@ -109,6 +131,9 @@ export function AccountSection() {
       clearProfileClientState(qc, true);
       qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
       void navigate({ to: "/", replace: true });
+    },
+    onError: (err) => {
+      if (lostResponse(err)) resetAfterLostResponse(qc);
     },
   });
 
@@ -336,11 +361,20 @@ export function RotatedKeyLostNotice() {
         className="mx-auto flex max-w-[44rem] items-start gap-3 rounded-xl border border-danger/40 bg-danger/5 p-3.5 text-sm text-danger"
       >
         <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
-        <p className="min-w-0 flex-1">
-          The account key for <code className="font-mono text-xs">{lost}</code> was replaced, but
-          this tab switched profiles or could not confirm the session, so the new key was not shown.
-          Ask the server operator for a recovery link for that Profile ID.
-        </p>
+        {lost.uncertain ? (
+          <p className="min-w-0 flex-1">
+            The connection dropped while replacing the account key for{" "}
+            <code className="font-mono text-xs">{lost.profileId}</code>, so the new key was not
+            shown. If your old key still signs in, nothing changed. Otherwise ask the server
+            operator for a recovery link for that Profile ID.
+          </p>
+        ) : (
+          <p className="min-w-0 flex-1">
+            The account key for <code className="font-mono text-xs">{lost.profileId}</code> was
+            replaced, but this tab switched profiles or could not confirm the session, so the new
+            key was not shown. Ask the server operator for a recovery link for that Profile ID.
+          </p>
+        )}
         <button
           type="button"
           onClick={() => setRotatedKeyLost(null)}

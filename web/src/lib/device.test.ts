@@ -74,7 +74,10 @@ test.each([
       fetch,
       window: win,
     });
-    expect(fetch).toHaveBeenCalledWith(want, { headers: { Accept: "application/json" } });
+    expect(fetch).toHaveBeenCalledWith(
+      want,
+      expect.objectContaining({ headers: { Accept: "application/json" } }),
+    );
     expect(win.__zeBoot?.search).toBe(want.slice("/api/search".length));
   },
 );

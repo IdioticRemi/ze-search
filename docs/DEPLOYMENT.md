@@ -63,7 +63,7 @@ Before enabling `ZE_AUTH=key` on an existing volume:
    ```sh
    VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$(docker compose ps -aq ze-search)")"
    docker run --rm -v "${VOLUME}:/data:ro" -v "$PWD/backups:/backup" alpine \
-     sh -c 'mkdir -p /backup/pre-key-mode && cp -a /data/. /backup/pre-key-mode/'
+     sh -c 'd="/backup/pre-key-mode-$(date +%Y%m%d-%H%M%S)" && mkdir "$d" && cp -a /data/. "$d/"'
    ```
 3. **Record your previous `ZE_SECRET_KEY`** if you had one set (for AI API keys).
    - If your existing `ZE_SECRET_KEY` is already >= 32 high-entropy characters, keep using it.

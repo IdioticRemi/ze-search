@@ -772,6 +772,53 @@ describe("Personal Settings vs /manage boundary", () => {
     });
     await flush();
     expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
+    // The link may already be used: say how to recover instead of a bare network error.
+    expect(container.textContent).toContain("Connection lost");
+    expect(container.textContent).toContain("replace its key in Settings → Account");
+  });
+
+  test("a lost rotate-key response tells every tab to recheck and says how to recover", async () => {
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    vi.mocked(getAuthSession).mockResolvedValue({ authMode: "key", authenticated: false });
+    vi.mocked(rotateProfileKey).mockRejectedValueOnce(new TypeError("network error"));
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Replace key"))!
+        .click();
+    });
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Confirm key replacement"))!
+        .click();
+    });
+    await flush();
+
+    expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
+    expect(container.textContent).toContain(
+      "The connection dropped while replacing the account key",
+    );
+    expect(container.textContent).toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+  });
+
+  test("an auth reset aborts a boot search prefetch still in flight", () => {
+    const abort = new AbortController();
+    window.__zeBoot = { search: "?q=cats", res: new Promise(() => {}), abort };
+    clearProfileClientState(qc, false);
+    expect(abort.signal.aborted).toBe(true);
+    expect(window.__zeBoot).toBeUndefined();
   });
 
   test("key sign-in broadcasts on a lost response but not on a refused key", async () => {
