@@ -47,6 +47,15 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, ok := s.optionalProfile(r)
+	if s.keyMode() {
+		if want := strings.TrimSpace(r.URL.Query().Get("_p")); want != "" && (!ok || p.profileID != want) {
+			// Profile switched between /access handoff and /search arrival: never
+			// resolve another profile's custom bangs or serve ?q= for #ze-boot.
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+	}
 	if !ok {
 		// Unauthenticated in key mode: never resolve bangs or touch user data.
 		s.serveShellNoStore(w)
@@ -270,6 +279,13 @@ func writeSearchError(w http.ResponseWriter, err error) {
 
 // GET /api/search?q=&page=&time=
 func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
+	scope := s.principalScope(r)
+	if s.keyMode() {
+		if want := strings.TrimSpace(r.URL.Query().Get("_p")); want != "" && want != scope {
+			writeError(w, http.StatusConflict, "profile_mismatch", "your session switched to another profile; reload to continue")
+			return
+		}
+	}
 	in, ok := s.parseSearchInput(w, r)
 	if !ok {
 		return
@@ -279,7 +295,6 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 		writeSearchError(w, err)
 		return
 	}
-	scope := s.principalScope(r)
 	if in.vertical == provider.VerticalImages {
 		resp = s.proxyImages(resp, scope)
 	}

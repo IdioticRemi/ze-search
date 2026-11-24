@@ -5,7 +5,14 @@ import { useEffect, useRef, useState } from "react";
 import { IssuedKeyCard, PrivacyLimitsNote } from "../components/auth-views";
 import { Logo } from "../components/chrome";
 import type { AuthSession, ClaimPreviewResponse, IssuedKeyResponse } from "../gen/api";
-import { ApiError, getAuthSession, previewClaim, redeemClaim, type ClaimKind } from "../lib/api";
+import {
+  ApiError,
+  getAuthEpoch,
+  getAuthSession,
+  previewClaim,
+  redeemClaim,
+  type ClaimKind,
+} from "../lib/api";
 import {
   applyAuthSession,
   captureClaimToken,
@@ -68,15 +75,15 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [issued, setIssued] = useState<IssuedKeyResponse | null>(null);
   const [sessionChanged, setSessionChanged] = useState(false);
-  const selfRedeeming = useRef(false);
+  const selfResetting = useRef(false);
   const hasIssued = useRef(false);
   const { session } = useAuthSession();
 
   useEffect(() => {
     return onAuthReset(() => {
-      // Ignore our own cache reset during redemption, and do not tear down an
+      // Ignore only our own synchronous reset calls, and do not tear down an
       // unredeemed claim/invite preview if another tab signs out of an old session.
-      if (selfRedeeming.current || !hasIssued.current) return;
+      if (selfResetting.current || !hasIssued.current) return;
       hasIssued.current = false;
       setIssued(null);
       setPreview(null);
@@ -91,6 +98,11 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   );
   const showSessionChanged = sessionChanged || sessionMismatch;
   const visibleIssued = !showSessionChanged ? issued : null;
+  const activeProfileId =
+    preview?.currentProfileId ||
+    (session?.authenticated && session.profileId && session.profileId !== preview?.profileId
+      ? session.profileId
+      : "");
 
   useEffect(() => {
     document.title = copy.pageTitle;
@@ -123,35 +135,52 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const redeem = useMutation({
     mutationFn: () => redeemClaim(kind, token, confirmSwitch),
     onSuccess: async (res) => {
-      selfRedeeming.current = true;
+      clearCapturedClaim();
+      const redeemEpoch = getAuthEpoch();
+      let sess: AuthSession;
       try {
-        clearCapturedClaim();
-        let sess: AuthSession;
-        try {
-          const fetched = await getAuthSession();
-          sess = fetched ?? { authMode: "key", authenticated: true, profileId: res.profileId };
-        } catch {
-          // Follow-up session check failed transiently, but the server already
-          // consumed the one-time token and issued this key: synthesize local
-          // session state so IssuedKeyCard stays visible for the user to save.
-          sess = { authMode: "key", authenticated: true, profileId: res.profileId };
-        }
-        if (!sess.authenticated || sess.profileId !== res.profileId) {
+        const fetched = await getAuthSession();
+        if (getAuthEpoch() !== redeemEpoch) {
           hasIssued.current = false;
           setIssued(null);
           setPreview(null);
           setSessionChanged(true);
           return;
         }
-        // Single reset + single broadcast via applyAuthSession (no self-triggered flash).
+        sess = fetched ?? { authMode: "key", authenticated: true, profileId: res.profileId };
+      } catch {
+        // If another tab switched or cleared auth while getAuthSession was in flight,
+        // never synthesize a session or reveal the old claim's permanent key.
+        if (getAuthEpoch() !== redeemEpoch) {
+          hasIssued.current = false;
+          setIssued(null);
+          setPreview(null);
+          setSessionChanged(true);
+          return;
+        }
+        // Transient network error with no concurrent profile switch: synthesize
+        // local session state so IssuedKeyCard stays visible for the user to save.
+        sess = { authMode: "key", authenticated: true, profileId: res.profileId };
+      }
+      if (!sess.authenticated || sess.profileId !== res.profileId) {
+        hasIssued.current = false;
+        setIssued(null);
+        setPreview(null);
+        setSessionChanged(true);
+        return;
+      }
+      // Suppress our own callback strictly around the synchronous reset calls
+      // (zero awaits inside), with a single cross-tab broadcast via applyAuthSession.
+      selfResetting.current = true;
+      try {
         clearProfileClientState(qc, false);
         applyAuthSession(qc, sess, true);
-        hasIssued.current = true;
-        setSessionChanged(false);
-        setIssued(res);
       } finally {
-        selfRedeeming.current = false;
+        selfResetting.current = false;
       }
+      hasIssued.current = true;
+      setSessionChanged(false);
+      setIssued(res);
     },
   });
 
@@ -218,7 +247,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
                     </div>
                   )}
 
-                  {preview.currentProfileId && (
+                  {activeProfileId && (
                     <label className="flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn/8 p-3.5 text-sm text-fg-soft">
                       <input
                         type="checkbox"
@@ -232,10 +261,8 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
                           className="mr-1 inline size-4 align-text-bottom text-warn"
                         />
                         This browser is already signed in to{" "}
-                        <code className="font-mono text-xs text-fg">
-                          {preview.currentProfileId}
-                        </code>
-                        . Confirm switching this browser to the claimed profile.
+                        <code className="font-mono text-xs text-fg">{activeProfileId}</code>.
+                        Confirm switching this browser to the claimed profile.
                       </span>
                     </label>
                   )}
@@ -251,7 +278,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      disabled={redeem.isPending || (!!preview.currentProfileId && !confirmSwitch)}
+                      disabled={redeem.isPending || (!!activeProfileId && !confirmSwitch)}
                       onClick={() => redeem.mutate()}
                       className="inline-flex h-10 items-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
                     >

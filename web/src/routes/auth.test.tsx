@@ -9,6 +9,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import {
+  applyAuthSession,
   authSessionQuery,
   clearCapturedAccess,
   clearCapturedClaim,
@@ -738,7 +739,7 @@ describe("Personal Settings vs /manage boundary", () => {
     await qc.fetchQuery(authSessionQuery);
     expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
 
-    // Releasing the stale Profile A response must NOT overwrite Profile B's header!
+    // Releasing the stale Profile A response must NOT overwrite Profile B's header or cached session!
     resolveA({
       authMode: "key",
       authenticated: true,
@@ -746,6 +747,145 @@ describe("Personal Settings vs /manage boundary", () => {
     });
     await pA.catch(() => {});
     expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(qc.getQueryData(authSessionQuery.queryKey)).toEqual({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+  });
+
+  test("superseded in-flight authSessionQuery cannot overwrite applyAuthSession cache", async () => {
+    let resolveStale!: (v: { authMode: "key"; authenticated: false }) => void;
+    vi.mocked(getAuthSession).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveStale = res;
+        }),
+    );
+
+    const stalePromise = qc.fetchQuery(authSessionQuery);
+    // While the old session lookup is still in flight, user signs into Profile B via applyAuthSession.
+    applyAuthSession(
+      qc,
+      { authMode: "key", authenticated: true, profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb" },
+      false,
+    );
+
+    // Late stale response resolves as signed out — MUST NOT overwrite Profile B in cache or header!
+    resolveStale({ authMode: "key", authenticated: false });
+    await stalePromise.catch(() => {});
+
+    expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(qc.getQueryData(authSessionQuery.queryKey)).toEqual({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+  });
+
+  test("ClaimPage refuses to synthesize Profile A key when another tab switches during failed follow-up session check", async () => {
+    const issuedKey = "S".repeat(43);
+    window.history.replaceState(null, "", "/claim#t=claimtok-race-fail");
+    vi.mocked(getAuthSession).mockResolvedValueOnce({ authMode: "key", authenticated: false });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "owner_claim",
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      expiresAt: "2026-11-24T00:00:00Z",
+    });
+    vi.mocked(redeemClaim).mockResolvedValueOnce({
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      accountKey: issuedKey,
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="owner_claim" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    let rejectSession!: (err: unknown) => void;
+    vi.mocked(getAuthSession).mockImplementationOnce(
+      () =>
+        new Promise((_res, rej) => {
+          rejectSession = rej;
+        }),
+    );
+    const btn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Claim profile"),
+    )!;
+    await act(async () => {
+      btn.click();
+    });
+    await flush();
+
+    // Another tab switches to Profile B while follow-up getAuthSession is pending, then getAuthSession fails.
+    await act(async () => {
+      clearProfileClientState(qc, false);
+      setActiveProfileHeader("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+      rejectSession(new ApiError(0, "network_error", "aborted"));
+    });
+    await flush();
+
+    expect(container.textContent).toContain("Session changed");
+    expect(container.textContent).not.toContain(issuedKey);
+  });
+
+  test("key rotation preserves one-time replacement key even if concurrent session refresh observes revoked session", async () => {
+    const rotatedKey = "Z".repeat(43);
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+
+    let resolveRotate!: (v: { profileId: string; accountKey: string }) => void;
+    vi.mocked(rotateProfileKey).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveRotate = res;
+        }),
+    );
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const openRotateBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Replace key"),
+    )!;
+    await act(async () => {
+      openRotateBtn.click();
+    });
+    const confirmBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Confirm key replacement"),
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    // Simulate a background session refresh observing the just-revoked session BEFORE rotate-key responds!
+    await act(async () => {
+      clearProfileClientState(qc, false);
+    });
+    await act(async () => {
+      resolveRotate({ profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa", accountKey: rotatedKey });
+    });
+    await flush();
+
+    // Replacement key MUST still be shown so the user is not locked out!
+    expect(container.textContent).toContain("Account key replaced");
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      rotatedKey,
+    );
   });
 
   test("fetchSearch discards cross-profile or stale-401 __zeBoot responses", async () => {

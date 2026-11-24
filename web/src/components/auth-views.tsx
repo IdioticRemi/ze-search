@@ -30,6 +30,8 @@ export function SignInGate({ returnTo }: { returnTo?: string }) {
   const navigate = useNavigate();
   const safeReturn = safeReturnPath(returnTo);
   const [mode, setMode] = useState<"signin" | "invite">("signin");
+  const signInTabRef = useRef<HTMLButtonElement>(null);
+  const inviteTabRef = useRef<HTMLButtonElement>(null);
   const [key, setKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [inviteText, setInviteText] = useState("");
@@ -100,13 +102,16 @@ export function SignInGate({ returnTo }: { returnTo?: string }) {
             onKeyDown={(e) => {
               if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                 e.preventDefault();
-                setMode((m) => (m === "signin" ? "invite" : "signin"));
+                const next = mode === "signin" ? "invite" : "signin";
+                setMode(next);
+                (next === "signin" ? signInTabRef : inviteTabRef).current?.focus();
               }
             }}
             className="mb-5 grid grid-cols-2 rounded-xl border border-line bg-raised p-0.5"
           >
             <button
               id="ze-tab-signin"
+              ref={signInTabRef}
               type="button"
               role="tab"
               aria-selected={mode === "signin"}
@@ -121,6 +126,7 @@ export function SignInGate({ returnTo }: { returnTo?: string }) {
             </button>
             <button
               id="ze-tab-invite"
+              ref={inviteTabRef}
               type="button"
               role="tab"
               aria-selected={mode === "invite"}

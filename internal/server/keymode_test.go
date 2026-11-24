@@ -415,6 +415,13 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if rec := env.do("GET", "/search?q=!priv+test", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://private-a.example/?q=test" {
 		t.Fatalf("A bang redirect = %d %s", rec.Code, rec.Header().Get("Location"))
 	}
+	// /access -> /search _p precondition rejects cookie mismatch on BOTH /search (303 /) and /api/search (409)!
+	if rec := env.do("GET", "/search?q=!priv+test&_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("/search _p mismatch = %d loc=%q, want 303 /", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := env.do("GET", "/api/search?q=cats&_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("/api/search _p mismatch = %d, want 409", rec.Code)
+	}
 
 	// Cross-site GET navigations rejected on /api/search, /api/rates, /fav/{host}, /img, /suggest, and /search!
 	for _, p := range []string{"/api/search?q=cats", "/api/rates", "/fav/example.com"} {

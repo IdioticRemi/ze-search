@@ -83,6 +83,14 @@ function useResultKeys() {
 
 export function SearchPage() {
   const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
+  useEffect(() => {
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.has("_p")) {
+      qs.delete("_p");
+      const next = qs.toString();
+      window.history.replaceState(null, "", next ? `/search?${next}` : "/search");
+    }
+  }, []);
   if (authPending && !session) {
     return <div className="min-h-dvh" />;
   }

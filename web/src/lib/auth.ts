@@ -23,14 +23,20 @@ import {
 // can never overwrite activeProfileHeader or wipe caches after a newer reset/login.
 let sessionFetchSeq = 0;
 
+const AUTH_SESSION_KEY = ["auth", "session"] as const;
+
 export const authSessionQuery = queryOptions({
-  queryKey: ["auth", "session"],
-  queryFn: async ({ client, signal }) => {
+  queryKey: AUTH_SESSION_KEY,
+  queryFn: async ({ client, signal }): Promise<AuthSession> => {
     const seq = ++sessionFetchSeq;
     const prevId = getActiveProfileHeader();
     const sess = await getAuthSession(signal);
     if (signal.aborted || seq !== sessionFetchSeq) {
-      return sess;
+      // Never overwrite a newer authoritative session (e.g. from applyAuthSession
+      // or sign-out) with a superseded/stale lookup response.
+      const current = client.getQueryData<AuthSession>(AUTH_SESSION_KEY);
+      if (current !== undefined) return current;
+      throw new DOMException("superseded", "AbortError");
     }
     const nextId = sess.authMode === "key" && sess.authenticated ? (sess.profileId ?? null) : null;
     // Clear any retained rotated-key screen if a different profile signed in.
@@ -39,8 +45,9 @@ export const authSessionQuery = queryOptions({
     }
     // Only wipe caches when switching away from a real prior profile (never on
     // initial cold load null -> prf_X, which would discard window.__zeBoot).
+    // Pass cancelAuth=false because this queryFn itself IS the active auth fetch.
     if (prevId !== null && prevId !== nextId) {
-      clearProfileClientState(client, false);
+      clearProfileClientState(client, false, false);
     }
     setActiveProfileHeader(nextId);
     return sess;
@@ -98,7 +105,7 @@ const AUTH_PING_KEY = "ze.auth.ping";
  * active AI streams and notifies other tabs without persisting any profile data
  * or credentials to browser storage.
  */
-export function clearProfileClientState(qc: QueryClient, broadcast = true) {
+export function clearProfileClientState(qc: QueryClient, broadcast = true, cancelAuth = true) {
   sessionFetchSeq++;
   bumpAuthEpoch();
   if (typeof window !== "undefined") {
@@ -118,7 +125,7 @@ export function clearProfileClientState(qc: QueryClient, broadcast = true) {
     /* Optional. */
   }
   void qc.cancelQueries({
-    predicate: (q) => q.queryKey[0] !== "auth" && q.queryKey[0] !== "manage",
+    predicate: (q) => q.queryKey[0] !== "manage" && (cancelAuth || q.queryKey[0] !== "auth"),
   });
   qc.removeQueries({
     predicate: (q) => q.queryKey[0] !== "auth" && q.queryKey[0] !== "manage",
@@ -141,6 +148,7 @@ export function clearProfileClientState(qc: QueryClient, broadcast = true) {
 /** Updates session query cache and wipes stale profile state if the signed-in profile changed. */
 export function applyAuthSession(qc: QueryClient, next: AuthSession, broadcast = true) {
   sessionFetchSeq++;
+  void qc.cancelQueries({ queryKey: authSessionQuery.queryKey });
   const prevId = getActiveProfileHeader();
   const nextId = next.authMode === "key" && next.authenticated ? (next.profileId ?? null) : null;
   if (nextId !== null && pendingRotatedKey && pendingRotatedKey.profileId !== nextId) {
@@ -234,6 +242,13 @@ export function useProfileMutation<TData = unknown, TArgs = void, TContext = unk
     args: TArgs,
     ctx: TContext | undefined,
   ) => unknown;
+  /**
+   * When true, onSuccess still runs if the browser became signed out (active
+   * profile is null) while the mutation was in flight — e.g. key rotation
+   * revoking its own session before the HTTP response returns. Still skips if a
+   * different profile signed in.
+   */
+  allowWhenSignedOut?: boolean;
   scope?: { id: string };
 }) {
   const mutation = useMutation({
@@ -256,8 +271,12 @@ export function useProfileMutation<TData = unknown, TArgs = void, TContext = unk
       const userCtx = options.onMutate ? await options.onMutate(args) : undefined;
       return { epoch, userCtx };
     },
-    onSuccess: (data, { args, epoch }, ctx) => {
-      if (epoch !== getAuthEpoch()) return;
+    onSuccess: (data, { args, epoch, profileId }, ctx) => {
+      const sameEpoch = epoch === getAuthEpoch();
+      const signedOutAllowed =
+        options.allowWhenSignedOut &&
+        (getActiveProfileHeader() === null || getActiveProfileHeader() === profileId);
+      if (!sameEpoch && !signedOutAllowed) return;
       return options.onSuccess?.(data, args, ctx?.userCtx);
     },
     onError: (err, { args, epoch }, ctx) => {

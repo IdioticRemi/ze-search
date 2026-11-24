@@ -2,7 +2,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Check, Copy, KeyRound, Loader2, LogOut, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
-import { ApiError, deleteProfile, logoutProfile, rotateProfileKey } from "../lib/api";
+import {
+  ApiError,
+  deleteProfile,
+  getActiveProfileHeader,
+  logoutProfile,
+  rotateProfileKey,
+} from "../lib/api";
 import {
   authSessionQuery,
   clearProfileClientState,
@@ -40,7 +46,14 @@ export function AccountSection() {
 
   const rotate = useProfileMutation({
     mutationFn: rotateProfileKey,
+    // Key rotation revokes its own session on the server; if a concurrent session
+    // refresh observes { authenticated: false } before this HTTP response arrives,
+    // still preserve and display the one-time replacement key (unless another
+    // profile signed in).
+    allowWhenSignedOut: true,
     onSuccess: (issued) => {
+      const active = getActiveProfileHeader();
+      if (active && active !== issued.profileId) return;
       setConfirmRotate(false);
       // Store the one-time key above the auth gate so switching tabs to a
       // password manager (which refetches session -> unauthenticated) never

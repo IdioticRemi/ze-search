@@ -541,11 +541,18 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		conn.Close()
 		raw.Close()
 
-		// Place a stale preflight temp dir inside hotDir to confirm startup sweeps it.
-		stalePreflight := filepath.Join(hotDir, preflightTempPrefix+"stale")
+		// Place a stale preflight temp dir scoped to hotDir AND a fresh sibling dir
+		// for another data dir in os.TempDir() to confirm sweeping is strictly scoped.
+		stalePreflight := filepath.Join(hotDir, preflightPrefixFor(hotDir)+"stale")
 		if err := os.MkdirAll(stalePreflight, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		otherDir := t.TempDir()
+		otherActivePreflight, err := os.MkdirTemp("", preflightPrefixFor(otherDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(otherActivePreflight)
 
 		dbBefore, _ := os.ReadFile(filepath.Join(hotDir, dbFilename))
 		jrnBefore, _ := os.ReadFile(filepath.Join(hotDir, dbFilename+"-journal"))
@@ -567,7 +574,10 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		}
 		defer st.Close()
 		if fileExists(stalePreflight) {
-			t.Fatal("expected stale preflight temp dir to be swept on startup")
+			t.Fatal("expected stale preflight temp dir for hotDir to be swept on startup")
+		}
+		if !fileExists(otherActivePreflight) {
+			t.Fatal("sweepStalePreflightDirs deleted another volume's active preflight temp dir!")
 		}
 		bangs, err := st.Bangs(ctx, OwnerID)
 		if err != nil || len(bangs) != 1 || bangs[0].Trigger != "jrn" {

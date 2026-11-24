@@ -33,6 +33,7 @@ export function HomeAreaSetting({
   const inputRef = useRef<HTMLInputElement>(null);
   const qc = useQueryClient();
   const lookup = useMutation({
+    networkMode: "always",
     mutationFn: async (q: string) => {
       const response = await qc.fetchQuery({ ...searchQuery({ q, type: "maps" }), staleTime: 0 });
       if (response.degraded.length && !response.results.some((r) => r.kind === "place" && r.place))

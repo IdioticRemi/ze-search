@@ -67,7 +67,11 @@ export function AccessPage() {
     if (q.trim()) {
       // Full navigation to the normal search entry point so custom bangs resolve
       // for the newly authenticated profile and `/access` is replaced in history.
-      window.location.replace(`/search?q=${encodeURIComponent(q)}`);
+      // Pass the non-secret profile ID as `_p` precondition so the server aborts
+      // if another tab switches the cookie before `/search` arrives.
+      const qs = new URLSearchParams({ q });
+      if (expectedProfileId) qs.set("_p", expectedProfileId);
+      window.location.replace(`/search?${qs.toString()}`);
       return;
     }
     void navigate({ to: "/", replace: true });

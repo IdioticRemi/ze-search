@@ -3,7 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,54 +129,75 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
-// sweepStalePreflightDirs cleans any leftover preflight temp copies from an
-// earlier SIGKILL/OOM crash during isolated read-only inspection.
+func preflightPrefixFor(dataDir string) string {
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		abs = filepath.Clean(dataDir)
+	}
+	sum := sha256.Sum256([]byte(filepath.ToSlash(abs)))
+	return preflightTempPrefix + hex.EncodeToString(sum[:6]) + "-"
+}
+
+// sweepStalePreflightDirs cleans leftover preflight temp copies belonging strictly
+// to dataDir. In the shared os.TempDir(), only entries older than 5 minutes are
+// swept so an overlapping fast-path CLI read on the same volume is never interrupted.
 func sweepStalePreflightDirs(dataDir string) {
-	seen := map[string]struct{}{}
-	for _, base := range []string{os.TempDir(), dataDir} {
+	prefix := preflightPrefixFor(dataDir)
+	now := time.Now()
+	cleanDir := func(base string, minAge time.Duration) {
 		if base == "" {
-			continue
+			return
 		}
-		if _, dup := seen[base]; dup {
-			continue
-		}
-		seen[base] = struct{}{}
 		entries, err := os.ReadDir(base)
 		if err != nil {
-			continue
+			return
 		}
 		for _, e := range entries {
-			if e.IsDir() && strings.HasPrefix(e.Name(), preflightTempPrefix) {
-				_ = os.RemoveAll(filepath.Join(base, e.Name()))
+			if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+				continue
 			}
+			if minAge > 0 {
+				info, err := e.Info()
+				if err != nil || now.Sub(info.ModTime()) < minAge {
+					continue
+				}
+			}
+			_ = os.RemoveAll(filepath.Join(base, e.Name()))
 		}
+	}
+	cleanDir(dataDir, 0)
+	if tmp := os.TempDir(); tmp != "" && filepath.Clean(tmp) != filepath.Clean(dataDir) {
+		cleanDir(tmp, 5*time.Minute)
 	}
 }
 
 // openSQLiteReadOnlyIsolated guarantees zero filesystem writes or sidecar
 // creation in the source directory while remaining safe for live WAL databases:
 //   - No sidecars: opens directly with mode=ro&immutable=1 (zero writes).
-//   - Live WAL with existing -shm: opens directly with mode=ro using SQLite's
-//     proper WAL shared-memory locking (never copies a live changing DB).
-//   - WAL without -shm, or hot rollback -journal: copies db + sidecar into a
-//     private temp directory so ZE_DATA_DIR is never mutated (and hot journals
-//     can roll back cleanly on the throwaway copy instead of SQLITE_READONLY_ROLLBACK).
-func openSQLiteReadOnlyIsolated(ctx context.Context, path string) (*sql.DB, func(), error) {
+//   - Live WAL with existing -shm (when !isolateAllWAL): opens directly with
+//     mode=ro using SQLite's proper WAL shared-memory locking (never copies a
+//     live changing DB).
+//   - WAL without -shm, hot rollback -journal, or isolateAllWAL with WAL: copies
+//     db + sidecar into a per-dataDir scoped temp directory so ZE_DATA_DIR is
+//     never mutated (and hot journals roll back cleanly on the throwaway copy).
+func openSQLiteReadOnlyIsolated(ctx context.Context, path string, isolateAllWAL bool) (*sql.DB, func(), error) {
 	hasWAL := fileExists(path + "-wal")
 	hasSHM := fileExists(path + "-shm")
 	hasJournal := fileExists(path + "-journal")
 
-	if !hasJournal && (!hasWAL || hasSHM) {
+	needIsolate := hasJournal || (hasWAL && (isolateAllWAL || !hasSHM))
+	if !needIsolate {
 		db, err := openSQLiteReadOnly(ctx, path)
 		if err != nil {
 			return nil, nil, err
 		}
 		return db, func() { _ = db.Close() }, nil
 	}
-	tmpDir, err := os.MkdirTemp("", preflightTempPrefix)
+	prefix := preflightPrefixFor(filepath.Dir(path))
+	tmpDir, err := os.MkdirTemp("", prefix)
 	if err != nil {
 		// Fall back to the data directory on read_only rootfs containers where /tmp is unwritable.
-		tmpDir, err = os.MkdirTemp(filepath.Dir(path), preflightTempPrefix)
+		tmpDir, err = os.MkdirTemp(filepath.Dir(path), prefix)
 		if err != nil {
 			return nil, nil, fmt.Errorf("create preflight temp dir: %w", err)
 		}
@@ -318,7 +341,7 @@ func checkNotConverted(ctx context.Context, dataDir string) error {
 	}
 	dbPath := filepath.Join(dataDir, dbFilename)
 	if fileExists(dbPath) {
-		db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath)
+		db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, false)
 		if err != nil {
 			return err
 		}
@@ -481,7 +504,7 @@ func tryOpenConverted(ctx context.Context, dbPath string, keyring *secrets.Keyri
 	// Verify mode and master sentinel strictly read-only without mutating
 	// ZE_DATA_DIR (even when -wal exists without -shm) so a wrong ZE_SECRET_KEY
 	// or legacy DB never triggers WAL/SHM creation or header writes.
-	ro, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath)
+	ro, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -697,7 +720,7 @@ type legacyAISettings struct {
 // against any legacy sealed AI key without creating sidecars or modifying a
 // single byte in ZE_DATA_DIR (even when -wal exists without -shm).
 func preflightVerifyLegacyKey(ctx context.Context, dbPath string, opts KeyModeOptions) error {
-	db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath)
+	db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, true)
 	if err != nil {
 		return err
 	}
