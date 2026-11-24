@@ -1,8 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { Lens, LensInput } from "../gen/api";
-import { ApiError, createLens, deleteLens, getAuthEpoch, updateLens } from "../lib/api";
+import { ApiError, createLens, deleteLens, updateLens } from "../lib/api";
 import { invalidateResults } from "../lib/ai";
+import { useProfileMutation } from "../lib/auth";
 import { lensesQuery } from "../lib/queries";
 import { Section } from "./settings-section";
 
@@ -34,15 +35,13 @@ export function LensesSection() {
     void qc.invalidateQueries({ queryKey: lensesQuery.queryKey });
     invalidateResults(qc);
   };
-  const save = useMutation({
+  const save = useProfileMutation({
     mutationFn: ({ id, input }: { id: number | null; input: LensInput; starter?: boolean }) =>
       id === null ? createLens(input) : updateLens(id, input),
     onMutate: () => {
       setNotice("");
-      return { epoch: getAuthEpoch() };
     },
-    onSuccess: (_data, { starter }, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+    onSuccess: (_data, { starter }) => {
       if (!starter) {
         setEditing(null);
         setName("");
@@ -52,15 +51,13 @@ export function LensesSection() {
       changed();
     },
   });
-  const remove = useMutation({
+  const remove = useProfileMutation({
     mutationFn: deleteLens,
     onMutate: () => {
       save.reset();
       setNotice("");
-      return { epoch: getAuthEpoch() };
     },
-    onSuccess: (_data, id, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+    onSuccess: (_data, id) => {
       if (editing === id) {
         setEditing(null);
         setName("");

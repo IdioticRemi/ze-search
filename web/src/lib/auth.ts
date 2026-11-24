@@ -1,20 +1,37 @@
-import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 import type { AuthSession, IssuedKeyResponse } from "../gen/api";
 import {
+  ApiError,
   bumpAuthEpoch,
   getActiveProfileHeader,
+  getAuthEpoch,
   getAuthSession,
   onAuthInvalidated,
   setActiveProfileHeader,
+  withProfileHeader,
   type ClaimKind,
 } from "./api";
 
+// Monotonic sequence guard so a canceled or superseded /api/auth/session lookup
+// can never overwrite activeProfileHeader or wipe caches after a newer reset/login.
+let sessionFetchSeq = 0;
+
 export const authSessionQuery = queryOptions({
   queryKey: ["auth", "session"],
-  queryFn: async ({ client }) => {
+  queryFn: async ({ client, signal }) => {
+    const seq = ++sessionFetchSeq;
     const prevId = getActiveProfileHeader();
-    const sess = await getAuthSession();
+    const sess = await getAuthSession(signal);
+    if (signal.aborted || seq !== sessionFetchSeq) {
+      return sess;
+    }
     const nextId = sess.authMode === "key" && sess.authenticated ? (sess.profileId ?? null) : null;
     // Clear any retained rotated-key screen if a different profile signed in.
     if (nextId !== null && pendingRotatedKey && pendingRotatedKey.profileId !== nextId) {
@@ -82,6 +99,7 @@ const AUTH_PING_KEY = "ze.auth.ping";
  * or credentials to browser storage.
  */
 export function clearProfileClientState(qc: QueryClient, broadcast = true) {
+  sessionFetchSeq++;
   bumpAuthEpoch();
   if (typeof window !== "undefined") {
     window.__zeBoot = undefined;
@@ -122,6 +140,7 @@ export function clearProfileClientState(qc: QueryClient, broadcast = true) {
 
 /** Updates session query cache and wipes stale profile state if the signed-in profile changed. */
 export function applyAuthSession(qc: QueryClient, next: AuthSession, broadcast = true) {
+  sessionFetchSeq++;
   const prevId = getActiveProfileHeader();
   const nextId = next.authMode === "key" && next.authenticated ? (next.profileId ?? null) : null;
   if (nextId !== null && pendingRotatedKey && pendingRotatedKey.profileId !== nextId) {
@@ -189,6 +208,85 @@ export function useAuthSession() {
     session: data,
     keyMode,
     authenticated,
+  };
+}
+
+type BoundProfileMutationVars<TArgs> = {
+  args: TArgs;
+  epoch: number;
+  profileId: string | null;
+};
+
+/**
+ * Profile-scoped mutation hook that binds authEpoch and activeProfileHeader
+ * synchronously at mutate() call time, runs with networkMode:"always" (never
+ * pausing offline to resume later under a different profile), pins X-Ze-Profile
+ * for the exact originating profile, and ignores stale callbacks after a switch.
+ */
+export function useProfileMutation<TData = unknown, TArgs = void, TContext = unknown>(options: {
+  mutationFn: (args: TArgs) => Promise<TData>;
+  onMutate?: (args: TArgs) => Promise<TContext> | TContext;
+  onSuccess?: (data: TData, args: TArgs, ctx: TContext | undefined) => unknown;
+  onError?: (err: unknown, args: TArgs, ctx: TContext | undefined) => unknown;
+  onSettled?: (
+    data: TData | undefined,
+    err: unknown,
+    args: TArgs,
+    ctx: TContext | undefined,
+  ) => unknown;
+  scope?: { id: string };
+}) {
+  const mutation = useMutation({
+    networkMode: "always",
+    scope: options.scope,
+    mutationFn: ({ args, epoch, profileId }: BoundProfileMutationVars<TArgs>, meta) => {
+      if (epoch !== getAuthEpoch()) {
+        return Promise.reject(
+          new ApiError(409, "profile_mismatch", "profile changed before action could run"),
+        );
+      }
+      return withProfileHeader(profileId, () =>
+        (options.mutationFn as (a: TArgs, m: unknown) => Promise<TData>)(args, meta),
+      );
+    },
+    onMutate: async ({ args, epoch }: BoundProfileMutationVars<TArgs>) => {
+      if (epoch !== getAuthEpoch()) {
+        return { epoch, userCtx: undefined as TContext | undefined };
+      }
+      const userCtx = options.onMutate ? await options.onMutate(args) : undefined;
+      return { epoch, userCtx };
+    },
+    onSuccess: (data, { args, epoch }, ctx) => {
+      if (epoch !== getAuthEpoch()) return;
+      return options.onSuccess?.(data, args, ctx?.userCtx);
+    },
+    onError: (err, { args, epoch }, ctx) => {
+      if (epoch !== getAuthEpoch()) return;
+      return options.onError?.(err, args, ctx?.userCtx);
+    },
+    onSettled: (data, err, { args, epoch }, ctx) => {
+      if (epoch !== getAuthEpoch()) return;
+      return options.onSettled?.(data, err, args, ctx?.userCtx);
+    },
+  });
+
+  return {
+    ...mutation,
+    variables: mutation.variables?.args,
+    mutate: ((args: TArgs, mutateOptions?: Parameters<typeof mutation.mutate>[1]) =>
+      mutation.mutate(
+        { args, epoch: getAuthEpoch(), profileId: getActiveProfileHeader() },
+        mutateOptions,
+      )) as TArgs extends void
+      ? (args?: void, mutateOptions?: Parameters<typeof mutation.mutate>[1]) => void
+      : (args: TArgs, mutateOptions?: Parameters<typeof mutation.mutate>[1]) => void,
+    mutateAsync: ((args: TArgs, mutateOptions?: Parameters<typeof mutation.mutateAsync>[1]) =>
+      mutation.mutateAsync(
+        { args, epoch: getAuthEpoch(), profileId: getActiveProfileHeader() },
+        mutateOptions,
+      )) as TArgs extends void
+      ? (args?: void, mutateOptions?: Parameters<typeof mutation.mutateAsync>[1]) => Promise<TData>
+      : (args: TArgs, mutateOptions?: Parameters<typeof mutation.mutateAsync>[1]) => Promise<TData>,
   };
 }
 

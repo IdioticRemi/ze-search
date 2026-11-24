@@ -183,6 +183,7 @@ function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
 export function useUpdatePrefs() {
   const qc = useQueryClient();
   const mutation = useMutation({
+    networkMode: "always",
     scope: { id: "prefs" },
     mutationFn: ({ patch, epoch, profileId }: BoundPrefsPatch) => {
       if (epoch !== getAuthEpoch()) {

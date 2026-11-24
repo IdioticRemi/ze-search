@@ -1,15 +1,15 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, Trash2 } from "lucide-react";
 import { useDeferredValue, useState, type FormEvent } from "react";
 import type { Bang } from "../gen/api";
 import {
   ApiError,
   deleteCustomBang,
-  getAuthEpoch,
   listCustomBangs,
   putCustomBang,
   searchBangs,
 } from "../lib/api";
+import { useProfileMutation } from "../lib/auth";
 import { usePrefs } from "../lib/queries";
 import { Favicon } from "./favicon";
 import { Section } from "./settings-section";
@@ -32,20 +32,16 @@ export function BangsSection() {
     if (data) qc.setQueryData(["bangs", "custom"], data);
     void qc.invalidateQueries({ queryKey: ["bangs", "search"] });
   };
-  const add = useMutation({
+  const add = useProfileMutation({
     mutationFn: putCustomBang,
-    onMutate: () => ({ epoch: getAuthEpoch() }),
-    onSuccess: (data, _vars, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+    onSuccess: (data) => {
       setDraft({ trigger: "", name: "", url: "" });
       onChanged(data);
     },
   });
-  const remove = useMutation({
+  const remove = useProfileMutation({
     mutationFn: deleteCustomBang,
-    onMutate: () => ({ epoch: getAuthEpoch() }),
-    onSuccess: (_data, _vars, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["bangs"] });
     },
   });

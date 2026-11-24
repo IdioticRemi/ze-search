@@ -198,6 +198,7 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
     knownHidden.current = undefined;
   }, [visit.number]);
   const mutation = useMutation({
+    networkMode: "always",
     scope: { id: "site-rules" },
     mutationFn: async (change: Change) => {
       if (change.epoch !== getAuthEpoch()) {

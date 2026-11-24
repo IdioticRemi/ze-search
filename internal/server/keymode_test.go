@@ -731,6 +731,14 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	if rec := env.do("GET", imgURLA, nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusForbidden {
 		t.Fatalf("cross-site GET /img = %d, want 403", rec.Code)
 	}
+	// Pre-upgrade unscoped signed /img URL continues working strictly for the migrated owner (Profile A), never for Profile B.
+	legacyImgURL := env.srv.images.URL(imgproxy.Thumb, "https://img.example.com/legacy.png")
+	if rec := env.do("GET", legacyImgURL, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("migrated owner failed to load pre-upgrade signed imgproxy URL: got %d", rec.Code)
+	}
+	if rec := env.do("GET", legacyImgURL, nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("Profile B redeemed pre-upgrade unscoped imgproxy URL: got %d want 403", rec.Code)
+	}
 
 	hdrA := map[string]string{profileHeaderName: issuedA.ProfileID}
 

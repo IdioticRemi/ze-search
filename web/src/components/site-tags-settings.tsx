@@ -1,8 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import type { ArticlePaywallCheck, DomainTag, DomainTags } from "../gen/api";
-import { getAuthEpoch, putDomainTags } from "../lib/api";
+import { putDomainTags } from "../lib/api";
 import { invalidateResults } from "../lib/ai";
+import { useProfileMutation } from "../lib/auth";
 import { prefsQuery, useUpdatePrefs } from "../lib/queries";
 import {
   domainInput,
@@ -52,11 +53,9 @@ export function SiteTagsSettings() {
   ];
   // A dismissal option disappears when its list is switched off.
   const note = noteItems().some((i) => i.value === picked) ? picked : "paywall";
-  const save = useMutation({
+  const save = useProfileMutation({
     mutationFn: putDomainTags,
-    onMutate: () => ({ epoch: getAuthEpoch() }),
-    onSuccess: (saved, _vars, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+    onSuccess: (saved) => {
       qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) =>
         [
           ...current.filter((s) => s.domain !== saved.domain),

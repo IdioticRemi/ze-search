@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Check, Copy, KeyRound, Loader2, LogOut, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
@@ -8,6 +8,7 @@ import {
   clearProfileClientState,
   setPendingRotatedKey,
   useAuthSession,
+  useProfileMutation,
 } from "../lib/auth";
 import { PrivacyLimitsNote } from "./auth-views";
 import { Section } from "./settings-section";
@@ -21,7 +22,7 @@ export function AccountSection() {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteWord, setDeleteWord] = useState("");
 
-  const signOut = useMutation({
+  const signOut = useProfileMutation({
     mutationFn: logoutProfile,
     onSuccess: () => {
       clearProfileClientState(qc, true);
@@ -37,7 +38,7 @@ export function AccountSection() {
     },
   });
 
-  const rotate = useMutation({
+  const rotate = useProfileMutation({
     mutationFn: rotateProfileKey,
     onSuccess: (issued) => {
       setConfirmRotate(false);
@@ -50,7 +51,7 @@ export function AccountSection() {
     },
   });
 
-  const remove = useMutation({
+  const remove = useProfileMutation({
     mutationFn: deleteProfile,
     onSuccess: () => {
       clearProfileClientState(qc, true);

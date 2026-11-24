@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
-import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
@@ -14,11 +19,14 @@ import {
   safeReturnPath,
   setPendingRotatedKey,
   useAuthCoordinator,
+  useProfileMutation,
 } from "../lib/auth";
 import {
   ApiError,
+  deleteProfile,
   exchangeAccessKey,
   fetchSearch,
+  getActiveProfileHeader,
   getAuthSession,
   getManageSession,
   loginManage,
@@ -580,6 +588,164 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(container.textContent).not.toContain(issuedKey);
     expect(container.textContent).not.toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
     expect(container.textContent).toContain("Session changed");
+  });
+
+  test("ClaimPage never flashes 'Session changed' while redeeming and preserves key if follow-up session fetch fails", async () => {
+    const issuedKey = "K".repeat(43);
+    window.history.replaceState(null, "", "/claim#t=claimtok-noflash");
+    vi.mocked(getAuthSession).mockResolvedValueOnce({ authMode: "key", authenticated: false });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "owner_claim",
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      expiresAt: "2026-11-24T00:00:00Z",
+    });
+    vi.mocked(redeemClaim).mockResolvedValueOnce({
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      accountKey: issuedKey,
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="owner_claim" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    // Cross-tab sign-out BEFORE redemption must not destroy the unredeemed claim page.
+    await act(async () => {
+      clearProfileClientState(qc, false);
+    });
+    await flush();
+    expect(container.textContent).not.toContain("Session changed");
+    expect(container.textContent).toContain("Claim profile");
+
+    // Defer follow-up getAuthSession() to prove "Session changed" never flashes mid-redemption,
+    // then reject it to prove IssuedKeyCard still displays the one-time account key.
+    let rejectSession!: (err: unknown) => void;
+    vi.mocked(getAuthSession).mockImplementationOnce(
+      () =>
+        new Promise((_res, rej) => {
+          rejectSession = rej;
+        }),
+    );
+    const btn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Claim profile"),
+    )!;
+    await act(async () => {
+      btn.click();
+    });
+    await flush();
+    expect(container.textContent).not.toContain("Session changed");
+
+    await act(async () => {
+      rejectSession(new ApiError(0, "network_error", "offline"));
+    });
+    await flush();
+    expect(container.textContent).not.toContain("Session changed");
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      issuedKey,
+    );
+  });
+
+  test("useProfileMutation binds profile synchronously and refuses to delete Profile B after offline switch", async () => {
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    onlineManager.setOnline(false);
+
+    let runDelete!: () => void;
+    function Harness() {
+      const m = useProfileMutation({ mutationFn: deleteProfile });
+      runDelete = () => m.mutate();
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <Harness />
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        runDelete();
+      });
+      // Immediately ran under networkMode:"always" with Profile A's header, never deferred to B!
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const firstHeaders = fetchSpy.mock.calls[0]?.[1]?.headers as Record<string, string>;
+      expect(firstHeaders["X-Ze-Profile"]).toBe("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+      // Switching to Profile B and coming back online must not fire any deferred call for B.
+      clearProfileClientState(qc, false);
+      setActiveProfileHeader("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+      onlineManager.setOnline(true);
+      await flush();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      onlineManager.setOnline(true);
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("AccessPage refuses to redirect to /search if session switches before search handoff", async () => {
+    window.history.replaceState(null, "", "/access#k=secretkey&q=%21priv+query");
+    vi.mocked(exchangeAccessKey).mockResolvedValueOnce({
+      status: "authenticated",
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    // Another tab switched the cookie to Profile B before /access completed handoff!
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <AccessPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    expect(container.textContent).toContain("session changed before search could run");
+    expect(navMock.navigate).not.toHaveBeenCalled();
+  });
+
+  test("canceled authSessionQuery lookup cannot overwrite activeProfileHeader after resetQueries", async () => {
+    let resolveA!: (v: { authMode: "key"; authenticated: true; profileId: string }) => void;
+    vi.mocked(getAuthSession)
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveA = res;
+          }),
+      )
+      .mockResolvedValueOnce({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      });
+
+    const pA = qc.fetchQuery(authSessionQuery);
+    clearProfileClientState(qc, false);
+    await qc.resetQueries({ queryKey: authSessionQuery.queryKey });
+    await qc.fetchQuery(authSessionQuery);
+    expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    // Releasing the stale Profile A response must NOT overwrite Profile B's header!
+    resolveA({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    await pA.catch(() => {});
+    expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
   });
 
   test("fetchSearch discards cross-profile or stale-401 __zeBoot responses", async () => {

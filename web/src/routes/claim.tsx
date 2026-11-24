@@ -1,10 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Loader2, TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IssuedKeyCard, PrivacyLimitsNote } from "../components/auth-views";
 import { Logo } from "../components/chrome";
-import type { ClaimPreviewResponse, IssuedKeyResponse } from "../gen/api";
+import type { AuthSession, ClaimPreviewResponse, IssuedKeyResponse } from "../gen/api";
 import { ApiError, getAuthSession, previewClaim, redeemClaim, type ClaimKind } from "../lib/api";
 import {
   applyAuthSession,
@@ -68,10 +68,16 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [issued, setIssued] = useState<IssuedKeyResponse | null>(null);
   const [sessionChanged, setSessionChanged] = useState(false);
+  const selfRedeeming = useRef(false);
+  const hasIssued = useRef(false);
   const { session } = useAuthSession();
 
   useEffect(() => {
     return onAuthReset(() => {
+      // Ignore our own cache reset during redemption, and do not tear down an
+      // unredeemed claim/invite preview if another tab signs out of an old session.
+      if (selfRedeeming.current || !hasIssued.current) return;
+      hasIssued.current = false;
       setIssued(null);
       setPreview(null);
       setSessionChanged(true);
@@ -117,22 +123,35 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const redeem = useMutation({
     mutationFn: () => redeemClaim(kind, token, confirmSwitch),
     onSuccess: async (res) => {
-      clearCapturedClaim();
-      clearProfileClientState(qc, true);
+      selfRedeeming.current = true;
       try {
-        const sess = await getAuthSession();
-        applyAuthSession(qc, sess, true);
+        clearCapturedClaim();
+        let sess: AuthSession;
+        try {
+          const fetched = await getAuthSession();
+          sess = fetched ?? { authMode: "key", authenticated: true, profileId: res.profileId };
+        } catch {
+          // Follow-up session check failed transiently, but the server already
+          // consumed the one-time token and issued this key: synthesize local
+          // session state so IssuedKeyCard stays visible for the user to save.
+          sess = { authMode: "key", authenticated: true, profileId: res.profileId };
+        }
         if (!sess.authenticated || sess.profileId !== res.profileId) {
+          hasIssued.current = false;
           setIssued(null);
           setPreview(null);
           setSessionChanged(true);
           return;
         }
-      } catch {
-        /* Ignore follow-up sync failure; cookie is already set. */
+        // Single reset + single broadcast via applyAuthSession (no self-triggered flash).
+        clearProfileClientState(qc, false);
+        applyAuthSession(qc, sess, true);
+        hasIssued.current = true;
+        setSessionChanged(false);
+        setIssued(res);
+      } finally {
+        selfRedeeming.current = false;
       }
-      setSessionChanged(false);
-      setIssued(res);
     },
   });
 

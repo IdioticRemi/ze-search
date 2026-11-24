@@ -179,7 +179,8 @@ async function request<T>(
 
 export type ClaimKind = "owner_claim" | "invite" | "recovery";
 
-export const getAuthSession = () => request<AuthSession>("/api/auth/session");
+export const getAuthSession = (signal?: AbortSignal) =>
+  request<AuthSession>("/api/auth/session", { signal });
 export const loginWithKey = (key: string) =>
   request<AuthSession>("/api/auth/login", { method: "POST", body: JSON.stringify({ key }) });
 export const exchangeAccessKey = (key: string, confirmSwitch = false) =>

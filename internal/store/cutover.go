@@ -28,6 +28,7 @@ const (
 	readyFilename         = "ze-search.db.ready"
 	legacyCleanupFilename = "ze-search.db.legacy-cleanup"
 	dataLockFilename      = "ze-search.data.lock"
+	preflightTempPrefix   = "ze-search-preflight-"
 
 	metaAuthMode       = "auth_mode"
 	metaCryptoVersion  = "crypto_version"
@@ -126,29 +127,64 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
+// sweepStalePreflightDirs cleans any leftover preflight temp copies from an
+// earlier SIGKILL/OOM crash during isolated read-only inspection.
+func sweepStalePreflightDirs(dataDir string) {
+	seen := map[string]struct{}{}
+	for _, base := range []string{os.TempDir(), dataDir} {
+		if base == "" {
+			continue
+		}
+		if _, dup := seen[base]; dup {
+			continue
+		}
+		seen[base] = struct{}{}
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), preflightTempPrefix) {
+				_ = os.RemoveAll(filepath.Join(base, e.Name()))
+			}
+		}
+	}
+}
+
 // openSQLiteReadOnlyIsolated guarantees zero filesystem writes or sidecar
-// creation in the source directory (even when a -wal exists without -shm, or a
-// hot -journal is present) by staging a temporary copy when sidecars exist.
+// creation in the source directory while remaining safe for live WAL databases:
+//   - No sidecars: opens directly with mode=ro&immutable=1 (zero writes).
+//   - Live WAL with existing -shm: opens directly with mode=ro using SQLite's
+//     proper WAL shared-memory locking (never copies a live changing DB).
+//   - WAL without -shm, or hot rollback -journal: copies db + sidecar into a
+//     private temp directory so ZE_DATA_DIR is never mutated (and hot journals
+//     can roll back cleanly on the throwaway copy instead of SQLITE_READONLY_ROLLBACK).
 func openSQLiteReadOnlyIsolated(ctx context.Context, path string) (*sql.DB, func(), error) {
-	if !fileExists(path+"-wal") && !fileExists(path+"-shm") && !fileExists(path+"-journal") {
+	hasWAL := fileExists(path + "-wal")
+	hasSHM := fileExists(path + "-shm")
+	hasJournal := fileExists(path + "-journal")
+
+	if !hasJournal && (!hasWAL || hasSHM) {
 		db, err := openSQLiteReadOnly(ctx, path)
 		if err != nil {
 			return nil, nil, err
 		}
 		return db, func() { _ = db.Close() }, nil
 	}
-	tmpDir, err := os.MkdirTemp("", "ze-preflight-*")
+	tmpDir, err := os.MkdirTemp("", preflightTempPrefix)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create preflight temp dir: %w", err)
+		// Fall back to the data directory on read_only rootfs containers where /tmp is unwritable.
+		tmpDir, err = os.MkdirTemp(filepath.Dir(path), preflightTempPrefix)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create preflight temp dir: %w", err)
+		}
 	}
 	tmpDB := filepath.Join(tmpDir, filepath.Base(path))
 	if err := copyFile(path, tmpDB); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return nil, nil, fmt.Errorf("stage preflight db copy: %w", err)
 	}
-	// Copy db plus -wal/-journal into tmpDir; intentionally omit -shm because
-	// SQLite rebuilds the WAL index in tmpDir from -wal and a live writer holds
-	// mandatory byte-range locks on -shm on Windows.
+	// Copy -wal/-journal into tmpDir; omit -shm because SQLite rebuilds it from -wal.
 	for _, suffix := range []string{"-wal", "-journal"} {
 		if fileExists(path + suffix) {
 			if err := copyFile(path+suffix, tmpDB+suffix); err != nil {
@@ -157,8 +193,21 @@ func openSQLiteReadOnlyIsolated(ctx context.Context, path string) (*sql.DB, func
 			}
 		}
 	}
-	db, err := openSQLiteReadOnly(ctx, tmpDB)
+	var db *sql.DB
+	if hasJournal {
+		// SQLite needs write access on the throwaway copy to roll back a hot journal.
+		dsn := "file:" + filepath.ToSlash(tmpDB) + "?_pragma=busy_timeout(10000)"
+		db, err = sql.Open("sqlite", dsn)
+		if err == nil {
+			err = db.PingContext(ctx)
+		}
+	} else {
+		db, err = openSQLiteReadOnly(ctx, tmpDB)
+	}
 	if err != nil {
+		if db != nil {
+			_ = db.Close()
+		}
 		_ = os.RemoveAll(tmpDir)
 		return nil, nil, err
 	}
@@ -269,12 +318,12 @@ func checkNotConverted(ctx context.Context, dataDir string) error {
 	}
 	dbPath := filepath.Join(dataDir, dbFilename)
 	if fileExists(dbPath) {
-		db, err := openSQLiteReadOnly(ctx, dbPath)
+		db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath)
 		if err != nil {
 			return err
 		}
-		defer db.Close()
 		meta, exists, err := readMetaMap(ctx, db)
+		cleanup()
 		if err != nil {
 			return err
 		}
@@ -349,7 +398,9 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 	}
 	defer unlock()
 
-	// Clean up any abandoned Phase 1 staging file.
+	// Sweep any abandoned preflight temp dirs from an earlier crash, and clean
+	// any abandoned Phase 1 staging file.
+	sweepStalePreflightDirs(opts.DataDir)
 	if err := removeDBAndSidecars(stagingPath); err != nil {
 		return nil, nil, fmt.Errorf("clean staging leftovers: %w", err)
 	}
@@ -490,9 +541,11 @@ func commitReadyFile(dbPath, readyPath, legacyCleanupPath string, releaseLegacyL
 		return fmt.Errorf("fsync data dir before swap: %w", err)
 	}
 	// On Windows, open handles block renaming dbPath, so release the legacy
-	// exclusive lock immediately before moving dbPath aside. On Unix/Linux, keep
-	// the exclusive lock held across both renames so an un-upgraded binary cannot
-	// commit writes into dbPath before replacement.
+	// exclusive lock immediately before moving dbPath aside (accepted tiny window;
+	// operators are instructed to stop any running server first). On Unix/Linux,
+	// keep the exclusive lock held through moving dbPath aside and release it
+	// right after the rename so sqlite3WalClose cannot unlink sidecars created
+	// after readyPath is activated at dbPath.
 	if runtime.GOOS == "windows" && releaseLegacyLock != nil {
 		releaseLegacyLock()
 	}
@@ -504,6 +557,9 @@ func commitReadyFile(dbPath, readyPath, legacyCleanupPath string, releaseLegacyL
 			return fmt.Errorf("move legacy db aside: %w", err)
 		}
 	}
+	if releaseLegacyLock != nil {
+		releaseLegacyLock()
+	}
 	// Always clean sidecars at dbPath even if dbPath was already moved aside
 	// before a crash during a prior Phase 2 attempt.
 	if err := removeSQLiteSidecars(dbPath); err != nil {
@@ -514,9 +570,6 @@ func commitReadyFile(dbPath, readyPath, legacyCleanupPath string, releaseLegacyL
 	}
 	if err := syncDir(dir); err != nil {
 		return fmt.Errorf("fsync data dir after activation: %w", err)
-	}
-	if releaseLegacyLock != nil {
-		releaseLegacyLock()
 	}
 	if err := removeSQLiteSidecars(readyPath); err != nil {
 		return fmt.Errorf("remove ready sidecars: %w", err)

@@ -349,10 +349,15 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	mode, raw := imgproxy.Mode(qs.Get("m")), qs.Get("u")
 	scope := s.principalScope(r)
-	if err := s.images.VerifyScoped(scope, mode, raw, qs.Get("s")); err != nil {
-		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+	sig := qs.Get("s")
+	if err := s.images.VerifyScoped(scope, mode, raw, sig); err != nil {
+		// Preserve compatibility with pre-upgrade signed media URLs strictly for
+		// the migrated owner profile; other profiles never accept unscoped URLs.
+		if !s.keyMode() || s.principal(r).userID != store.OwnerID || s.images.Verify(mode, raw, sig) != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 	}
 	img, err := s.images.GetScoped(r.Context(), scope, mode, raw)
 	if err != nil {

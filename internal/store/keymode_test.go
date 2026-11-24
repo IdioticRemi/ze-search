@@ -487,6 +487,94 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		resumed.Close()
 	})
 
+	t.Run("legacy database with hot rollback journal converts cleanly and wrong key does not mutate it", func(t *testing.T) {
+		srcDir := t.TempDir()
+		legacy := open(t, srcDir)
+		box, _ := secrets.New("legacy-key-16-chars!!")
+		sealedAI, _ := box.Seal("ai.apiKey", []byte("sk-journal-test"))
+		if err := legacy.SetSetting(ctx, "ai", map[string]any{"enabled": true, "baseUrl": "https://ai.example/v1", "model": "m", "apiKeySealed": sealedAI}); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.UpsertBang(ctx, OwnerID, api.BangInput{Trigger: "jrn", Name: "Journal", URL: "https://jrn.example/?q={q}"}); err != nil {
+			t.Fatal(err)
+		}
+		// Switch to rollback-journal mode so an open write creates a real -journal file.
+		if _, err := legacy.db.ExecContext(ctx, `PRAGMA journal_mode = DELETE`); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+
+		// Open raw connection, begin a write that dirties a page (creating -journal),
+		// copy db + -journal to a fresh throwaway directory to simulate a crash mid-tx.
+		raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(srcDir, dbFilename)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := raw.Conn(ctx)
+		if err != nil {
+			raw.Close()
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+			conn.Close()
+			raw.Close()
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO bangs (user_id, trigger, name, url) VALUES (1, 'uncommitted', 'Uncommitted', 'https://uncommitted.example/?q={q}')`); err != nil {
+			_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+			conn.Close()
+			raw.Close()
+			t.Fatal(err)
+		}
+		// Copy db + hot -journal into hotDir (simulating hard power-loss mid-transaction).
+		hotDir := t.TempDir()
+		if err := copyFile(filepath.Join(srcDir, dbFilename), filepath.Join(hotDir, dbFilename)); err != nil {
+			t.Fatal(err)
+		}
+		if !fileExists(filepath.Join(srcDir, dbFilename+"-journal")) {
+			t.Fatal("expected hot -journal file to exist during uncommitted DELETE-mode write")
+		}
+		if err := copyFile(filepath.Join(srcDir, dbFilename+"-journal"), filepath.Join(hotDir, dbFilename+"-journal")); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		conn.Close()
+		raw.Close()
+
+		// Place a stale preflight temp dir inside hotDir to confirm startup sweeps it.
+		stalePreflight := filepath.Join(hotDir, preflightTempPrefix+"stale")
+		if err := os.MkdirAll(stalePreflight, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		dbBefore, _ := os.ReadFile(filepath.Join(hotDir, dbFilename))
+		jrnBefore, _ := os.ReadFile(filepath.Join(hotDir, dbFilename+"-journal"))
+
+		// Wrong key fails with ErrWrongSecretKey (not SQLITE_READONLY_ROLLBACK) without mutating hotDir.
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: hotDir, SecretKey: testMasterKey}); !errors.Is(err, ErrWrongSecretKey) {
+			t.Fatalf("wrong key on hot-journal DB = %v, want ErrWrongSecretKey", err)
+		}
+		dbAfter, _ := os.ReadFile(filepath.Join(hotDir, dbFilename))
+		jrnAfter, _ := os.ReadFile(filepath.Join(hotDir, dbFilename+"-journal"))
+		if !bytes.Equal(dbBefore, dbAfter) || !bytes.Equal(jrnBefore, jrnAfter) {
+			t.Fatal("wrong-key preflight modified hot-journal legacy DB or -journal!")
+		}
+
+		// Right legacy key converts cleanly and rolls back the uncommitted bang while preserving committed ones!
+		st, boot, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: hotDir, SecretKey: testMasterKey, LegacySecretKey: "legacy-key-16-chars!!"})
+		if err != nil || !boot.MigratedFromLegacy {
+			t.Fatalf("hot-journal conversion failed: err=%v boot=%+v", err, boot)
+		}
+		defer st.Close()
+		if fileExists(stalePreflight) {
+			t.Fatal("expected stale preflight temp dir to be swept on startup")
+		}
+		bangs, err := st.Bangs(ctx, OwnerID)
+		if err != nil || len(bangs) != 1 || bangs[0].Trigger != "jrn" {
+			t.Fatalf("bangs after hot-journal conversion = %+v err=%v", bangs, err)
+		}
+	})
+
 	t.Run("legacy volume without tag tables and with pretty-printed provider JSON migrates cleanly", func(t *testing.T) {
 		dir := t.TempDir()
 		legacy := open(t, dir)

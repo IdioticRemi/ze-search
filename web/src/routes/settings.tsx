@@ -4,7 +4,7 @@ import { useAvailableVerticals } from "../lib/available-verticals";
 import { VERTICALS } from "../lib/verticals";
 import { useHiddenTabs, setTabHidden } from "../lib/device";
 import { invalidateResults } from "../lib/ai";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   Check,
@@ -28,18 +28,13 @@ import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
 import type { DomainAction } from "../gen/api";
-import {
-  ApiError,
-  createDomainRule,
-  deleteDomainRule,
-  getAuthEpoch,
-  listDomainRules,
-} from "../lib/api";
+import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
 import {
   authSessionQuery,
   setPendingRotatedKey,
   useAuthSession,
   usePendingRotatedKey,
+  useProfileMutation,
 } from "../lib/auth";
 import {
   setDensity,
@@ -485,28 +480,22 @@ function DomainsSection() {
     // Rules are applied server-side; cached result pages must refresh.
     invalidateResults(qc);
   };
-  const add = useMutation({
+  const add = useProfileMutation({
     mutationFn: createDomainRule,
-    onMutate: () => ({ epoch: getAuthEpoch() }),
-    onSuccess: (_data, _vars, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+    onSuccess: () => {
       setDomain("");
       invalidate();
     },
   });
-  const remove = useMutation({
+  const remove = useProfileMutation({
     mutationFn: deleteDomainRule,
-    onMutate: () => ({ epoch: getAuthEpoch() }),
-    onSuccess: (_data, _vars, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+    onSuccess: () => {
       invalidate();
     },
   });
-  const change = useMutation({
+  const change = useProfileMutation({
     mutationFn: createDomainRule,
-    onMutate: () => ({ epoch: getAuthEpoch() }),
-    onSuccess: (_data, _vars, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+    onSuccess: () => {
       invalidate();
     },
   });

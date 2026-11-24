@@ -40,13 +40,29 @@ export function AccessPage() {
     document.title = "Signing in – ze-search";
   }, []);
 
-  async function finishAuthenticated(q: string) {
+  async function finishAuthenticated(q: string, expectedProfileId?: string) {
     clearCapturedAccess();
     try {
       const sess = await getAuthSession();
+      if (!sess.authenticated || (expectedProfileId && sess.profileId !== expectedProfileId)) {
+        clearProfileClientState(qc, false);
+        setSwitching(false);
+        setState({
+          kind: "error",
+          message:
+            "Your browser session changed before search could run. Open your setup link again.",
+        });
+        return;
+      }
       applyAuthSession(qc, sess, true);
     } catch {
-      clearProfileClientState(qc, true);
+      clearProfileClientState(qc, false);
+      setSwitching(false);
+      setState({
+        kind: "error",
+        message: "Could not verify the signed-in profile before running your search. Try again.",
+      });
+      return;
     }
     if (q.trim()) {
       // Full navigation to the normal search entry point so custom bangs resolve
@@ -71,7 +87,7 @@ export function AccessPage() {
           });
           return;
         }
-        return finishAuthenticated(captured.q);
+        return finishAuthenticated(captured.q, res.profileId);
       })
       .catch((err: unknown) => {
         clearCapturedAccess();
@@ -90,9 +106,9 @@ export function AccessPage() {
     if (!captured.key || switching) return;
     setSwitching(true);
     try {
-      await exchangeAccessKey(captured.key, true);
+      const res = await exchangeAccessKey(captured.key, true);
       clearProfileClientState(qc, true);
-      await finishAuthenticated(captured.q);
+      await finishAuthenticated(captured.q, res.profileId);
     } catch (err) {
       setSwitching(false);
       setState({

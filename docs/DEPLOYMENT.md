@@ -69,7 +69,7 @@ Before enabling `ZE_AUTH=key` on an existing volume:
    - If your existing `ZE_SECRET_KEY` is already >= 32 high-entropy characters, keep using it.
    - If your existing `ZE_SECRET_KEY` was shorter (16–31 characters, valid in `none` mode) or you want to transition to a new master key during upgrade: set the new strong key in `ZE_SECRET_KEY` and set the old key in `ZE_LEGACY_SECRET_KEY` for the first `ZE_AUTH=key` startup. After verifying the upgraded installation works, remove `ZE_LEGACY_SECRET_KEY` from your environment.
 
-> **Erasure & crash-resume note:** During cutover, ze-search holds an OS kernel advisory lock (`ze-search.data.lock`), stages a brand-new encrypted SQLite file, validates every decrypted record by value, fsyncs and atomically swaps it into place, and removes the legacy database, WAL and temporary files. If the process terminates mid-cutover, the kernel automatically releases the lock and the next startup safely resumes or re-stages without manual intervention. Old plaintext is removed from the active volume's application-managed files, while pre-upgrade backups, filesystem snapshots (ZFS/Btrfs/LVM) and underlying SSD wear-leveling blocks remain outside the application's control.
+> **Erasure & crash-resume note:** During cutover, ze-search holds an OS kernel advisory lock (`ze-search.data.lock`), stages a brand-new encrypted SQLite file, validates every decrypted record by value, fsyncs and atomically swaps it into place, and removes the legacy database, WAL and temporary files (including sweeping any `ze-search-preflight-*` temp copies left by a crash during WAL/hot-journal preflight). If the process terminates mid-cutover, the kernel automatically releases the lock and the next startup safely resumes or re-stages without manual intervention. Old plaintext is removed from the active volume's application-managed files, while pre-upgrade backups, filesystem snapshots (ZFS/Btrfs/LVM) and underlying SSD wear-leveling blocks remain outside the application's control.
 
 ---
 
@@ -86,8 +86,10 @@ services:
       ZE_AUTH: key
       ZE_PUBLIC_URL: https://search.example.com
       ZE_SECRET_KEY: ${ZE_SECRET_KEY}
-      # Set to your reverse proxy's CIDR(s) so auth rate limiting uses per-client IPs:
-      ZE_TRUSTED_PROXIES: 127.0.0.1/32,::1/128
+      # Set to your reverse proxy's CIDR(s) so auth rate limiting uses per-client IPs
+      # (e.g. your Docker bridge subnet like 172.16.0.0/12 for a containerized proxy,
+      # or 127.0.0.1/32,::1/128 when reverse-proxying over loopback / host networking):
+      # ZE_TRUSTED_PROXIES: 172.16.0.0/12
       # Optional: only needed during first cutover from a shorter/different legacy secret:
       # ZE_LEGACY_SECRET_KEY: ${ZE_LEGACY_SECRET_KEY}
       # Optional: suppress printing the 15-minute owner claim link to container stdout:
@@ -128,8 +130,8 @@ On first initialization only (never on ordinary restarts), ze-search prints:
 If the 15-minute link expires or log delivery is interrupted, recover the profile in your terminal:
 
 ```sh
-docker exec ze-search /ze-search accounts list
-docker exec ze-search /ze-search accounts recover <profile-id>
+docker compose exec -T ze-search /ze-search accounts list
+docker compose exec -T ze-search /ze-search accounts recover <profile-id>
 ```
 
 ### 3. Pick up the installation management key in your terminal
@@ -137,7 +139,7 @@ docker exec ze-search /ze-search accounts recover <profile-id>
 The installation management key is **never** printed to startup logs. Pick it up once directly in your container terminal:
 
 ```sh
-docker exec ze-search /ze-search management take-key
+docker compose exec -T ze-search /ze-search management take-key
 ```
 
 Store this 43-character key separately from your daily search account key. It grants access **only** to `https://search.example.com/manage` (shared search providers and shared AI service configuration) and cannot search, list profiles, read personal settings, invite users or recover profiles.
@@ -145,7 +147,7 @@ Store this 43-character key separately from your daily search account key. It gr
 If pickup output is lost or interrupted, immediately issue a replacement (which atomically revokes the previous management key and all active `/manage` sessions while leaving all user profiles untouched):
 
 ```sh
-docker exec ze-search /ze-search management rotate-key
+docker compose exec -T ze-search /ze-search management rotate-key
 ```
 
 ### 4. Invite a second person and set up another device
@@ -153,7 +155,7 @@ docker exec ze-search /ze-search management rotate-key
 Create a 24-hour, one-use member invitation:
 
 ```sh
-docker exec ze-search /ze-search accounts invite
+docker compose exec -T ze-search /ze-search accounts invite
 ```
 
 Send the printed `https://search.example.com/invite#t=<token>` link to the new member. When they confirm **Create private profile**:
@@ -171,8 +173,8 @@ Send the printed `https://search.example.com/invite#t=<token>` link to the new m
 
 | Lost credential | Recovery command | Effect |
 |---|---|---|
-| A user's personal account key | `docker exec ze-search /ze-search accounts recover <profile-id>` | Immediately revokes the old key, all sessions and pending claims for that profile; prints a 15-minute one-use `/recover#t=…` link. All encrypted settings stay intact. |
-| Installation management key | `docker exec ze-search /ze-search management rotate-key` | Immediately revokes the old management key and all `/manage` sessions; prints the new key to your terminal. User profiles and provider config stay intact. |
+| A user's personal account key | `docker compose exec -T ze-search /ze-search accounts recover <profile-id>` | Immediately revokes the old key, all sessions and pending claims for that profile; prints a 15-minute one-use `/recover#t=…` link. All encrypted settings stay intact. |
+| Installation management key | `docker compose exec -T ze-search /ze-search management rotate-key` | Immediately revokes the old management key and all `/manage` sessions; prints the new key to your terminal. User profiles and provider config stay intact. |
 | `ZE_SECRET_KEY` | Restore from your secret backup | Without `ZE_SECRET_KEY`, encrypted settings cannot be decrypted. |
 
 Deleting even the last remaining user profile (`Settings → Account → Delete my profile`) does **not** remove installation management control.
