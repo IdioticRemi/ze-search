@@ -183,20 +183,38 @@ export const getAuthSession = (signal?: AbortSignal) =>
   request<AuthSession>("/api/auth/session", { signal });
 export const loginWithKey = (key: string) =>
   request<AuthSession>("/api/auth/login", { method: "POST", body: JSON.stringify({ key }) });
-export const exchangeAccessKey = (key: string, confirmSwitch = false) =>
+export const exchangeAccessKey = (
+  key: string,
+  confirmSwitch = false,
+  expectedCurrentProfileId?: string,
+) =>
   request<AccessResponse>("/api/auth/access", {
     method: "POST",
-    body: JSON.stringify({ key, confirmSwitch }),
+    body: JSON.stringify({
+      key,
+      confirmSwitch,
+      ...(expectedCurrentProfileId ? { expectedCurrentProfileId } : {}),
+    }),
   });
 export const previewClaim = (kind: ClaimKind, token: string) =>
   request<ClaimPreviewResponse>("/api/auth/claim/preview", {
     method: "POST",
     body: JSON.stringify({ kind, token }),
   });
-export const redeemClaim = (kind: ClaimKind, token: string, confirmSwitch = false) =>
+export const redeemClaim = (
+  kind: ClaimKind,
+  token: string,
+  confirmSwitch = false,
+  expectedCurrentProfileId?: string,
+) =>
   request<IssuedKeyResponse>("/api/auth/claim/redeem", {
     method: "POST",
-    body: JSON.stringify({ kind, token, confirmSwitch }),
+    body: JSON.stringify({
+      kind,
+      token,
+      confirmSwitch,
+      ...(expectedCurrentProfileId ? { expectedCurrentProfileId } : {}),
+    }),
   });
 export const logoutProfile = () => request<void>("/api/auth/logout", { method: "POST" });
 export const rotateProfileKey = () =>
@@ -257,7 +275,9 @@ declare global {
 }
 
 /** Consumes the request the boot script started, if it matches exactly. */
-function takeBootRequest(p: SearchParams): Promise<Response> | undefined {
+function takeBootRequest(
+  p: SearchParams,
+): { res: Promise<Response>; wantProfile: string | null } | undefined {
   const boot = window.__zeBoot;
   if (!boot) return undefined;
   window.__zeBoot = undefined;
@@ -268,7 +288,7 @@ function takeBootRequest(p: SearchParams): Promise<Response> | undefined {
     (b.get("time") ?? "") === (p.time ?? "") &&
     (b.get("type") ?? "") === (p.type ?? "") &&
     (b.get("lens") ?? "") === (p.lens ?? "");
-  return same ? boot.res : undefined;
+  return same ? { res: boot.res, wantProfile: b.get("_p")?.trim() || null } : undefined;
 }
 
 export function searchQueryString(p: SearchParams): string {
@@ -283,20 +303,36 @@ export function searchQueryString(p: SearchParams): string {
 export async function fetchSearch(p: SearchParams, signal?: AbortSignal): Promise<SearchResponse> {
   const boot = takeBootRequest(p);
   if (boot) {
+    // If this search came from an /access?_p=<profileId> handoff and the active
+    // profile already changed, abort instead of falling back to another profile!
+    if (boot.wantProfile && activeProfileHeader && boot.wantProfile !== activeProfileHeader) {
+      throw new ApiError(409, "profile_mismatch", "profile switched before search could run");
+    }
     let res: Response | null = null;
     try {
-      res = await boot;
+      res = await boot.res;
     } catch {
       res = null;
+    }
+    if (boot.wantProfile && res && res.status === 409) {
+      notifyAuthInvalidated("profile_mismatch");
+      throw new ApiError(409, "profile_mismatch", "profile switched before search could run");
     }
     // Only adopt the inline boot prefetch when it succeeded AND (in key mode)
     // the server confirmed it belongs to the currently active profile. A stale
     // 401 or a response fetched under another profile cookie is discarded and
-    // re-requested cleanly with X-Ze-Profile.
+    // re-requested cleanly with X-Ze-Profile (unless bound to _p, which aborts).
     if (res && res.ok) {
       const bootProfile = res.headers.get("X-Ze-Profile");
+      if (boot.wantProfile && bootProfile && bootProfile !== boot.wantProfile) {
+        notifyAuthInvalidated("profile_mismatch");
+        throw new ApiError(409, "profile_mismatch", "profile switched before search could run");
+      }
       if (!activeProfileHeader || bootProfile === activeProfileHeader) {
         return parse<SearchResponse>(res, "/api/search");
+      }
+      if (boot.wantProfile) {
+        throw new ApiError(409, "profile_mismatch", "profile switched before search could run");
       }
     }
   }

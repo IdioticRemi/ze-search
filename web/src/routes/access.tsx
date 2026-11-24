@@ -107,10 +107,21 @@ export function AccessPage() {
   }, []);
 
   async function confirmSwitch() {
-    if (!captured.key || switching) return;
+    if (!captured.key || switching || state.kind !== "confirm_switch") return;
     setSwitching(true);
     try {
-      const res = await exchangeAccessKey(captured.key, true);
+      const res = await exchangeAccessKey(captured.key, true, state.currentProfileId);
+      if (res.status === "confirm_switch") {
+        // Another tab switched to a different profile before the user clicked confirm:
+        // re-prompt with the newly active profile instead of silently switching away from it.
+        setSwitching(false);
+        setState({
+          kind: "confirm_switch",
+          currentProfileId: res.currentProfileId ?? "",
+          targetProfileId: res.targetProfileId ?? "",
+        });
+        return;
+      }
       clearProfileClientState(qc, true);
       await finishAuthenticated(captured.q, res.profileId);
     } catch (err) {

@@ -541,8 +541,9 @@ type KeyLoginRequest struct {
 
 // AccessRequest exchanges a profile account key from the /access fragment shell.
 type AccessRequest struct {
-	Key           string `json:"key"`
-	ConfirmSwitch bool   `json:"confirmSwitch,omitempty"`
+	Key                      string `json:"key"`
+	ConfirmSwitch            bool   `json:"confirmSwitch,omitempty"`
+	ExpectedCurrentProfileID string `json:"expectedCurrentProfileId,omitempty"`
 }
 
 // AccessResponse reports whether /access authenticated immediately or needs
@@ -570,9 +571,10 @@ type ClaimPreviewResponse struct {
 
 // ClaimRedeemRequest atomically consumes a one-time claim/invite/recovery token.
 type ClaimRedeemRequest struct {
-	Kind          string `json:"kind"`
-	Token         string `json:"token"`
-	ConfirmSwitch bool   `json:"confirmSwitch,omitempty"`
+	Kind                     string `json:"kind"`
+	Token                    string `json:"token"`
+	ConfirmSwitch            bool   `json:"confirmSwitch,omitempty"`
+	ExpectedCurrentProfileID string `json:"expectedCurrentProfileId,omitempty"`
 }
 
 // IssuedKeyResponse returns a newly issued permanent account key exactly once.

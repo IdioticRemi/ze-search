@@ -429,7 +429,7 @@ func (s *Server) handleAuthAccess(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(s.profileCookieName()); err == nil {
 		curTok = c.Value
 	}
-	res, err := s.store.AccessExchangeWithKey(r.Context(), strings.TrimSpace(in.Key), curTok, in.ConfirmSwitch)
+	res, err := s.store.AccessExchangeWithKey(r.Context(), strings.TrimSpace(in.Key), curTok, in.ConfirmSwitch, strings.TrimSpace(in.ExpectedCurrentProfileID))
 	if errors.Is(err, store.ErrInvalidCredential) {
 		writeError(w, http.StatusUnauthorized, "invalid_key", "invalid account key")
 		return
@@ -512,7 +512,9 @@ func (s *Server) handleClaimRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur, oldTok, signedIn := s.readProfileSession(r)
-	if signedIn && !in.ConfirmSwitch {
+	expectedCur := strings.TrimSpace(in.ExpectedCurrentProfileID)
+	confirmed := in.ConfirmSwitch && (expectedCur == "" || expectedCur == cur.ProfileID)
+	if signedIn && !confirmed {
 		// Validate first so an invalid token returns 404 rather than asking to switch.
 		prev, err := s.store.PreviewClaim(r.Context(), in.Kind, strings.TrimSpace(in.Token))
 		if err != nil {

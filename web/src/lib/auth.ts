@@ -243,12 +243,12 @@ export function useProfileMutation<TData = unknown, TArgs = void, TContext = unk
     ctx: TContext | undefined,
   ) => unknown;
   /**
-   * When true, onSuccess still runs if the browser became signed out (active
-   * profile is null) while the mutation was in flight — e.g. key rotation
-   * revoking its own session before the HTTP response returns. Still skips if a
-   * different profile signed in.
+   * Optional handler called ONLY when the mutation succeeded on the server after
+   * the auth epoch changed mid-flight (e.g. key rotation racing with a session
+   * refresh). Callers must verify live server session state before displaying
+   * any one-time credential so a cross-tab switch cannot expose it.
    */
-  allowWhenSignedOut?: boolean;
+  onSuccessAfterEpochChange?: (data: TData, args: TArgs) => unknown;
   scope?: { id: string };
 }) {
   const mutation = useMutation({
@@ -271,12 +271,10 @@ export function useProfileMutation<TData = unknown, TArgs = void, TContext = unk
       const userCtx = options.onMutate ? await options.onMutate(args) : undefined;
       return { epoch, userCtx };
     },
-    onSuccess: (data, { args, epoch, profileId }, ctx) => {
-      const sameEpoch = epoch === getAuthEpoch();
-      const signedOutAllowed =
-        options.allowWhenSignedOut &&
-        (getActiveProfileHeader() === null || getActiveProfileHeader() === profileId);
-      if (!sameEpoch && !signedOutAllowed) return;
+    onSuccess: (data, { args, epoch }, ctx) => {
+      if (epoch !== getAuthEpoch()) {
+        return options.onSuccessAfterEpochChange?.(data, args);
+      }
       return options.onSuccess?.(data, args, ctx?.userCtx);
     },
     onError: (err, { args, epoch }, ctx) => {

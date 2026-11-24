@@ -5,11 +5,12 @@ import { useState } from "react";
 import {
   ApiError,
   deleteProfile,
-  getActiveProfileHeader,
+  getAuthSession,
   logoutProfile,
   rotateProfileKey,
 } from "../lib/api";
 import {
+  applyAuthSession,
   authSessionQuery,
   clearProfileClientState,
   setPendingRotatedKey,
@@ -46,20 +47,32 @@ export function AccountSection() {
 
   const rotate = useProfileMutation({
     mutationFn: rotateProfileKey,
-    // Key rotation revokes its own session on the server; if a concurrent session
-    // refresh observes { authenticated: false } before this HTTP response arrives,
-    // still preserve and display the one-time replacement key (unless another
-    // profile signed in).
-    allowWhenSignedOut: true,
     onSuccess: (issued) => {
-      const active = getActiveProfileHeader();
-      if (active && active !== issued.profileId) return;
       setConfirmRotate(false);
       // Store the one-time key above the auth gate so switching tabs to a
       // password manager (which refetches session -> unauthenticated) never
       // unmounts or destroys the key display before the user saves it.
       setPendingRotatedKey(issued);
       clearProfileClientState(qc, true);
+      qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+    },
+    onSuccessAfterEpochChange: async (issued) => {
+      // An auth reset happened while rotate-key was in flight (either our own
+      // revocation observed by a background refresh, or another tab switching to
+      // Profile B). Verify the live server session before deciding whether to
+      // reveal the one-time replacement key — never trust a temporarily-null header.
+      try {
+        const sess = await getAuthSession();
+        if (sess.authenticated && sess.profileId && sess.profileId !== issued.profileId) {
+          applyAuthSession(qc, sess, false);
+          return;
+        }
+      } catch {
+        // Cannot confirm another profile didn't sign in; fail closed.
+        return;
+      }
+      setConfirmRotate(false);
+      setPendingRotatedKey(issued);
       qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
     },
   });

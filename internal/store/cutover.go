@@ -25,12 +25,13 @@ import (
 )
 
 const (
-	dbFilename            = "ze-search.db"
-	stagingFilename       = "ze-search.db.staging"
-	readyFilename         = "ze-search.db.ready"
-	legacyCleanupFilename = "ze-search.db.legacy-cleanup"
-	dataLockFilename      = "ze-search.data.lock"
-	preflightTempPrefix   = "ze-search-preflight-"
+	dbFilename                = "ze-search.db"
+	stagingFilename           = "ze-search.db.staging"
+	readyFilename             = "ze-search.db.ready"
+	legacyCleanupFilename     = "ze-search.db.legacy-cleanup"
+	dataLockFilename          = "ze-search.data.lock"
+	legacyPreflightTempPrefix = "ze-search-legacy-preflight-"
+	roPreflightTempPrefix     = "ze-search-ro-preflight-"
 
 	metaAuthMode       = "auth_mode"
 	metaCryptoVersion  = "crypto_version"
@@ -129,22 +130,36 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
-func preflightPrefixFor(dataDir string) string {
+func scopedPreflightPrefix(basePrefix, dataDir string) string {
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {
 		abs = filepath.Clean(dataDir)
 	}
 	sum := sha256.Sum256([]byte(filepath.ToSlash(abs)))
-	return preflightTempPrefix + hex.EncodeToString(sum[:6]) + "-"
+	return basePrefix + hex.EncodeToString(sum[:6]) + "-"
+}
+
+func legacyPreflightPrefixFor(dataDir string) string {
+	return scopedPreflightPrefix(legacyPreflightTempPrefix, dataDir)
+}
+
+func roPreflightPrefixFor(dataDir string) string {
+	return scopedPreflightPrefix(roPreflightTempPrefix, dataDir)
 }
 
 // sweepStalePreflightDirs cleans leftover preflight temp copies belonging strictly
-// to dataDir. In the shared os.TempDir(), only entries older than 5 minutes are
-// swept so an overlapping fast-path CLI read on the same volume is never interrupted.
+// to dataDir while the exclusive data lock is held:
+//   - legacyPreflightPrefixFor(dataDir) is only created under the exclusive data
+//     lock (server startup / cutover), so it is swept immediately with minAge=0
+//     in both dataDir and os.TempDir(), ensuring a crash+immediate restart never
+//     leaves a plaintext legacy copy behind.
+//   - roPreflightPrefixFor(dataDir) may be created by unlocked ExistingOnly CLI
+//     reads, so in os.TempDir() only entries older than 5 minutes are swept.
 func sweepStalePreflightDirs(dataDir string) {
-	prefix := preflightPrefixFor(dataDir)
+	legacyPrefix := legacyPreflightPrefixFor(dataDir)
+	roPrefix := roPreflightPrefixFor(dataDir)
 	now := time.Now()
-	cleanDir := func(base string, minAge time.Duration) {
+	cleanDir := func(base, prefix string, minAge time.Duration) {
 		if base == "" {
 			return
 		}
@@ -165,9 +180,11 @@ func sweepStalePreflightDirs(dataDir string) {
 			_ = os.RemoveAll(filepath.Join(base, e.Name()))
 		}
 	}
-	cleanDir(dataDir, 0)
+	cleanDir(dataDir, legacyPrefix, 0)
+	cleanDir(dataDir, roPrefix, 0)
 	if tmp := os.TempDir(); tmp != "" && filepath.Clean(tmp) != filepath.Clean(dataDir) {
-		cleanDir(tmp, 5*time.Minute)
+		cleanDir(tmp, legacyPrefix, 0)
+		cleanDir(tmp, roPrefix, 5*time.Minute)
 	}
 }
 
@@ -180,7 +197,10 @@ func sweepStalePreflightDirs(dataDir string) {
 //   - WAL without -shm, hot rollback -journal, or isolateAllWAL with WAL: copies
 //     db + sidecar into a per-dataDir scoped temp directory so ZE_DATA_DIR is
 //     never mutated (and hot journals roll back cleanly on the throwaway copy).
-func openSQLiteReadOnlyIsolated(ctx context.Context, path string, isolateAllWAL bool) (*sql.DB, func(), error) {
+//
+// Pass exclusiveOwned=true only when holding the exclusive data lock (so any
+// crash leftover uses legacyPreflightPrefixFor and is swept immediately on restart).
+func openSQLiteReadOnlyIsolated(ctx context.Context, path string, isolateAllWAL, exclusiveOwned bool) (*sql.DB, func(), error) {
 	hasWAL := fileExists(path + "-wal")
 	hasSHM := fileExists(path + "-shm")
 	hasJournal := fileExists(path + "-journal")
@@ -193,7 +213,10 @@ func openSQLiteReadOnlyIsolated(ctx context.Context, path string, isolateAllWAL 
 		}
 		return db, func() { _ = db.Close() }, nil
 	}
-	prefix := preflightPrefixFor(filepath.Dir(path))
+	prefix := roPreflightPrefixFor(filepath.Dir(path))
+	if exclusiveOwned {
+		prefix = legacyPreflightPrefixFor(filepath.Dir(path))
+	}
 	tmpDir, err := os.MkdirTemp("", prefix)
 	if err != nil {
 		// Fall back to the data directory on read_only rootfs containers where /tmp is unwritable.
@@ -341,7 +364,7 @@ func checkNotConverted(ctx context.Context, dataDir string) error {
 	}
 	dbPath := filepath.Join(dataDir, dbFilename)
 	if fileExists(dbPath) {
-		db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, false)
+		db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, false, false)
 		if err != nil {
 			return err
 		}
@@ -389,22 +412,15 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 	readyPath := filepath.Join(opts.DataDir, readyFilename)
 	legacyCleanupPath := filepath.Join(opts.DataDir, legacyCleanupFilename)
 
-	// Fast path for CLI / already-converted volume when no cutover artifacts exist.
-	if fileExists(dbPath) && !fileExists(readyPath) && !fileExists(stagingPath) && !fileExists(legacyCleanupPath) {
-		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
-		if err != nil {
-			return nil, nil, err
-		}
-		if converted {
-			return st, &BootstrapResult{}, nil
-		}
-		if opts.ExistingOnly {
-			return nil, nil, ErrKeyModeUninitialized
-		}
-	} else if opts.ExistingOnly {
-		// Still allow CLI to open an already-converted DB if only cleanup files remain.
+	// Unlocked fast path for CLI subcommands (ExistingOnly) running alongside a
+	// live ZE_AUTH=key server: uses SQLite's proper WAL shared-memory locking
+	// without acquiring the exclusive startup lock or copying a live WAL DB.
+	// Full server startup (ExistingOnly == false) always takes the exclusive data
+	// lock first so stale legacy preflight temp dirs are swept immediately and
+	// wrong-key probes never touch a legacy DB's -shm reader marks.
+	if opts.ExistingOnly {
 		if fileExists(dbPath) && !fileExists(readyPath) {
-			st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+			st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn, false, false)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -438,7 +454,7 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 		if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath, nil); err != nil {
 			return nil, nil, fmt.Errorf("resume cutover: %w", err)
 		}
-		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn, false, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -449,8 +465,10 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 	}
 
 	// If ze-search.db already exists, check whether it's already converted or legacy.
+	// Pass isolateAllWAL=true so a legacy DB with -wal + -shm never has its -shm
+	// reader marks modified before key verification completes.
 	if fileExists(dbPath) {
-		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn, true, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -468,7 +486,7 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 			_ = removeDBAndSidecars(stagingPath)
 			return nil, nil, err
 		}
-		st, converted, err = tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		st, converted, err = tryOpenConverted(ctx, dbPath, keyring, nowFn, false, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -490,7 +508,7 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 		_ = removeDBAndSidecars(readyPath)
 		return nil, nil, err
 	}
-	st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+	st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn, false, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -500,11 +518,11 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 	return st, boot, nil
 }
 
-func tryOpenConverted(ctx context.Context, dbPath string, keyring *secrets.Keyring, nowFn func() time.Time) (*Store, bool, error) {
+func tryOpenConverted(ctx context.Context, dbPath string, keyring *secrets.Keyring, nowFn func() time.Time, isolateAllWAL, exclusiveOwned bool) (*Store, bool, error) {
 	// Verify mode and master sentinel strictly read-only without mutating
-	// ZE_DATA_DIR (even when -wal exists without -shm) so a wrong ZE_SECRET_KEY
-	// or legacy DB never triggers WAL/SHM creation or header writes.
-	ro, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, false)
+	// ZE_DATA_DIR so a wrong ZE_SECRET_KEY or legacy DB never triggers WAL/SHM
+	// creation, reader-mark updates, or header writes.
+	ro, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, isolateAllWAL, exclusiveOwned)
 	if err != nil {
 		return nil, false, err
 	}
@@ -720,7 +738,7 @@ type legacyAISettings struct {
 // against any legacy sealed AI key without creating sidecars or modifying a
 // single byte in ZE_DATA_DIR (even when -wal exists without -shm).
 func preflightVerifyLegacyKey(ctx context.Context, dbPath string, opts KeyModeOptions) error {
-	db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, true)
+	db, cleanup, err := openSQLiteReadOnlyIsolated(ctx, dbPath, true, true)
 	if err != nil {
 		return err
 	}

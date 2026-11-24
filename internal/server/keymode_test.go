@@ -415,9 +415,13 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if rec := env.do("GET", "/search?q=!priv+test", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://private-a.example/?q=test" {
 		t.Fatalf("A bang redirect = %d %s", rec.Code, rec.Header().Get("Location"))
 	}
-	// /access -> /search _p precondition rejects cookie mismatch on BOTH /search (303 /) and /api/search (409)!
+	// /access -> /search _p precondition rejects cookie mismatch on BOTH /search (303 /) and /api/search (409),
+	// and preserves _p across the !ai bang rewrite!
 	if rec := env.do("GET", "/search?q=!priv+test&_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
 		t.Fatalf("/search _p mismatch = %d loc=%q, want 303 /", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := env.do("GET", "/search?q=!ai+hello&_p="+issuedA.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), "_p="+issuedA.ProfileID) {
+		t.Fatalf("/search !ai rewrite dropped _p: %d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 	if rec := env.do("GET", "/api/search?q=cats&_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusConflict {
 		t.Fatalf("/api/search _p mismatch = %d, want 409", rec.Code)
@@ -502,8 +506,39 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if len(recSwitchAsk.Result().Cookies()) != 0 {
 		t.Fatalf("unconfirmed switch must not set cookie")
 	}
-	// Switching with confirmSwitch: true -> revokes A's cookie and sets B's cookie!
-	recSwitchOK := env.do("POST", "/api/auth/access", api.AccessRequest{Key: issuedB.AccountKey, ConfirmSwitch: true}, []*http.Cookie{cookieA}, nil)
+	// Switching with stale ExpectedCurrentProfileID (prompt named B, cookie is A) must re-prompt instead of switching!
+	recSwitchStale := env.do("POST", "/api/auth/access", api.AccessRequest{
+		Key:                      issuedB.AccountKey,
+		ConfirmSwitch:            true,
+		ExpectedCurrentProfileID: "prf_other0000000000000000000",
+	}, []*http.Cookie{cookieA}, nil)
+	var accStale api.AccessResponse
+	json.Unmarshal(recSwitchStale.Body.Bytes(), &accStale)
+	if recSwitchStale.Code != http.StatusOK || accStale.Status != "confirm_switch" || accStale.CurrentProfileID != issuedA.ProfileID {
+		t.Fatalf("stale expectedCurrentProfileId switch = %d %+v", recSwitchStale.Code, accStale)
+	}
+	// Claim redemption with mismatched ExpectedCurrentProfileID must also return 409 without consuming the invite!
+	invBind, _, err := env.st.CreateInvite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{
+		Kind:                     secrets.ClaimKindInvite,
+		Token:                    invBind,
+		ConfirmSwitch:            true,
+		ExpectedCurrentProfileID: "prf_other0000000000000000000",
+	}, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("claim redeem with stale expectedCurrentProfileId = %d, want 409", rec.Code)
+	}
+	if _, err := env.st.PreviewClaim(ctx, secrets.ClaimKindInvite, invBind); err != nil {
+		t.Fatalf("invite token should remain unconsumed after 409: %v", err)
+	}
+	// Switching with confirmSwitch: true and matching ExpectedCurrentProfileID -> revokes A's cookie and sets B's cookie!
+	recSwitchOK := env.do("POST", "/api/auth/access", api.AccessRequest{
+		Key:                      issuedB.AccountKey,
+		ConfirmSwitch:            true,
+		ExpectedCurrentProfileID: issuedA.ProfileID,
+	}, []*http.Cookie{cookieA}, nil)
 	if recSwitchOK.Code != http.StatusOK || findCookie(recSwitchOK.Result().Cookies(), profileCookieHTTPS) == nil {
 		t.Fatalf("confirmed switch failed: %d %s", recSwitchOK.Code, recSwitchOK.Body.String())
 	}

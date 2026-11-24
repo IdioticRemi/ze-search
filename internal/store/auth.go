@@ -190,7 +190,7 @@ func (s *Store) LoginProfileWithKey(ctx context.Context, rawKey string) (LoginPr
 // session cookie, and either prompts for confirmation before switching profiles,
 // reuses a matching active session, or revokes the prior session and mints a
 // new 30-day session — all inside one BEGIN IMMEDIATE transaction.
-func (s *Store) AccessExchangeWithKey(ctx context.Context, rawKey, currentSessionToken string, confirmSwitch bool) (AccessExchangeResult, error) {
+func (s *Store) AccessExchangeWithKey(ctx context.Context, rawKey, currentSessionToken string, confirmSwitch bool, expectedCurrentProfileID string) (AccessExchangeResult, error) {
 	if s.keyring == nil || !secrets.ValidBearerKey(rawKey) {
 		return AccessExchangeResult{}, ErrInvalidCredential
 	}
@@ -256,7 +256,8 @@ func (s *Store) AccessExchangeWithKey(ctx context.Context, rawKey, currentSessio
 		}, nil
 	}
 
-	if hasCur && curUserID != targetUserID && !confirmSwitch {
+	confirmed := confirmSwitch && (expectedCurrentProfileID == "" || expectedCurrentProfileID == curProfileID)
+	if hasCur && curUserID != targetUserID && !confirmed {
 		return AccessExchangeResult{
 			NeedsConfirmSwitch: true,
 			CurrentProfileID:   curProfileID,

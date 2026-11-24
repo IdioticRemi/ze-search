@@ -71,6 +71,9 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 			if lens := r.URL.Query().Get("lens"); lens != "" {
 				params.Set("lens", lens)
 			}
+			if wantProfile := strings.TrimSpace(r.URL.Query().Get("_p")); s.keyMode() && wantProfile != "" {
+				params.Set("_p", wantProfile)
+			}
 			target = "/search?" + params.Encode()
 		}
 		http.Redirect(w, r, target, http.StatusFound)

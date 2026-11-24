@@ -541,18 +541,27 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		conn.Close()
 		raw.Close()
 
-		// Place a stale preflight temp dir scoped to hotDir AND a fresh sibling dir
-		// for another data dir in os.TempDir() to confirm sweeping is strictly scoped.
-		stalePreflight := filepath.Join(hotDir, preflightPrefixFor(hotDir)+"stale")
+		// Place a stale preflight temp dir inside hotDir, a BRAND-NEW (0s old)
+		// abandoned legacy preflight copy in os.TempDir() (simulating SIGKILL +
+		// immediate Docker restart), AND a backdated (>10m old) temp dir for another
+		// data dir in os.TempDir() to prove sweeping is strictly prefix-scoped (not age).
+		stalePreflight := filepath.Join(hotDir, legacyPreflightPrefixFor(hotDir)+"stale")
 		if err := os.MkdirAll(stalePreflight, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		otherDir := t.TempDir()
-		otherActivePreflight, err := os.MkdirTemp("", preflightPrefixFor(otherDir))
+		abandonedTempCopy, err := os.MkdirTemp("", legacyPreflightPrefixFor(hotDir))
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer os.RemoveAll(otherActivePreflight)
+		defer os.RemoveAll(abandonedTempCopy)
+		otherDir := t.TempDir()
+		otherOldPreflight, err := os.MkdirTemp("", legacyPreflightPrefixFor(otherDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(otherOldPreflight)
+		oldTime := time.Now().Add(-10 * time.Minute)
+		_ = os.Chtimes(otherOldPreflight, oldTime, oldTime)
 
 		dbBefore, _ := os.ReadFile(filepath.Join(hotDir, dbFilename))
 		jrnBefore, _ := os.ReadFile(filepath.Join(hotDir, dbFilename+"-journal"))
@@ -576,12 +585,53 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if fileExists(stalePreflight) {
 			t.Fatal("expected stale preflight temp dir for hotDir to be swept on startup")
 		}
-		if !fileExists(otherActivePreflight) {
-			t.Fatal("sweepStalePreflightDirs deleted another volume's active preflight temp dir!")
+		if fileExists(abandonedTempCopy) {
+			t.Fatal("expected immediate-restart sweep to remove brand-new abandoned legacy preflight copy in os.TempDir()!")
+		}
+		if !fileExists(otherOldPreflight) {
+			t.Fatal("sweepStalePreflightDirs deleted another volume's backdated preflight temp dir!")
 		}
 		bangs, err := st.Bangs(ctx, OwnerID)
 		if err != nil || len(bangs) != 1 || bangs[0].Trigger != "jrn" {
 			t.Fatalf("bangs after hot-journal conversion = %+v err=%v", bangs, err)
+		}
+	})
+
+	t.Run("wrong key preflight with WAL and existing SHM does not modify SHM reader marks", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		box, _ := secrets.New("legacy-key-16-chars!!")
+		sealedAI, _ := box.Seal("ai.apiKey", []byte("sk-wal-shm-test"))
+		if _, err := legacy.db.ExecContext(ctx, `PRAGMA wal_autocheckpoint = 0`); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.SetSetting(ctx, "ai", map[string]any{"enabled": true, "baseUrl": "https://ai.example/v1", "model": "m", "apiKeySealed": sealedAI}); err != nil {
+			t.Fatal(err)
+		}
+		walShmDir := t.TempDir()
+		if err := copyFile(filepath.Join(dir, dbFilename), filepath.Join(walShmDir, dbFilename)); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyFile(filepath.Join(dir, dbFilename+"-wal"), filepath.Join(walShmDir, dbFilename+"-wal")); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+		// Create a sentinel -shm file in walShmDir to detect ANY reader-mark write on wrong key.
+		shmSentinel := bytes.Repeat([]byte{0xA5}, 32768)
+		if err := os.WriteFile(filepath.Join(walShmDir, dbFilename+"-shm"), shmSentinel, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dbBefore, _ := os.ReadFile(filepath.Join(walShmDir, dbFilename))
+		walBefore, _ := os.ReadFile(filepath.Join(walShmDir, dbFilename+"-wal"))
+
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: walShmDir, SecretKey: testMasterKey}); !errors.Is(err, ErrWrongSecretKey) {
+			t.Fatalf("wrong key with WAL+SHM = %v, want ErrWrongSecretKey", err)
+		}
+		dbAfter, _ := os.ReadFile(filepath.Join(walShmDir, dbFilename))
+		walAfter, _ := os.ReadFile(filepath.Join(walShmDir, dbFilename+"-wal"))
+		shmAfter, _ := os.ReadFile(filepath.Join(walShmDir, dbFilename+"-shm"))
+		if !bytes.Equal(dbBefore, dbAfter) || !bytes.Equal(walBefore, walAfter) || !bytes.Equal(shmSentinel, shmAfter) {
+			t.Fatal("wrong-key preflight modified legacy db, -wal, or -shm bytes!")
 		}
 	})
 

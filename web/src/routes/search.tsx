@@ -83,12 +83,18 @@ function useResultKeys() {
 
 export function SearchPage() {
   const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
+  const [handoffProfile] = useState(
+    () => new URLSearchParams(window.location.search).get("_p")?.trim() || null,
+  );
   useEffect(() => {
     const qs = new URLSearchParams(window.location.search);
     if (qs.has("_p")) {
       qs.delete("_p");
       const next = qs.toString();
-      window.history.replaceState(null, "", next ? `/search?${next}` : "/search");
+      const target = next
+        ? `/search?${next}${window.location.hash}`
+        : `/search${window.location.hash}`;
+      window.history.replaceState(window.history.state, "", target);
     }
   }, []);
   if (authPending && !session) {
@@ -96,6 +102,24 @@ export function SearchPage() {
   }
   if (keyMode && !authenticated) {
     return <SignInGate returnTo={`${window.location.pathname}${window.location.search}`} />;
+  }
+  if (handoffProfile && keyMode && session?.profileId !== handoffProfile) {
+    return (
+      <div className="safe-area-x flex min-h-dvh flex-col items-center justify-center py-12">
+        <div className="w-full max-w-[28rem] space-y-4 rounded-2xl border border-line bg-surface p-6">
+          <h1 className="text-base font-semibold text-fg">Session changed</h1>
+          <p className="text-sm text-muted">
+            Your browser switched to another profile before this search could run.
+          </p>
+          <Link
+            to="/"
+            className="inline-flex h-10 items-center rounded-xl bg-fg px-4 text-sm font-medium text-bg pointer-coarse:min-h-11"
+          >
+            Back to home
+          </Link>
+        </div>
+      </div>
+    );
   }
   // Key by profileId so switching profiles remounts search state cleanly.
   return <AuthenticatedSearchPage key={session?.profileId ?? "none"} keyMode={keyMode} />;

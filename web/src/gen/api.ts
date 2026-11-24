@@ -588,6 +588,7 @@ export interface KeyLoginRequest {
 export interface AccessRequest {
   key: string;
   confirmSwitch?: boolean;
+  expectedCurrentProfileId?: string;
 }
 /**
  * AccessResponse reports whether /access authenticated immediately or needs
@@ -620,6 +621,7 @@ export interface ClaimRedeemRequest {
   kind: string;
   token: string;
   confirmSwitch?: boolean;
+  expectedCurrentProfileId?: string;
 }
 /**
  * IssuedKeyResponse returns a newly issued permanent account key exactly once.

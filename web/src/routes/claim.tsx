@@ -15,6 +15,7 @@ import {
 } from "../lib/api";
 import {
   applyAuthSession,
+  authSessionQuery,
   captureClaimToken,
   clearCapturedClaim,
   clearProfileClientState,
@@ -133,20 +134,20 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   }, [kind, token]);
 
   const redeem = useMutation({
-    mutationFn: () => redeemClaim(kind, token, confirmSwitch),
+    mutationFn: () => redeemClaim(kind, token, confirmSwitch, activeProfileId || undefined),
+    onError: (err) => {
+      if (err instanceof ApiError && err.code === "confirm_switch_required") {
+        // Refresh session so the confirmation checkbox updates to the newly signed-in profile.
+        setConfirmSwitch(false);
+        void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
+      }
+    },
     onSuccess: async (res) => {
       clearCapturedClaim();
       const redeemEpoch = getAuthEpoch();
       let sess: AuthSession;
       try {
         const fetched = await getAuthSession();
-        if (getAuthEpoch() !== redeemEpoch) {
-          hasIssued.current = false;
-          setIssued(null);
-          setPreview(null);
-          setSessionChanged(true);
-          return;
-        }
         sess = fetched ?? { authMode: "key", authenticated: true, profileId: res.profileId };
       } catch {
         // If another tab switched or cleared auth while getAuthSession was in flight,

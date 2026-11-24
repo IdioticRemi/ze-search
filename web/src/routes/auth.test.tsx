@@ -270,7 +270,7 @@ describe("/claim one-time redemption", () => {
     });
     await flush();
 
-    expect(redeemClaim).toHaveBeenCalledWith("owner_claim", tok, false);
+    expect(redeemClaim).toHaveBeenCalledWith("owner_claim", tok, false, undefined);
     expect(container.textContent).toContain("Save your account key now.");
     expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
       issuedKey,
@@ -833,8 +833,70 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(container.textContent).not.toContain(issuedKey);
   });
 
-  test("key rotation preserves one-time replacement key even if concurrent session refresh observes revoked session", async () => {
+  test("key rotation preserves one-time replacement key even if concurrent session refresh observes revoked session and unmounts Settings", async () => {
     const rotatedKey = "Z".repeat(43);
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+
+    let resolveRotate!: (v: { profileId: string; accountKey: string }) => void;
+    vi.mocked(rotateProfileKey).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveRotate = res;
+        }),
+    );
+    // Live server confirms browser is signed out (from rotation's own revocation).
+    vi.mocked(getAuthSession).mockResolvedValue({ authMode: "key", authenticated: false });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const openRotateBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Replace key"),
+    )!;
+    await act(async () => {
+      openRotateBtn.click();
+    });
+    const confirmBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Confirm key replacement"),
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    // Simulate a background session refresh observing the just-revoked session AND
+    // unmounting AccountSection (switching SettingsPage to SignInGate) BEFORE rotate-key responds!
+    await act(async () => {
+      clearProfileClientState(qc, false);
+      qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+    });
+    await flush();
+    expect(container.textContent).toContain("Private search profiles");
+
+    await act(async () => {
+      resolveRotate({ profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa", accountKey: rotatedKey });
+    });
+    await flush();
+
+    // Replacement key MUST still be shown so the user is not locked out!
+    expect(container.textContent).toContain("Account key replaced");
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      rotatedKey,
+    );
+  });
+
+  test("late rotation response never reveals Profile A key when another tab switched to Profile B", async () => {
+    const rotatedKey = "Q".repeat(43);
     setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
     qc.setQueryData(authSessionQuery.queryKey, {
       authMode: "key",
@@ -872,7 +934,13 @@ describe("Personal Settings vs /manage boundary", () => {
       confirmBtn.click();
     });
 
-    // Simulate a background session refresh observing the just-revoked session BEFORE rotate-key responds!
+    // Simulate Tab 2 signing into Profile B: coordinator clears activeProfileHeader to null
+    // while session recheck is in flight, and live /api/auth/session now returns Profile B!
+    vi.mocked(getAuthSession).mockResolvedValue({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
     await act(async () => {
       clearProfileClientState(qc, false);
     });
@@ -881,11 +949,24 @@ describe("Personal Settings vs /manage boundary", () => {
     });
     await flush();
 
-    // Replacement key MUST still be shown so the user is not locked out!
-    expect(container.textContent).toContain("Account key replaced");
-    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
-      rotatedKey,
-    );
+    // Profile A's rotated key MUST NEVER appear, and Profile B's session is applied!
+    expect(container.textContent).not.toContain(rotatedKey);
+    expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+  });
+
+  test("fetchSearch aborts instead of falling back to Profile B when __zeBoot carries _p=prf_A", async () => {
+    setActiveProfileHeader("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    window.__zeBoot = {
+      search: "?q=cats&_p=prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      res: Promise.resolve(new Response(null, { status: 409 })),
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      await expect(fetchSearch({ q: "cats" })).rejects.toThrow("profile switched");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   test("fetchSearch discards cross-profile or stale-401 __zeBoot responses", async () => {
