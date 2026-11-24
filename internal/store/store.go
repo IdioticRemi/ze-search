@@ -63,6 +63,10 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 		releaseLock()
 		return nil, err
 	}
+	if err := sweepStalePreflightDirs(dataDir); err != nil {
+		releaseLock()
+		return nil, err
+	}
 	path := filepath.Join(dataDir, dbFilename)
 	db, err := openSQLite(ctx, path)
 	if err != nil {

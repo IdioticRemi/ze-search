@@ -506,29 +506,33 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if len(recSwitchAsk.Result().Cookies()) != 0 {
 		t.Fatalf("unconfirmed switch must not set cookie")
 	}
-	// Switching with stale ExpectedCurrentProfileID (prompt named B, cookie is A) must re-prompt instead of switching!
-	recSwitchStale := env.do("POST", "/api/auth/access", api.AccessRequest{
-		Key:                      issuedB.AccountKey,
-		ConfirmSwitch:            true,
-		ExpectedCurrentProfileID: "prf_other0000000000000000000",
-	}, []*http.Cookie{cookieA}, nil)
-	var accStale api.AccessResponse
-	json.Unmarshal(recSwitchStale.Body.Bytes(), &accStale)
-	if recSwitchStale.Code != http.StatusOK || accStale.Status != "confirm_switch" || accStale.CurrentProfileID != issuedA.ProfileID {
-		t.Fatalf("stale expectedCurrentProfileId switch = %d %+v", recSwitchStale.Code, accStale)
+	// Switching with empty ExpectedCurrentProfileID OR stale ExpectedCurrentProfileID must re-prompt instead of switching!
+	for _, expID := range []string{"", "prf_other0000000000000000000"} {
+		recSwitchStale := env.do("POST", "/api/auth/access", api.AccessRequest{
+			Key:                      issuedB.AccountKey,
+			ConfirmSwitch:            true,
+			ExpectedCurrentProfileID: expID,
+		}, []*http.Cookie{cookieA}, nil)
+		var accStale api.AccessResponse
+		json.Unmarshal(recSwitchStale.Body.Bytes(), &accStale)
+		if recSwitchStale.Code != http.StatusOK || accStale.Status != "confirm_switch" || accStale.CurrentProfileID != issuedA.ProfileID {
+			t.Fatalf("expectedCurrentProfileId=%q switch = %d %+v", expID, recSwitchStale.Code, accStale)
+		}
 	}
-	// Claim redemption with mismatched ExpectedCurrentProfileID must also return 409 without consuming the invite!
+	// Claim redemption with empty OR mismatched ExpectedCurrentProfileID must return 409 without consuming the invite!
 	invBind, _, err := env.st.CreateInvite(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{
-		Kind:                     secrets.ClaimKindInvite,
-		Token:                    invBind,
-		ConfirmSwitch:            true,
-		ExpectedCurrentProfileID: "prf_other0000000000000000000",
-	}, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusConflict {
-		t.Fatalf("claim redeem with stale expectedCurrentProfileId = %d, want 409", rec.Code)
+	for _, expID := range []string{"", "prf_other0000000000000000000"} {
+		if rec := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{
+			Kind:                     secrets.ClaimKindInvite,
+			Token:                    invBind,
+			ConfirmSwitch:            true,
+			ExpectedCurrentProfileID: expID,
+		}, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusConflict {
+			t.Fatalf("claim redeem with expectedCurrentProfileId=%q = %d, want 409", expID, rec.Code)
+		}
 	}
 	if _, err := env.st.PreviewClaim(ctx, secrets.ClaimKindInvite, invBind); err != nil {
 		t.Fatalf("invite token should remain unconsumed after 409: %v", err)
@@ -686,10 +690,14 @@ func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
 		t.Fatalf("unexpected /api/ai/status: %+v", statusResp)
 	}
 
-	// Rotate key via HTTP: old cookie & old key revoked, new key re-logs in and still decrypts saved prefs.
+	// Rotate key via HTTP: old cookie & old key revoked, NO Set-Cookie clear (cannot clobber another tab's cookie),
+	// and new key re-logs in and still decrypts saved prefs.
 	recRot := env.do("POST", "/api/auth/rotate-key", nil, []*http.Cookie{pCookie}, hdr)
 	if recRot.Code != http.StatusOK {
 		t.Fatalf("rotate-key = %d %s", recRot.Code, recRot.Body.String())
+	}
+	if len(recRot.Result().Cookies()) != 0 {
+		t.Fatalf("rotate-key must not emit Set-Cookie deletion (would race cross-tab logins): %+v", recRot.Result().Cookies())
 	}
 	var rotated api.IssuedKeyResponse
 	json.Unmarshal(recRot.Body.Bytes(), &rotated)
@@ -733,9 +741,13 @@ func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
 		t.Fatalf("prefs lost after recovery: %d %s", recPrefs3.Code, recPrefs3.Body.String())
 	}
 
-	// Delete the last remaining profile via HTTP: profile gone, management session stays valid.
-	if rec := env.do("DELETE", "/api/auth/profile", nil, []*http.Cookie{pCookie3}, hdr); rec.Code != http.StatusNoContent {
-		t.Fatalf("delete profile = %d %s", rec.Code, rec.Body.String())
+	// Delete the last remaining profile via HTTP: profile gone, NO Set-Cookie clear, management session stays valid.
+	recDel := env.do("DELETE", "/api/auth/profile", nil, []*http.Cookie{pCookie3}, hdr)
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("delete profile = %d %s", recDel.Code, recDel.Body.String())
+	}
+	if len(recDel.Result().Cookies()) != 0 {
+		t.Fatalf("delete profile must not emit Set-Cookie deletion: %+v", recDel.Result().Cookies())
 	}
 	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{pCookie3}, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("deleted profile cookie still worked: %d", rec.Code)
@@ -823,6 +835,55 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	if recAIB.Code != http.StatusOK || !strings.Contains(recAIB.Body.String(), "Answer-2") {
 		t.Fatalf("Profile B AI stream shared A's cache or failed = %d %s", recAIB.Code, recAIB.Body.String())
 	}
+
+	// 3b. CLI recovery while an AI stream is open terminates the stream and prevents further chunks!
+	firstChunkSent := make(chan struct{})
+	releaseSecondChunk := make(chan struct{})
+	liveAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"BeforeRevoke\"}}]}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		close(firstChunkSent)
+		select {
+		case <-releaseSecondChunk:
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"AfterRevokeLeak\"}}]}\n\ndata: [DONE]\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+		case <-r.Context().Done():
+		}
+	}))
+	defer liveAI.Close()
+	if rec := env.do("PUT", "/manage/api/ai/config", api.AIConfigInput{
+		Enabled: true, BaseURL: liveAI.URL, Model: "test-model",
+	}, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("update ai config = %d", rec.Code)
+	}
+	streamDone := make(chan string, 1)
+	go func() {
+		rec := env.do("GET", "/api/ai/answer?q=revoke+mid+stream", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "same-origin"})
+		streamDone <- rec.Body.String()
+	}()
+	<-firstChunkSent
+	if _, _, err := env.st.RecoverProfile(ctx, issuedA.ProfileID); err != nil {
+		t.Fatalf("RecoverProfile mid-stream: %v", err)
+	}
+	close(releaseSecondChunk)
+	streamBody := <-streamDone
+	if strings.Contains(streamBody, "AfterRevokeLeak") {
+		t.Fatalf("open AI stream flushed tokens AFTER CLI recovery revoked session:\n%s", streamBody)
+	}
+	// Re-login Profile A via a fresh invite/recovery so step 5 still has a valid cookieA.
+	invA2, _, _ := env.st.CreateInvite(ctx)
+	recA2 := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindInvite, Token: invA2}, nil, nil)
+	var issuedA2 api.IssuedKeyResponse
+	json.Unmarshal(recA2.Body.Bytes(), &issuedA2)
+	cookieA = findCookie(recA2.Result().Cookies(), profileCookieHTTPS)
+	hdrA = map[string]string{profileHeaderName: issuedA2.ProfileID}
+	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "secretbang", Name: "Secret", URL: "https://sb.example/?q={q}"}, []*http.Cookie{cookieA}, hdrA)
 
 	// 4. Expired session logout clears dead cookie (204), while missing/mismatched X-Ze-Profile logout returns 409 and keeps B intact.
 	missingHdrLogout := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieB}, nil)

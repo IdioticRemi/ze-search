@@ -969,6 +969,159 @@ describe("Personal Settings vs /manage boundary", () => {
     }
   });
 
+  test("ClaimPage recovers from 409 confirm_switch_required when active profile changes from A to B", async () => {
+    const issuedKey = "M".repeat(43);
+    window.history.replaceState(null, "", "/invite#t=invtok-switch-recover");
+    vi.mocked(getAuthSession)
+      .mockResolvedValueOnce({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      })
+      .mockResolvedValueOnce({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      })
+      .mockResolvedValueOnce({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_cccccccccccccccccccccccccc",
+      });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "invite",
+      expiresAt: "2026-11-24T00:00:00Z",
+      currentProfileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    vi.mocked(redeemClaim)
+      .mockRejectedValueOnce(
+        new ApiError(
+          409,
+          "confirm_switch_required",
+          "confirm switching away from profile prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ),
+      )
+      .mockResolvedValueOnce({
+        profileId: "prf_cccccccccccccccccccccccccc",
+        accountKey: issuedKey,
+      });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="invite" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(container.textContent).toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    // User confirms switch away from A, but Tab 2 already switched to B -> server returns 409!
+    await act(async () => {
+      (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+    });
+    const getRedeemBtn = () =>
+      [...container.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Create private profile"),
+      )!;
+    await act(async () => {
+      getRedeemBtn().click();
+    });
+    await flush();
+    await flush();
+
+    // Live session refreshed to B -> checkbox must now name B (NOT stale A!) and be unchecked.
+    expect(container.textContent).toContain("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(container.textContent).not.toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    const cb = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(cb.checked).toBe(false);
+
+    // User confirms switching away from B -> submits expectedCurrentProfileId = prf_B and succeeds!
+    await act(async () => {
+      cb.click();
+    });
+    await act(async () => {
+      getRedeemBtn().click();
+    });
+    await flush();
+    await flush();
+
+    expect(redeemClaim).toHaveBeenNthCalledWith(
+      2,
+      "invite",
+      "invtok-switch-recover",
+      true,
+      "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      issuedKey,
+    );
+  });
+
+  test("AccessPage re-prompts with updated profile when switch confirmation hits stale currentProfileId", async () => {
+    window.history.replaceState(null, "", "/access#k=targetkey43");
+    vi.mocked(exchangeAccessKey)
+      .mockResolvedValueOnce({
+        status: "confirm_switch",
+        currentProfileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        targetProfileId: "prf_cccccccccccccccccccccccccc",
+      })
+      .mockResolvedValueOnce({
+        status: "confirm_switch",
+        currentProfileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        targetProfileId: "prf_cccccccccccccccccccccccccc",
+      })
+      .mockResolvedValueOnce({
+        status: "authenticated",
+        profileId: "prf_cccccccccccccccccccccccccc",
+      });
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_cccccccccccccccccccccccccc",
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <AccessPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(container.textContent).toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    const switchBtn = () =>
+      [...container.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Switch profile"),
+      )!;
+    // First confirm names A, server says browser is now B -> re-prompts naming B!
+    await act(async () => {
+      switchBtn().click();
+    });
+    await flush();
+    expect(exchangeAccessKey).toHaveBeenNthCalledWith(
+      2,
+      "targetkey43",
+      true,
+      "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    expect(container.textContent).toContain("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    // Second confirm names B -> succeeds!
+    await act(async () => {
+      switchBtn().click();
+    });
+    await flush();
+    expect(exchangeAccessKey).toHaveBeenNthCalledWith(
+      3,
+      "targetkey43",
+      true,
+      "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+    expect(navMock.navigate).toHaveBeenCalledWith({ to: "/", replace: true });
+  });
+
   test("fetchSearch discards cross-profile or stale-401 __zeBoot responses", async () => {
     setActiveProfileHeader("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
     window.__zeBoot = {

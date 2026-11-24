@@ -5,6 +5,8 @@ import { useState } from "react";
 import {
   ApiError,
   deleteProfile,
+  getActiveProfileHeader,
+  getAuthEpoch,
   getAuthSession,
   logoutProfile,
   rotateProfileKey,
@@ -59,12 +61,20 @@ export function AccountSection() {
     onSuccessAfterEpochChange: async (issued) => {
       // An auth reset happened while rotate-key was in flight (either our own
       // revocation observed by a background refresh, or another tab switching to
-      // Profile B). Verify the live server session before deciding whether to
-      // reveal the one-time replacement key — never trust a temporarily-null header.
+      // Profile B). Verify the live server session and re-check authEpoch after
+      // the await before deciding whether to reveal the one-time replacement key.
+      const checkEpoch = getAuthEpoch();
       try {
         const sess = await getAuthSession();
         if (sess.authenticated && sess.profileId && sess.profileId !== issued.profileId) {
           applyAuthSession(qc, sess, false);
+          return;
+        }
+        if (getAuthEpoch() !== checkEpoch) {
+          return;
+        }
+        const active = getActiveProfileHeader();
+        if (active && active !== issued.profileId) {
           return;
         }
       } catch {
@@ -73,6 +83,7 @@ export function AccountSection() {
       }
       setConfirmRotate(false);
       setPendingRotatedKey(issued);
+      clearProfileClientState(qc, true);
       qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
     },
   });

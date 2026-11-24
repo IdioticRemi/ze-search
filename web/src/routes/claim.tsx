@@ -99,11 +99,14 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   );
   const showSessionChanged = sessionChanged || sessionMismatch;
   const visibleIssued = !showSessionChanged ? issued : null;
+  // Always prefer live session state once loaded so cross-tab switches or
+  // sign-outs immediately update (or clear) the switch confirmation target.
   const activeProfileId =
-    preview?.currentProfileId ||
-    (session?.authenticated && session.profileId && session.profileId !== preview?.profileId
-      ? session.profileId
-      : "");
+    session !== undefined
+      ? session.authenticated && session.profileId && session.profileId !== preview?.profileId
+        ? session.profileId
+        : ""
+      : (preview?.currentProfileId ?? "");
 
   useEffect(() => {
     document.title = copy.pageTitle;

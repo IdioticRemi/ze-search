@@ -513,7 +513,7 @@ func (s *Server) handleClaimRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	cur, oldTok, signedIn := s.readProfileSession(r)
 	expectedCur := strings.TrimSpace(in.ExpectedCurrentProfileID)
-	confirmed := in.ConfirmSwitch && (expectedCur == "" || expectedCur == cur.ProfileID)
+	confirmed := in.ConfirmSwitch && expectedCur != "" && expectedCur == cur.ProfileID
 	if signedIn && !confirmed {
 		// Validate first so an invalid token returns 404 rather than asking to switch.
 		prev, err := s.store.PreviewClaim(r.Context(), in.Kind, strings.TrimSpace(in.Token))
@@ -550,9 +550,12 @@ func validClaimKind(kind string) bool {
 	return kind == secrets.ClaimKindOwner || kind == secrets.ClaimKindInvite || kind == secrets.ClaimKindRecovery
 }
 
-// POST /api/auth/logout — revokes only the current profile session and clears
-// the profile cookie (including already-expired cookies). Rejects requests with
-// no profile cookie (401) or a mismatched X-Ze-Profile header (409).
+// POST /api/auth/logout — revokes only the current profile session.
+// Rejects requests with no profile cookie (401) or a mismatched X-Ze-Profile
+// header (409). For active sessions, revocation happens server-side without
+// emitting Set-Cookie Max-Age=-1 so a delayed response can never erase a
+// different profile's cookie set by another tab; expired/dead cookies are still
+// cleared with Set-Cookie Max-Age=-1.
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
@@ -564,7 +567,9 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "sign in with your account key")
 		return
 	}
+	activeSession := false
 	if sess, err := s.store.ValidateProfileSession(r.Context(), c.Value); err == nil {
+		activeSession = true
 		if want := strings.TrimSpace(r.Header.Get(profileHeaderName)); want != sess.ProfileID {
 			writeError(w, http.StatusConflict, "profile_mismatch", "your session switched to another profile; reload to continue")
 			return
@@ -574,13 +579,17 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not revoke session")
 		return
 	}
-	s.clearProfileCookie(w)
+	if !activeSession {
+		s.clearProfileCookie(w)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // POST /api/auth/rotate-key — atomically re-validates the initiating session,
 // replaces the signed-in profile's account key, revokes all sessions and
-// pending claims, clears the cookie, and returns the new permanent key once.
+// pending claims in SQLite, and returns the new permanent key once. Intentionally
+// omits Set-Cookie deletion so a delayed response can never erase a different
+// profile's cookie if another tab signed in concurrently.
 func (s *Server) handleAuthRotateKey(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
@@ -597,7 +606,6 @@ func (s *Server) handleAuthRotateKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not replace account key")
 		return
 	}
-	s.clearProfileCookie(w)
 	writeJSON(w, http.StatusOK, api.IssuedKeyResponse{
 		ProfileID:  pid,
 		AccountKey: newKey,
@@ -606,7 +614,8 @@ func (s *Server) handleAuthRotateKey(w http.ResponseWriter, r *http.Request) {
 
 // DELETE /api/auth/profile — atomically re-validates the initiating session and
 // permanently deletes the signed-in profile and all of its encrypted settings,
-// verifiers, claims and sessions.
+// verifiers, claims and sessions. Intentionally omits Set-Cookie deletion so a
+// delayed response can never erase a different profile's cookie set in another tab.
 func (s *Server) handleAuthDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
@@ -623,7 +632,6 @@ func (s *Server) handleAuthDeleteProfile(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "internal", "could not delete profile")
 		return
 	}
-	s.clearProfileCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 

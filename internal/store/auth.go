@@ -256,7 +256,7 @@ func (s *Store) AccessExchangeWithKey(ctx context.Context, rawKey, currentSessio
 		}, nil
 	}
 
-	confirmed := confirmSwitch && (expectedCurrentProfileID == "" || expectedCurrentProfileID == curProfileID)
+	confirmed := confirmSwitch && expectedCurrentProfileID != "" && expectedCurrentProfileID == curProfileID
 	if hasCur && curUserID != targetUserID && !confirmed {
 		return AccessExchangeResult{
 			NeedsConfirmSwitch: true,

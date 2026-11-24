@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
@@ -107,7 +108,8 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "pages_disabled", "reading pages is not enabled")
 		return
 	}
-	ctx := r.Context()
+	ctx, cancelStream := s.watchStreamSession(r)
+	defer cancelStream()
 	scope := s.principalScope(r)
 	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
@@ -122,19 +124,24 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 	if deep {
 		if send("meta", meta) != nil || !s.readPages(ctx, scope, send, in.text, sources) || ctx.Err() != nil {
 			// Nothing read: the browser keeps its snippet answer.
-			send("done", struct{}{})
+			if ctx.Err() == nil {
+				send("done", struct{}{})
+			}
 			return
 		}
 	}
 	if text, ok := s.ai.CachedScoped(scope, in.text, sources); ok {
 		// A deep answer already sent its meta before reading pages.
+		if !s.sessionStillValid(ctx, r) {
+			return
+		}
 		meta.Cached = !deep
 		if (deep || send("meta", meta) == nil) && send("delta", api.AIAnswerDelta{Text: text}) == nil {
 			send("done", struct{}{})
 		}
 		return
 	}
-	streamAnswer(ctx, s.keyMode(), send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
+	streamAnswer(ctx, s.keyMode(), func() bool { return s.sessionStillValid(ctx, r) }, send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
 		return s.ai.AnswerScoped(ctx, scope, in.text, sources, emit)
 	})
 }
@@ -174,7 +181,8 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "ai_disabled", "AI answers are not enabled")
 		return
 	}
-	ctx := r.Context()
+	ctx, cancelStream := s.watchStreamSession(r)
+	defer cancelStream()
 	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
 		writeSearchError(w, err)
@@ -185,9 +193,57 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
 		return
 	}
-	streamAnswer(ctx, s.keyMode(), send, meta, true, "ai follow-up failed", func(emit func(string) error) error {
+	streamAnswer(ctx, s.keyMode(), func() bool { return s.sessionStillValid(ctx, r) }, send, meta, true, "ai follow-up failed", func(emit func(string) error) error {
 		return s.ai.FollowUpScoped(ctx, s.principalScope(r), in.text, sources, turns, emit)
 	})
+}
+
+// watchStreamSession cancels an open AI stream context promptly when the
+// initiating profile session is revoked (e.g. CLI recovery, key rotation,
+// logout or profile deletion), aborting the upstream LLM request as well.
+func (s *Server) watchStreamSession(r *http.Request) (context.Context, context.CancelFunc) {
+	if !s.keyMode() {
+		return r.Context(), func() {}
+	}
+	tok := s.principal(r).sessionToken
+	if tok == "" {
+		return r.Context(), func() {}
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := s.store.ValidateProfileSession(ctx, tok); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
+}
+
+func (s *Server) sessionStillValid(ctx context.Context, r *http.Request) bool {
+	if !s.keyMode() {
+		return true
+	}
+	tok := s.principal(r).sessionToken
+	if tok == "" {
+		return false
+	}
+	_, err := s.store.ValidateProfileSession(ctx, tok)
+	return err == nil
 }
 
 // followUpTurns validates a thread: alternating turns that start with the
@@ -303,17 +359,24 @@ func startEvents(w http.ResponseWriter) sendEvent {
 }
 
 // streamAnswer sends meta (unless already sent), then the model's deltas,
-// then done or error.
-func streamAnswer(ctx context.Context, keyMode bool, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
+// then done or error. In key mode, valid() re-verifies the session before
+// flushing events so CLI recovery or key rotation terminates open streams.
+func streamAnswer(ctx context.Context, keyMode bool, valid func() bool, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
+	if valid != nil && !valid() {
+		return
+	}
 	// Sources go out before the first token so the UI can show them at once.
 	if sendMeta && send("meta", meta) != nil {
 		return
 	}
 	err := run(func(delta string) error {
+		if ctx.Err() != nil || (valid != nil && !valid()) {
+			return context.Canceled
+		}
 		return send("delta", api.AIAnswerDelta{Text: delta})
 	})
-	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-		return // client went away; the upstream request was cancelled with it
+	if errors.Is(err, context.Canceled) || ctx.Err() != nil || (valid != nil && !valid()) {
+		return // client went away or session was revoked; the upstream request was cancelled with it
 	}
 	if err != nil {
 		code, msg := classifyAIError(err, keyMode)
