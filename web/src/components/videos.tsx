@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { Result } from "../gen/api";
 import { ApiError } from "../lib/api";
 import { formatPublished } from "../lib/format";
+import type { SearchLanguage } from "../lib/languages";
 import { linkProps } from "../lib/links";
 import { videoSearchQuery } from "../lib/queries";
 import type { SiteRules } from "../lib/site-rules";
@@ -22,6 +23,7 @@ import {
 export function VideoResults({
   q,
   time,
+  lang,
   newTab,
   favicons,
   siteRules,
@@ -29,14 +31,15 @@ export function VideoResults({
 }: {
   q: string;
   time?: string;
+  lang?: SearchLanguage;
   newTab: boolean;
   favicons: boolean;
   siteRules: SiteRules;
   editsDisabled: boolean;
 }) {
-  const query = useInfiniteQuery(videoSearchQuery({ q, time }));
+  const query = useInfiniteQuery(videoSearchQuery({ q, time, lang }));
   const navigate = useNavigate();
-  const key = JSON.stringify([q, time ?? ""]);
+  const key = JSON.stringify([q, time ?? "", lang ?? ""]);
   const saved = useRouterState({ select: (s) => s.location.state.zeVideoLimit });
   const [limit, setLimit] = useState(() =>
     saved?.key === key && Number.isSafeInteger(saved.count) && saved.count >= 20 ? saved.count : 20,
@@ -69,7 +72,7 @@ export function VideoResults({
     setLimit(revealed);
     void navigate({
       to: "/search",
-      search: { q, time, type: "videos" },
+      search: { q, time, lang, type: "videos" },
       replace: true,
       resetScroll: false,
       state: (previous) => ({ ...previous, zeVideoLimit: { key, count: revealed } }),
@@ -109,7 +112,7 @@ export function VideoResults({
                 Did you mean{" "}
                 <Link
                   to="/search"
-                  search={{ q: data.pages[0].corrections[0], time, type: "videos" }}
+                  search={{ q: data.pages[0].corrections[0], time, lang, type: "videos" }}
                   className="text-link italic hover:underline"
                 >
                   {data.pages[0].corrections[0]}
@@ -133,15 +136,30 @@ export function VideoResults({
                     <p className="mt-3">
                       <Link
                         to="/search"
-                        search={{ q, type: "videos" }}
+                        search={{ q, lang, type: "videos" }}
                         className="text-link hover:underline"
                       >
                         Search any time
                       </Link>
                     </p>
                   )}
+                  {lang && (
+                    <p className="mt-3">
+                      <Link
+                        to="/search"
+                        search={{ q, time, type: "videos" }}
+                        className="text-link hover:underline"
+                      >
+                        Use my default language
+                      </Link>
+                    </p>
+                  )}
                   <p className="mt-3">
-                    <Link to="/search" search={{ q, time }} className="text-link hover:underline">
+                    <Link
+                      to="/search"
+                      search={{ q, time, lang }}
+                      className="text-link hover:underline"
+                    >
                       Search Web
                     </Link>
                   </p>

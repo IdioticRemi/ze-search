@@ -1,5 +1,6 @@
 import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
 import { RootLayout } from "./components/root-layout";
+import { isSearchLanguage, type SearchLanguage } from "./lib/languages";
 import { isVerticalId, type VerticalId } from "./lib/verticals";
 import { AccessPage } from "./routes/access";
 import { ClaimPage } from "./routes/claim";
@@ -25,6 +26,7 @@ export type SearchRouteParams = {
   page?: string;
   lens?: string;
   time?: string;
+  lang?: SearchLanguage;
   ai?: "1";
   /** Vertical; absent means web, so plain `?q=` URLs stay web searches. */
   type?: VerticalId;
@@ -41,11 +43,13 @@ export const searchRoute = createRoute({
   validateSearch: (raw: Record<string, unknown>): SearchRouteParams => {
     const str = (v: unknown) => (typeof v === "string" ? v : undefined);
     const time = str(raw.time);
+    const lang = str(raw.lang);
     return {
       q: (str(raw.q) ?? "").slice(0, 512),
       page: str(raw.page) || undefined,
       lens: str(raw.lens) || undefined,
       time: time && TIME_RANGES.has(time) ? time : undefined,
+      lang: isSearchLanguage(lang) ? lang : undefined,
       ai: raw.ai === "1" || raw.ai === 1 ? "1" : undefined,
       type: isVerticalId(raw.type) && raw.type !== "web" ? raw.type : undefined,
       img: str(raw.img) || undefined,

@@ -1238,3 +1238,79 @@ func TestClientIPAndAuthRateLimiterCap(t *testing.T) {
 		t.Fatal("expected oldest bucket 203.0.0.0 to be evicted once cap reached")
 	}
 }
+
+func TestKeyModeLanguageOverride(t *testing.T) {
+	ctx := context.Background()
+	env := newKeyModeEnv(t, "https://search.example")
+
+	recRedeemA := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{
+		Kind:  secrets.ClaimKindOwner,
+		Token: env.boot.OwnerClaimToken,
+	}, nil, nil)
+	if recRedeemA.Code != http.StatusOK {
+		t.Fatalf("owner redeem = %d %s", recRedeemA.Code, recRedeemA.Body.String())
+	}
+	var issuedA api.IssuedKeyResponse
+	json.Unmarshal(recRedeemA.Body.Bytes(), &issuedA)
+	cookieA := findCookie(recRedeemA.Result().Cookies(), profileCookieHTTPS)
+	if cookieA == nil {
+		t.Fatal("missing cookieA")
+	}
+	hdrA := map[string]string{profileHeaderName: issuedA.ProfileID}
+
+	invToken, _, err := env.st.CreateInvite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recRedeemB := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{
+		Kind:  secrets.ClaimKindInvite,
+		Token: invToken,
+	}, nil, nil)
+	if recRedeemB.Code != http.StatusOK {
+		t.Fatalf("invite redeem = %d %s", recRedeemB.Code, recRedeemB.Body.String())
+	}
+	cookieB := findCookie(recRedeemB.Result().Cookies(), profileCookieHTTPS)
+	if cookieB == nil {
+		t.Fatal("missing cookieB")
+	}
+
+	prefsA := store.DefaultPrefs()
+	prefsA.Language = "fr"
+	if rec := env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieA}, hdrA); rec.Code != http.StatusOK {
+		t.Fatalf("put prefs A = %d %s", rec.Code, rec.Body.String())
+	}
+
+	callsBefore := env.prov.calls
+	if rec := env.do("GET", "/api/search?q=koffie", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusOK || env.prov.last.Language != "fr" {
+		t.Fatalf("default search A = %d lang=%q", rec.Code, env.prov.last.Language)
+	}
+	if rec := env.do("GET", "/api/search?q=koffie&lang=nl", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusOK || env.prov.last.Language != "nl" {
+		t.Fatalf("override search A = %d lang=%q", rec.Code, env.prov.last.Language)
+	}
+	if env.prov.calls != callsBefore+2 {
+		t.Fatalf("expected 2 upstream calls for A default+override, got %d", env.prov.calls-callsBefore)
+	}
+
+	// Stored prefs for A must remain unchanged.
+	var storedA api.Prefs
+	json.Unmarshal(env.do("GET", "/api/prefs", nil, []*http.Cookie{cookieA}, nil).Body.Bytes(), &storedA)
+	if storedA.Language != "fr" {
+		t.Fatalf("prefs mutated to %q", storedA.Language)
+	}
+
+	// Same override from Profile B must miss A's principal-scoped cache.
+	if rec := env.do("GET", "/api/search?q=koffie&lang=nl", nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusOK || env.prov.last.Language != "nl" {
+		t.Fatalf("override search B = %d lang=%q", rec.Code, env.prov.last.Language)
+	}
+	if env.prov.calls != callsBefore+3 {
+		t.Fatalf("expected principal-scoped cache miss for B, got %d total calls", env.prov.calls-callsBefore)
+	}
+
+	// Invalid override on key-mode route returns 400 without going upstream.
+	if rec := env.do("GET", "/api/search?q=koffie&lang=nl-BE", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid lang = %d, want 400", rec.Code)
+	}
+	if env.prov.calls != callsBefore+3 {
+		t.Fatalf("invalid lang triggered upstream calls (%d)", env.prov.calls-(callsBefore+3))
+	}
+}

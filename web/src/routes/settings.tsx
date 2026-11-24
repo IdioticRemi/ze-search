@@ -45,6 +45,7 @@ import {
   type Theme,
 } from "../lib/device";
 import { Select } from "../components/select";
+import { isSearchLanguage, LANGUAGES } from "../lib/languages";
 import { RULE_ACTIONS } from "../lib/site-rules";
 import { domainInput } from "../lib/site-tags";
 import { SiteTagsSettings } from "../components/site-tags-settings";
@@ -70,19 +71,6 @@ const KEY_SECTIONS = [
   { id: "lenses", label: "Lenses" },
   { id: "bangs", label: "Bangs" },
   { id: "browser", label: "Browser setup" },
-];
-
-const LANGUAGES = [
-  { value: "auto", label: "Automatic" },
-  { value: "all", label: "All languages" },
-  { value: "en", label: "English" },
-  { value: "fr", label: "Français" },
-  { value: "nl", label: "Nederlands" },
-  { value: "de", label: "Deutsch" },
-  { value: "es", label: "Español" },
-  { value: "it", label: "Italiano" },
-  { value: "pt", label: "Português" },
-  { value: "ja", label: "日本語" },
 ];
 
 function SettingsRotatedKey({
@@ -405,6 +393,10 @@ function SearchSection() {
     );
   }
 
+  const languageOptions = isSearchLanguage(prefs.language)
+    ? LANGUAGES
+    : [...LANGUAGES, { value: prefs.language, label: prefs.language }];
+
   return (
     <Section
       id="search"
@@ -437,7 +429,7 @@ function SearchSection() {
         label="Results language"
         value={prefs.language}
         onChange={(v) => update({ language: v })}
-        options={LANGUAGES}
+        options={languageOptions}
       />
       <Switch
         label="Open results in a new tab"

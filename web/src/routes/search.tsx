@@ -10,7 +10,7 @@ import { LensEmpty, SearchAllSites } from "../components/lens-state";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Clock, Sparkles } from "lucide-react";
+import { Clock, Languages, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
 import { SignInGate } from "../components/auth-views";
@@ -38,11 +38,18 @@ import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
 import {
+  DEFAULT_LANGUAGE_VALUE,
+  LANGUAGES,
+  languageLabel,
+  type SearchLanguage,
+} from "../lib/languages";
+import {
   lensesQuery,
   paywallCheckAllows,
   paywallChecksQuery,
   prefsQuery,
   ratesQuery,
+  sameResultScope,
   searchQuery,
   usePrefs,
   videoSearchQuery,
@@ -169,7 +176,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const params = searchRoute.useSearch();
   const navigate = useNavigate();
   const prefs = usePrefs();
-  const { q, time, page, type } = params;
+  const { q, time, page, type, lang } = params;
   const lens = supportsLens(type ?? "web") ? params.lens : undefined;
   const lenses = useQuery(lensesQuery);
   const activeLens = lenses.data?.find((item) => String(item.id) === lens);
@@ -207,7 +214,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
         : null;
   // Freeze the automatic reservation for this displayed search. Background
   // recovery must not insert a panel above results already on screen.
-  const decisionKey = JSON.stringify([q, time, page, params.ai, type, lens]);
+  const decisionKey = JSON.stringify([q, time, page, params.ai, type, lens, lang]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
     setPanel({ key: decisionKey, decision, asked: false });
@@ -218,18 +225,25 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const showAI = aiReady && web && !page && (panel.decision === true || panel.asked);
 
   const query = useQuery({
-    ...searchQuery({ q, page: maps ? undefined : page, time: maps ? undefined : time, type, lens }),
+    ...searchQuery({
+      q,
+      page: maps ? undefined : page,
+      time: maps ? undefined : time,
+      type,
+      lens,
+      lang,
+    }),
     enabled: q.trim() !== "" && !images && !videos,
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey.at(-1) === (lens ?? "") ? keepPreviousData(previous) : undefined,
+      sameResultScope(previousQuery?.queryKey, lens, lang) ? keepPreviousData(previous) : undefined,
   });
   const { data: cachedData, error, isPending, isFetching, isPlaceholderData, refetch } = query;
   const invalidLens = error instanceof ApiError && error.code === "invalid_lens";
   const data = invalidLens ? undefined : cachedData;
   const siteRules = useSiteRules(
     videos
-      ? videoSearchQuery({ q, time }).queryKey
-      : searchQuery({ q, page, time, type, lens }).queryKey,
+      ? videoSearchQuery({ q, time, lang }).queryKey
+      : searchQuery({ q, page, time, type, lens, lang }).queryKey,
     decisionKey,
   );
   // Keep the displayed infobox and its disclosure stable during background refreshes.
@@ -257,8 +271,16 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
     }
     return [...seen];
   }, [paywallAllowed, hasData, aiDecided, data]);
+  const paywallScope = JSON.stringify([
+    q,
+    page ?? "",
+    time ?? "",
+    type ?? "",
+    lens ?? "",
+    lang ?? "",
+  ]);
   const paywallChecksQ = useQuery({
-    ...paywallChecksQuery(paywallHandles),
+    ...paywallChecksQuery(paywallHandles, paywallScope),
     enabled:
       paywallAllowed && paywallHandles.length > 0 && !isFetching && !error && !siteRules.saving,
   });
@@ -289,11 +311,12 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
     isLocal &&
     prefsQ.data?.placesInWeb !== false &&
     (available.includes("maps") || !availability.isFetched);
-  const webPlaces = useWebPlaces(q, lookup, reservePlaces, hasData && aiDecided);
+  const webPlaces = useWebPlaces(q, lang, lookup, reservePlaces, hasData && aiDecided);
   const placeCard = (
     <PlacesCard
-      key={q}
+      key={JSON.stringify([q, lang ?? ""])}
       q={q}
+      lang={lang}
       places={webPlaces.places}
       pending={webPlaces.pending}
       hint={webPlaces.hint}
@@ -343,6 +366,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
               q={q}
               time={time}
               lens={lens}
+              lang={lang}
               active={type ?? "web"}
               available={available}
               hidden={hidden}
@@ -354,7 +378,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 onChange={(v) =>
                   void navigate({
                     to: "/search",
-                    search: { q, time: v === "any" ? undefined : v, type, lens },
+                    search: { q, time: v === "any" ? undefined : v, type, lens, lang },
                   })
                 }
                 items={TIME_OPTIONS}
@@ -366,6 +390,49 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 }
               />
             )}
+            <Select<typeof DEFAULT_LANGUAGE_VALUE | SearchLanguage>
+              label="Results language"
+              value={lang ?? DEFAULT_LANGUAGE_VALUE}
+              valueLabel={
+                lang ? (
+                  languageLabel(lang)
+                ) : prefsQ.data ? (
+                  <>
+                    <span>{languageLabel(prefsQ.data.language)}</span>
+                    <span className="sr-only"> (default)</span>
+                  </>
+                ) : (
+                  "Language"
+                )
+              }
+              onChange={(value) =>
+                void navigate({
+                  to: "/search",
+                  search: {
+                    q,
+                    time: vertical.time ? time : undefined,
+                    type,
+                    lens,
+                    lang: value === DEFAULT_LANGUAGE_VALUE ? undefined : value,
+                  },
+                })
+              }
+              items={[
+                {
+                  value: DEFAULT_LANGUAGE_VALUE,
+                  label: prefsQ.data
+                    ? `Use my default (${languageLabel(prefsQ.data.language)})`
+                    : "Use my default",
+                },
+                ...LANGUAGES,
+              ]}
+              icon={<Languages aria-hidden className="size-3.5 shrink-0" />}
+              triggerClassName={
+                lang
+                  ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                  : "max-w-full text-fg-soft"
+              }
+            />
             {supportsLens(type ?? "web") && !!lenses.data?.length && (
               <Select
                 label="Lens"
@@ -373,7 +440,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 onChange={(value) =>
                   void navigate({
                     to: "/search",
-                    search: { q, time, type, lens: value === "all" ? undefined : value },
+                    search: { q, time, type, lens: value === "all" ? undefined : value, lang },
                   })
                 }
                 items={[
@@ -387,7 +454,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 }
               />
             )}
-            {lens && <SearchAllSites q={q} time={time} type={type} />}
+            {lens && <SearchAllSites q={q} time={time} type={type} lang={lang} />}
             {aiReady && web && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
@@ -410,6 +477,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
               q={q}
               lens={lens}
               lensName={activeLens?.name}
+              lang={lang}
               time={time}
               img={params.img}
               ip={params.ip}
@@ -417,9 +485,10 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
             />
           ) : videos ? (
             <VideoResults
-              key={JSON.stringify([q, time])}
+              key={JSON.stringify([q, time, lang])}
               q={q}
               time={time}
+              lang={lang}
               newTab={prefs.openInNewTab}
               favicons={prefs.favicons}
               siteRules={siteRules}
@@ -449,8 +518,8 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
 
               {showAI && (
                 <AIAnswer
-                  key={JSON.stringify([q, time, lens, aiModelKey, evidence])}
-                  params={{ q, time, lens }}
+                  key={JSON.stringify([q, time, lens, lang, aiModelKey, evidence])}
+                  params={{ q, time, lens, lang }}
                   ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
                   evidence={evidence}
                   favicons={prefs.favicons}
@@ -493,7 +562,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                         Did you mean{" "}
                         <Link
                           to="/search"
-                          search={{ q: data.corrections[0], time, type, lens }}
+                          search={{ q: data.corrections[0], time, type, lens, lang }}
                           className="font-medium text-link italic hover:underline"
                         >
                           {data.corrections[0]}
@@ -523,15 +592,22 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                           .
                         </p>
                       ) : lens ? (
-                        <LensEmpty q={q} time={time} name={activeLens?.name ?? "this lens"} />
+                        <LensEmpty
+                          q={q}
+                          time={time}
+                          type={type}
+                          lens={lens}
+                          lang={lang}
+                          name={activeLens?.name ?? "this lens"}
+                        />
                       ) : maps ? (
                         data.hint === "home_area_required" ? (
                           <HomeAreaHint />
                         ) : (
-                          <PlacesEmpty q={q} />
+                          <PlacesEmpty q={q} lang={lang} />
                         )
                       ) : (
-                        <EmptyState type={type} q={q} time={time} hasPage={!!page} />
+                        <EmptyState type={type} q={q} time={time} lang={lang} hasPage={!!page} />
                       )
                     ) : (
                       data.results.map((r) =>
@@ -565,7 +641,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                             <li key={s}>
                               <Link
                                 to="/search"
-                                search={{ q: s, time, type, lens }}
+                                search={{ q: s, time, type, lens, lang }}
                                 className="inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
                               >
                                 {s}
@@ -582,6 +658,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                         q={q}
                         time={time}
                         lens={lens}
+                        lang={lang}
                         prev={data.prev}
                         next={data.next}
                       />
@@ -634,11 +711,13 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
 function EmptyState({
   q,
   time,
+  lang,
   hasPage,
   type,
 }: {
   q: string;
   time?: string;
+  lang?: SearchLanguage;
   hasPage: boolean;
   type?: VerticalId;
 }) {
@@ -651,17 +730,25 @@ function EmptyState({
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
         {time && (
           <li>
-            <Link to="/search" search={{ q, type }} className="text-link hover:underline">
+            <Link to="/search" search={{ q, type, lang }} className="text-link hover:underline">
               Search any time
             </Link>{" "}
             instead of the selected range.
+          </li>
+        )}
+        {lang && (
+          <li>
+            <Link to="/search" search={{ q, type, time }} className="text-link hover:underline">
+              Use my default language
+            </Link>{" "}
+            instead of the selected language.
           </li>
         )}
         <li>Try fewer or more general words.</li>
         <li>Check the spelling.</li>
         {type === "news" && (
           <li>
-            <Link to="/search" search={{ q, time }} className="text-link hover:underline">
+            <Link to="/search" search={{ q, time, lang }} className="text-link hover:underline">
               Search Web
             </Link>
           </li>

@@ -13,7 +13,9 @@ import {
   fetchSearch,
   getRates,
   putDomainTags,
+  putPrefs,
 } from "../lib/api";
+import type { SearchLanguage } from "../lib/languages";
 import type { SearchResponse } from "../gen/api";
 import {
   imageSearchQuery,
@@ -41,6 +43,7 @@ const mocks = vi.hoisted(() => ({
     time?: string;
     page?: string;
     lens?: string;
+    lang?: SearchLanguage;
   },
   navigate: vi.fn(),
   historyState: {} as {
@@ -112,6 +115,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     getAIConfig: () => new Promise(() => {}),
     getAuthSession: () => Promise.resolve({ authMode: "none", authenticated: true }),
     getPrefs: () => new Promise(() => {}),
+    putPrefs: vi.fn(),
     getVerticals: () => new Promise(() => {}),
     getRates: vi.fn(() => new Promise(() => {})),
     checkPaywalls: vi.fn(() => Promise.resolve({ restricted: [] })),
@@ -148,6 +152,7 @@ beforeEach(() => {
   mocks.params = { q: "A question?", ai: undefined };
   mocks.navigate.mockClear();
   vi.mocked(fetchSearch).mockReset();
+  vi.mocked(putPrefs).mockReset();
   vi.mocked(getRates)
     .mockReset()
     .mockReturnValue(new Promise(() => {}));
@@ -2895,4 +2900,354 @@ test("stripping _p moves the profile binding into history state before the sessi
   } finally {
     window.history.replaceState(null, "", "/");
   }
+});
+
+test.each([undefined, "news", "images", "videos", "maps"] as const)(
+  "results language selector renders on %s, keeps option order, and navigates without mutating prefs",
+  async (vertical) => {
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      mocks.params = {
+        q: "coffee",
+        type: vertical,
+        time: vertical === "maps" ? "week" : "week",
+        page: vertical === "images" || vertical === "videos" ? undefined : "p2",
+        lens: vertical === "maps" ? undefined : "3",
+        img: vertical === "images" ? "0" : undefined,
+        ip: vertical === "images" ? "0" : undefined,
+      };
+      qc.setQueryData(verticalsQuery.queryKey, ["web", "news", "images", "videos", "maps"]);
+      qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Docs", domains: ["example.com"] }]);
+      const emptyRes: SearchResponse = {
+        query: "coffee",
+        results: [],
+        answers: [],
+        corrections: [],
+        suggestions: [],
+        degraded: [],
+        hidden: 0,
+        tookMs: 0,
+      };
+      if (vertical === "images") {
+        qc.setQueryData(imageSearchQuery(mocks.params).queryKey, {
+          pages: [emptyRes],
+          pageParams: [""],
+        });
+      } else if (vertical === "videos") {
+        qc.setQueryData(videoSearchQuery(mocks.params).queryKey, {
+          pages: [emptyRes],
+          pageParams: [""],
+        });
+      } else {
+        qc.setQueryData(searchQuery(mocks.params).queryKey, emptyRes);
+      }
+
+      const expectedLens = vertical === undefined || vertical === "images" ? "3" : undefined;
+      const langTrigger = () =>
+        container.querySelector<HTMLButtonElement>('[aria-label="Results language"]')!;
+
+      // While prefs haven't resolved yet, the first option shows "Use my default".
+      await render();
+      expect(langTrigger()).not.toBeNull();
+      await act(async () => langTrigger().click());
+      expect(document.querySelector('[role="option"]')?.textContent).toBe("Use my default");
+      await act(async () => langTrigger().click());
+
+      // With saved pref "fr", closed trigger reads "Français (default)" and lists shared options.
+      qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, language: "fr" });
+      await render();
+      expect(langTrigger().textContent).toContain("Français");
+      expect(langTrigger().textContent).toContain("(default)");
+      await act(async () => langTrigger().click());
+      const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+      expect(options.map((o) => o.textContent)).toEqual([
+        "Use my default (Français)",
+        "Automatic",
+        "All languages",
+        "English",
+        "Français",
+        "Nederlands",
+        "Deutsch",
+        "Español",
+        "Italiano",
+        "Português",
+        "日本語",
+      ]);
+
+      // Selecting Nederlands pushes a history entry, resets page/viewer, preserves q/type/lens/compatible time.
+      await act(async () => options.find((o) => o.textContent === "Nederlands")!.click());
+      expect(mocks.navigate).toHaveBeenLastCalledWith({
+        to: "/search",
+        search: {
+          q: "coffee",
+          time: vertical === "maps" ? undefined : "week",
+          type: vertical,
+          lens: expectedLens,
+          lang: "nl",
+        },
+      });
+
+      // Selecting Français even when pref is already "fr" still writes lang=fr explicitly.
+      await act(async () => langTrigger().click());
+      const frOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (o) => o.textContent === "Français",
+      )!;
+      await act(async () => frOpt.click());
+      expect(mocks.navigate).toHaveBeenLastCalledWith({
+        to: "/search",
+        search: {
+          q: "coffee",
+          time: vertical === "maps" ? undefined : "week",
+          type: vertical,
+          lens: expectedLens,
+          lang: "fr",
+        },
+      });
+
+      // When override is active, trigger shows Nederlands without "(default)" and clearing removes lang.
+      mocks.params = { ...mocks.params, lang: "nl" };
+      if (vertical === "images") {
+        qc.setQueryData(imageSearchQuery(mocks.params).queryKey, {
+          pages: [emptyRes],
+          pageParams: [""],
+        });
+      } else if (vertical === "videos") {
+        qc.setQueryData(videoSearchQuery(mocks.params).queryKey, {
+          pages: [emptyRes],
+          pageParams: [""],
+        });
+      } else {
+        qc.setQueryData(searchQuery(mocks.params).queryKey, emptyRes);
+      }
+      await render();
+      expect(langTrigger().textContent).toBe("Nederlands");
+      await act(async () => langTrigger().click());
+      const defaultOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (o) => o.textContent === "Use my default (Français)",
+      )!;
+      await act(async () => defaultOpt.click());
+      expect(mocks.navigate).toHaveBeenLastCalledWith({
+        to: "/search",
+        search: {
+          q: "coffee",
+          time: vertical === "maps" ? undefined : "week",
+          type: vertical,
+          lens: expectedLens,
+          lang: undefined,
+        },
+      });
+      expect(putPrefs).not.toHaveBeenCalled();
+      expect(setItemSpy).not.toHaveBeenCalled();
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  },
+);
+
+test("language override is preserved across tabs, pager, maps, corrections, suggestions, and viewer/limit state", async () => {
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, language: "fr" });
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "news", "images", "videos", "maps"]);
+  qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Docs", domains: ["example.com"] }]);
+  mocks.params = { q: "bakery", time: "week", lens: "3", lang: "nl" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "bakery",
+    results: [
+      {
+        id: "r1",
+        kind: "web",
+        title: "Result 1",
+        url: "https://example.com/1",
+        host: "example.com",
+        displayUrl: "example.com/1",
+        snippet: "snippet",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: ["bakeries"],
+    suggestions: ["bakery ghent"],
+    degraded: [],
+    hidden: 0,
+    next: "cursor-2",
+    tookMs: 5,
+  });
+  qc.setQueryData(searchQuery({ q: "bakery", type: "maps", lang: "nl" }).queryKey, placeResponse);
+
+  await render();
+  const hrefFor = (label: string) =>
+    [...container.querySelectorAll("a")]
+      .find((a) => a.textContent?.includes(label))
+      ?.getAttribute("href");
+
+  expect(hrefFor("News")).toContain("lang=nl");
+  expect(hrefFor("Images")).toContain("lang=nl");
+  expect(hrefFor("Videos")).toContain("lang=nl");
+  expect(hrefFor("Maps")).toContain("lang=nl");
+  expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain("lang=nl");
+  expect(hrefFor("bakeries")).toContain("lang=nl");
+  expect(hrefFor("bakery ghent")).toContain("lang=nl");
+  expect(hrefFor("Search all sites")).toContain("lang=nl");
+
+  // Lens empty state offers "Use my default language" link stripping only lang.
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "bakery",
+    results: [],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 5,
+  });
+  await render();
+  expect(hrefFor("Use my default language")).toBe("/search?q=bakery&time=week&lens=3");
+
+  // Unlensed local search preserves lang on PlacesCard "More places".
+  mocks.params = { q: "bakery ghent", lang: "nl" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "bakery ghent",
+    results: [
+      {
+        id: "r2",
+        kind: "web",
+        title: "Bakery Ghent",
+        url: "https://example.com/2",
+        host: "example.com",
+        displayUrl: "example.com/2",
+        snippet: "snippet",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 5,
+  });
+  qc.setQueryData(
+    searchQuery({ q: "bakery ghent", type: "maps", lang: "nl" }).queryKey,
+    placeResponse,
+  );
+  await render();
+  expect(hrefFor("More places")).toContain("lang=nl");
+
+  // Maps empty state offers "Use my default language" and keeps lang on "search on Web".
+  mocks.params = { q: "bakery ghent", type: "maps", lang: "nl" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "bakery ghent",
+    results: [],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 5,
+  });
+  await render();
+  expect(hrefFor("Use my default language")).toBe("/search?q=bakery+ghent&type=maps");
+  expect(hrefFor("search on Web")).toContain("lang=nl");
+
+  // Videos "Show more" includes lang in history zeVideoLimit key.
+  mocks.params = { q: "coffee", type: "videos", time: "week", lang: "nl" };
+  const videos = Array.from({ length: 25 }, (_, i) => ({
+    id: `v${i}`,
+    kind: "video" as const,
+    title: `Video ${i}`,
+    url: `https://youtube.com/watch?v=${i}`,
+    host: "youtube.com",
+    originalIndex: i,
+    displayUrl: "youtube.com",
+    snippet: "",
+    sources: [],
+    video: { thumbnail: `/img?m=t&u=${i}` },
+  }));
+  qc.setQueryData(videoSearchQuery(mocks.params).queryKey, {
+    pages: [
+      {
+        query: "coffee",
+        results: videos,
+        answers: [],
+        corrections: [],
+        suggestions: [],
+        degraded: [],
+        hidden: 0,
+        tookMs: 5,
+      },
+    ],
+    pageParams: [""],
+  });
+  await render();
+  const showMore = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Show more",
+  )!;
+  await act(async () => showMore.click());
+  const replaceCall = mocks.navigate.mock.calls.at(-1)?.[0] as {
+    replace?: boolean;
+    state?: (prev: Record<string, unknown>) => { zeVideoLimit?: { key: string; count: number } };
+  };
+  expect(replaceCall.replace).toBe(true);
+  expect(replaceCall.state?.({})?.zeVideoLimit).toEqual({
+    key: JSON.stringify(["coffee", "week", "nl"]),
+    count: 25,
+  });
+});
+
+test("language switch clears stale results immediately, ignores stale place lookup, hits cache on return, and validates route params", async () => {
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, language: "auto" });
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "maps"]);
+
+  mocks.params = { q: "bakery ghent", lang: "fr" };
+  qc.setQueryData(searchQuery({ q: "bakery ghent", lang: "fr" }).queryKey, {
+    query: "bakery ghent",
+    results: [
+      {
+        id: "fr1",
+        kind: "web",
+        title: "French result",
+        url: "https://fr.example/1",
+        host: "fr.example",
+        displayUrl: "fr.example/1",
+        snippet: "bonjour",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 5,
+  });
+
+  let finishOldPlaces!: (r: SearchResponse) => void;
+  vi.mocked(fetchSearch).mockImplementation((p) => {
+    if (p.type === "maps" && p.lang === "fr") {
+      return new Promise((resolve) => {
+        finishOldPlaces = resolve;
+      });
+    }
+    return new Promise(() => {});
+  });
+
+  await render();
+  expect(container.textContent).toContain("French result");
+
+  // Switch to Nederlands while old French places lookup is in-flight and Dutch web query is pending.
+  mocks.params = { q: "bakery ghent", lang: "nl" };
+  await render();
+  expect(container.textContent).not.toContain("French result");
+  await act(async () => finishOldPlaces(placeResponse));
+  expect(container.textContent).not.toContain("Local bakery");
+
+  // Returning to French uses warm cache without re-fetching web.
+  vi.mocked(fetchSearch).mockClear();
+  mocks.params = { q: "bakery ghent", lang: "fr" };
+  qc.setQueryData(
+    searchQuery({ q: "bakery ghent", type: "maps", lang: "fr" }).queryKey,
+    placeResponse,
+  );
+  await render();
+  expect(container.textContent).toContain("French result");
+  expect(fetchSearch).not.toHaveBeenCalled();
 });

@@ -6,6 +6,7 @@ import { MetadataDetail, ResultMetadata } from "./result-metadata";
 import { formatPublished, highlight } from "../lib/format";
 import type { InstantAnswer, InstantContext } from "../lib/instant";
 import { convert, describeQuery, type CurrencyQuery } from "../lib/instant/currency";
+import type { SearchLanguage } from "../lib/languages";
 import { linkProps } from "../lib/links";
 import type { VerticalId } from "../lib/verticals";
 
@@ -426,6 +427,7 @@ export function Pager({
   q,
   time,
   lens,
+  lang,
   prev,
   next,
   type,
@@ -434,6 +436,7 @@ export function Pager({
   time?: string;
   type?: VerticalId;
   lens?: string;
+  lang?: SearchLanguage;
   prev?: string;
   next?: string;
 }) {
@@ -443,14 +446,24 @@ export function Pager({
   return (
     <nav aria-label="Pagination" className="flex items-center justify-between gap-3">
       {prev ? (
-        <Link to="/search" search={{ q, time, type, lens, page: prev }} className={cls} rel="prev">
+        <Link
+          to="/search"
+          search={{ q, time, type, lens, lang, page: prev }}
+          className={cls}
+          rel="prev"
+        >
           <ArrowLeft aria-hidden className="size-4" /> Previous
         </Link>
       ) : (
         <span />
       )}
       {next && (
-        <Link to="/search" search={{ q, time, type, lens, page: next }} className={cls} rel="next">
+        <Link
+          to="/search"
+          search={{ q, time, type, lens, lang, page: next }}
+          className={cls}
+          rel="next"
+        >
           Next <ArrowRight aria-hidden className="size-4" />
         </Link>
       )}

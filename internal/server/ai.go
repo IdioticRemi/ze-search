@@ -170,7 +170,7 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_body", "invalid follow-up request")
 		return
 	}
-	in := searchInput{text: strings.TrimSpace(body.Q), time: body.Time, vertical: provider.VerticalWeb}
+	in := searchInput{text: strings.TrimSpace(body.Q), time: body.Time, lang: body.Lang, vertical: provider.VerticalWeb}
 	if _, msg := checkSearchText(in); msg != "" {
 		writeError(w, http.StatusBadRequest, "invalid_followup", msg)
 		return

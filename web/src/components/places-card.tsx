@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import type { Result } from "../gen/api";
 import { useMapsTarget } from "../lib/device";
+import type { SearchLanguage } from "../lib/languages";
 import { categoryLabel, mapLinks } from "../lib/map-links";
 import { linkProps } from "../lib/links";
 import { openingHours } from "../lib/opening-hours";
@@ -10,12 +11,14 @@ import { HomeAreaHint, PlaceItem } from "./places";
 
 export function PlacesCard({
   q,
+  lang,
   places,
   pending,
   newTab,
   hint,
 }: {
   q: string;
+  lang?: SearchLanguage;
   places: Result[];
   pending: boolean;
   newTab: boolean;
@@ -30,7 +33,7 @@ export function PlacesCard({
         <h2 className="font-medium text-fg">Places</h2>
         <Link
           to="/search"
-          search={{ q, type: "maps" }}
+          search={{ q, type: "maps", lang }}
           className="inline-flex min-h-11 items-center text-link hover:underline"
         >
           More places

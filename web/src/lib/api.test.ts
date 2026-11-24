@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vite-plus/test";
+import type { SearchLanguage } from "./languages";
+import { searchRoute } from "../router";
 import {
   aiAnswerURL,
   boundSearchURL,
   fetchSearch,
   setActiveProfileHeader,
   sseParser,
+  streamAIFollowUp,
   type SSEEvent,
 } from "./api";
 
@@ -27,10 +30,60 @@ test.each(["3", "4", undefined])("boot request matches lens %s exactly", async (
   expect(window.__zeBoot).toBeUndefined();
 });
 
-test("AI requests include the lens", () => {
+test.each([
+  { boot: "?q=cats&lang=nl", req: "nl" as const, want: "boot" },
+  { boot: "?q=cats&lang=nl", req: "fr" as const, want: "network" },
+  { boot: "?q=cats&lang=nl", req: undefined, want: "network" },
+  { boot: "?q=cats", req: "nl" as const, want: "network" },
+])("boot request matches lang ($boot -> $req)", async ({ boot, req, want }) => {
+  const fetch = vi.fn(async () => Response.json({ query: "network" }));
+  vi.stubGlobal("fetch", fetch);
+  window.__zeBoot = {
+    search: boot,
+    res: Promise.resolve(Response.json({ query: "boot" })),
+  };
+  const response = await fetchSearch({ q: "cats", lang: req });
+  expect(response.query).toBe(want);
+  expect(fetch).toHaveBeenCalledTimes(want === "boot" ? 0 : 1);
+  if (want === "network") {
+    const calledURL = new URL(
+      (fetch.mock.calls[0] as unknown[] as [string])[0],
+      "http://localhost",
+    );
+    expect(calledURL.searchParams.get("lang")).toBe(req ?? null);
+  }
+  expect(window.__zeBoot).toBeUndefined();
+});
+
+test("AI requests include the lens and language override", async () => {
+  const u = new URL(aiAnswerURL({ q: "cats", lens: "3", lang: "nl" }), "http://localhost");
+  expect(u.searchParams.get("lens")).toBe("3");
+  expect(u.searchParams.get("lang")).toBe("nl");
+  expect(new URL(aiAnswerURL({ q: "cats" }), "http://localhost").searchParams.has("lang")).toBe(
+    false,
+  );
+
+  const fetch = vi.fn(async () => new Response("event: done\ndata: {}\n\n", { status: 200 }));
+  vi.stubGlobal("fetch", fetch);
+  await streamAIFollowUp(
+    {
+      q: "cats",
+      time: "all",
+      lang: "nl",
+      messages: [
+        { role: "assistant", content: "A" },
+        { role: "user", content: "More?" },
+      ],
+    },
+    new AbortController().signal,
+    () => {},
+  );
   expect(
-    new URL(aiAnswerURL({ q: "cats", lens: "3" }), "http://localhost").searchParams.get("lens"),
-  ).toBe("3");
+    JSON.parse((fetch.mock.calls[0] as unknown[] as [string, RequestInit])[1].body as string),
+  ).toMatchObject({
+    q: "cats",
+    lang: "nl",
+  });
 });
 
 const bytes = (s: string) => new TextEncoder().encode(s);
@@ -84,5 +137,20 @@ test("full-page search URLs carry the active profile as _p only in key mode", ()
     expect(new URLSearchParams(boundSearchURL("q=%21w+x").split("?")[1]).get("q")).toBe("!w x");
   } finally {
     setActiveProfileHeader(null);
+  }
+});
+
+test("searchRoute validateSearch accepts supported language overrides and ignores invalid ones", () => {
+  const validate = searchRoute.options.validateSearch;
+  if (typeof validate !== "function") {
+    throw new Error("expected searchRoute.options.validateSearch function");
+  }
+  const parse = validate as (s: Record<string, unknown>) => { lang?: SearchLanguage };
+  expect(parse({ q: "coffee", lang: "nl" }).lang).toBe("nl");
+  expect(parse({ q: "coffee", lang: "auto" }).lang).toBe("auto");
+  expect(parse({ q: "coffee", lang: "all" }).lang).toBe("all");
+  expect(parse({ q: "coffee", lang: "ja" }).lang).toBe("ja");
+  for (const bad of ["nl-BE", "NL", "", "xx", ["nl"], 123]) {
+    expect(parse({ q: "coffee", lang: bad }).lang).toBeUndefined();
   }
 });

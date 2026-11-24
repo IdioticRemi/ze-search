@@ -1041,9 +1041,13 @@ func TestAIBangRedirect(t *testing.T) {
 	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&q=why+is+the+sky+blue" {
 		t.Fatalf("got %d %q", w.Code, w.Header().Get("Location"))
 	}
-	w = do(h, "GET", "/search?q=%21ai+keyboard&lens=3", "", nil)
-	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&lens=3&q=keyboard" {
+	w = do(h, "GET", "/search?q=%21ai+keyboard&lens=3&lang=nl", "", nil)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&lang=nl&lens=3&q=keyboard" {
 		t.Fatalf("scoped AI redirect: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	w = do(h, "GET", "/search?q=%21ai+keyboard&lang=nl-BE", "", nil)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&q=keyboard" {
+		t.Fatalf("invalid lang AI redirect: %d %q", w.Code, w.Header().Get("Location"))
 	}
 }
 
@@ -1455,5 +1459,118 @@ func TestArticlePaywallChecksEndToEnd(t *testing.T) {
 				t.Fatalf("expected live policy to suppress host, err=%v", err)
 			}
 		})
+	}
+}
+
+func TestSearchLanguageOverride(t *testing.T) {
+	h, fp, st := newTestServer(t)
+
+	if w := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"fr","articlePaywallCheck":"off"}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("put prefs: %d %s", w.Code, w.Body)
+	}
+
+	if w := do(h, "GET", "/api/search?q=coffee", "", nil); w.Code != 200 {
+		t.Fatalf("default search: %d %s", w.Code, w.Body)
+	}
+	if fp.last.Language != "fr" || fp.calls != 1 {
+		t.Fatalf("default lang = %q calls = %d, want fr / 1", fp.last.Language, fp.calls)
+	}
+
+	wNL := do(h, "GET", "/api/search?q=coffee&lang=nl", "", nil)
+	if wNL.Code != 200 || fp.last.Language != "nl" || fp.calls != 2 {
+		t.Fatalf("nl override = %d lang=%q calls=%d", wNL.Code, fp.last.Language, fp.calls)
+	}
+	var nlResp api.SearchResponse
+	json.Unmarshal(wNL.Body.Bytes(), &nlResp)
+	if nlResp.Next == "" {
+		t.Fatal("expected pagination cursor in nl search response")
+	}
+
+	// Prefs must remain unchanged after per-search override.
+	var prefs api.Prefs
+	json.Unmarshal(do(h, "GET", "/api/prefs", "", nil).Body.Bytes(), &prefs)
+	if prefs.Language != "fr" {
+		t.Fatalf("prefs mutated to %q", prefs.Language)
+	}
+
+	// Explicit override equal to the saved default hits the warm cache cleanly.
+	if w := do(h, "GET", "/api/search?q=coffee&lang=fr", "", nil); w.Code != 200 || fp.calls != 2 {
+		t.Fatalf("same-as-default override: code=%d calls=%d, want 200 / 2", w.Code, fp.calls)
+	}
+
+	for _, code := range []string{"auto", "all"} {
+		if w := do(h, "GET", "/api/search?q=coffee&lang="+code, "", nil); w.Code != 200 || fp.last.Language != code {
+			t.Fatalf("lang=%s: code=%d got=%q", code, w.Code, fp.last.Language)
+		}
+	}
+
+	// Paging, verticals, and lenses preserve and pass the override.
+	if w := do(h, "GET", "/api/search?q=coffee&lang=nl&page="+url.QueryEscape(nlResp.Next), "", nil); w.Code != 200 || fp.last.Language != "nl" {
+		t.Fatalf("page 2 with lang=nl: code=%d lang=%q", w.Code, fp.last.Language)
+	}
+	for _, vertical := range []string{"news", "images", "videos"} {
+		if w := do(h, "GET", "/api/search?q=coffee&type="+vertical+"&lang=nl", "", nil); w.Code != 200 || string(fp.last.Vertical) != vertical || fp.last.Language != "nl" {
+			t.Fatalf("vertical=%s: code=%d got=%+v", vertical, w.Code, fp.last)
+		}
+	}
+	lens, err := st.CreateLens(context.Background(), store.OwnerID, api.LensInput{Name: "Docs", Domains: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := do(h, "GET", "/api/search?q=coffee&lens="+strconv.FormatInt(lens.ID, 10)+"&lang=nl", "", nil); w.Code != 200 || fp.last.Text != "coffee site:example.com" || fp.last.Language != "nl" {
+		t.Fatalf("lens+lang: code=%d got=%+v", w.Code, fp.last)
+	}
+
+	// Maps vertical forwards language override.
+	hMaps, fpMaps, _ := newTestServer(t)
+	fpMaps.maps = true
+	if w := do(hMaps, "GET", "/api/search?q=bakery&type=maps&lang=nl", "", nil); w.Code != 200 || fpMaps.last.Vertical != provider.VerticalMaps || fpMaps.last.Language != "nl" {
+		t.Fatalf("maps+lang: code=%d got=%+v", w.Code, fpMaps.last)
+	}
+
+	// AI answer, Go deeper, and follow-ups forward the override.
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Answer [1]\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer llm.Close()
+	if w := do(h, "PUT", "/api/ai/config", `{"enabled":true,"baseUrl":"`+llm.URL+`/v1","model":"m","maxTokens":0,"readPages":true}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("ai config: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, "GET", "/api/ai/answer?q=coffee%3F&lang=de", "", nil); w.Code != 200 || fp.last.Language != "de" || !strings.Contains(w.Body.String(), "event: done") {
+		t.Fatalf("ai answer+lang: code=%d lang=%q body=%s", w.Code, fp.last.Language, w.Body.String())
+	}
+	if w := do(h, "GET", "/api/ai/answer?q=deep%3F&deep=1&lang=ja", "", sameOriginHdr); w.Code != 200 || fp.last.Language != "ja" || !strings.Contains(w.Body.String(), `data: {"read":[1]}`) {
+		t.Fatalf("deep ai+lang: code=%d lang=%q body=%s", w.Code, fp.last.Language, w.Body.String())
+	}
+	if w := do(h, "POST", "/api/ai/followup", `{"q":"coffee?","time":"week","lang":"pt","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"more?"}]}`, sameOriginHdr); w.Code != 200 || fp.last.Language != "pt" || !strings.Contains(w.Body.String(), "event: done") {
+		t.Fatalf("followup+lang: code=%d lang=%q body=%s", w.Code, fp.last.Language, w.Body.String())
+	}
+
+	// Existing legacy saved preferences stay valid when no override is passed,
+	// while non-allowlisted or malformed lang overrides fail cleanly before upstream work.
+	if w := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"nl-BE","articlePaywallCheck":"off"}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("legacy pref save: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, "GET", "/api/search?q=legacy", "", nil); w.Code != 200 || fp.last.Language != "nl-BE" {
+		t.Fatalf("legacy pref search: code=%d lang=%q", w.Code, fp.last.Language)
+	}
+
+	callsBefore := fp.calls
+	for _, raw := range []string{"lang=nl-BE", "lang=", "lang=xx", "lang=NL", "lang=nl&lang=fr"} {
+		if w := do(h, "GET", "/api/search?q=blocked&"+raw, "", nil); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_lang") {
+			t.Errorf("/api/search?%s = %d %s", raw, w.Code, w.Body)
+		}
+		if w := do(h, "GET", "/api/ai/answer?q=blocked%3F&"+raw, "", nil); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_lang") {
+			t.Errorf("/api/ai/answer?%s = %d %s", raw, w.Code, w.Body)
+		}
+	}
+	for _, badLang := range []string{"nl-BE", "xx", "NL"} {
+		if w := do(h, "POST", "/api/ai/followup", `{"q":"coffee?","time":"week","lang":"`+badLang+`","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"more?"}]}`, sameOriginHdr); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "unsupported language override") {
+			t.Errorf("followup lang=%q = %d %s", badLang, w.Code, w.Body)
+		}
+	}
+	if fp.calls != callsBefore {
+		t.Fatalf("invalid language override triggered %d upstream calls", fp.calls-callsBefore)
 	}
 }
