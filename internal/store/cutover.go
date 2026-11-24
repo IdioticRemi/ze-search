@@ -150,12 +150,19 @@ func sweepStalePreflightDirs(dataDir string) error {
 		if base == "" {
 			return nil
 		}
-		entries, err := os.ReadDir(base)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
+		info, statErr := os.Stat(base)
+		if statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
 				return nil
 			}
-			return nil
+			return fmt.Errorf("stat dir %s for stale preflight cleanup: %w", base, statErr)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("stale preflight cleanup path %s is not a directory", base)
+		}
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			return fmt.Errorf("read dir %s for stale preflight cleanup: %w", base, err)
 		}
 		for _, e := range entries {
 			if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
@@ -180,10 +187,9 @@ func sweepStalePreflightDirs(dataDir string) error {
 
 // probeStoreMetaImmutable reads store_meta directly from the main SQLite file
 // with mode=ro&immutable=1 (zero sidecar creation, zero -shm reader-mark writes,
-// zero temp copies). Because auth_mode='key' and master_sentinel are always
-// checkpointed into the main ze-search.db file before cutover activation, this
-// reliably distinguishes converted key-mode databases from legacy ones without
-// ever copying a plaintext legacy DB outside ZE_DATA_DIR.
+// zero temp copies). Must ONLY be called when no live writer can be mutating
+// the file (either under the exclusive data lock, or when no WAL/SHM/journal
+// sidecars exist while holding a shared data lock).
 func probeStoreMetaImmutable(ctx context.Context, path string) (map[string]string, bool, error) {
 	dsn := "file:" + filepath.ToSlash(path) + "?mode=ro&immutable=1&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
 	db, err := sql.Open("sqlite", dsn)
@@ -197,12 +203,34 @@ func probeStoreMetaImmutable(ctx context.Context, path string) (map[string]strin
 	return readMetaMap(ctx, db)
 }
 
+// probeStoreMetaSafe reads store_meta without creating plaintext temp copies.
+// When hasExclusiveLock is true (no live writer can exist) or no SQLite
+// sidecars exist, it uses immutable=1 so no sidecars or -shm reader marks are
+// created. When sidecars already exist alongside a shared lock (e.g. a live
+// WAL-mode server is running concurrently with CLI or ZE_AUTH=none), it opens
+// with normal SQLite WAL/SHM read-only locking so concurrent checkpoints never
+// cause SQLITE_CORRUPT.
+func probeStoreMetaSafe(ctx context.Context, path string, hasExclusiveLock bool) (map[string]string, bool, error) {
+	hasWAL := fileExists(path + "-wal")
+	hasSHM := fileExists(path + "-shm")
+	hasJournal := fileExists(path + "-journal")
+	if hasExclusiveLock || (!hasWAL && !hasSHM && !hasJournal) {
+		return probeStoreMetaImmutable(ctx, path)
+	}
+	db, err := openSQLiteReadOnly(ctx, path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer db.Close()
+	return readMetaMap(ctx, db)
+}
+
 // openLegacyPreflightIsolated opens a legacy DB strictly read-only without
 // creating sidecars, modifying -shm reader marks, or mutating a single byte in
 // ZE_DATA_DIR. Called ONLY under the exclusive startup data lock so any
-// throwaway temp copy uses legacyPreflightPrefixFor and is guaranteed to be
-// swept immediately on the next startup.
-func openLegacyPreflightIsolated(ctx context.Context, path string) (*sql.DB, func(), error) {
+// throwaway temp copy uses legacyPreflightPrefixFor and is removed before
+// cutover proceeds (returning any removal error so callers fail closed).
+func openLegacyPreflightIsolated(ctx context.Context, path string) (*sql.DB, func() error, error) {
 	hasWAL := fileExists(path + "-wal")
 	hasSHM := fileExists(path + "-shm")
 	hasJournal := fileExists(path + "-journal")
@@ -212,7 +240,7 @@ func openLegacyPreflightIsolated(ctx context.Context, path string) (*sql.DB, fun
 		if err != nil {
 			return nil, nil, err
 		}
-		return db, func() { _ = db.Close() }, nil
+		return db, func() error { return db.Close() }, nil
 	}
 	prefix := legacyPreflightPrefixFor(filepath.Dir(path))
 	tmpDir, err := os.MkdirTemp("", prefix)
@@ -255,9 +283,13 @@ func openLegacyPreflightIsolated(ctx context.Context, path string) (*sql.DB, fun
 		_ = os.RemoveAll(tmpDir)
 		return nil, nil, err
 	}
-	return db, func() {
-		_ = db.Close()
-		_ = os.RemoveAll(tmpDir)
+	return db, func() error {
+		closeErr := db.Close()
+		rmErr := os.RemoveAll(tmpDir)
+		if rmErr != nil {
+			return rmErr
+		}
+		return closeErr
 	}, nil
 }
 
@@ -362,8 +394,9 @@ func checkNotConverted(ctx context.Context, dataDir string) error {
 	}
 	dbPath := filepath.Join(dataDir, dbFilename)
 	if fileExists(dbPath) {
-		// Immutable main-file probe avoids creating -shm or copying legacy plaintext.
-		meta, exists, err := probeStoreMetaImmutable(ctx, dbPath)
+		// Shared lock is held by Open(): uses immutable=1 when no sidecars exist
+		// and normal WAL/SHM read-only locking when a live key-mode server is running.
+		meta, exists, err := probeStoreMetaSafe(ctx, dbPath, false)
 		if err != nil {
 			return err
 		}
@@ -406,19 +439,26 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 	readyPath := filepath.Join(opts.DataDir, readyFilename)
 	legacyCleanupPath := filepath.Join(opts.DataDir, legacyCleanupFilename)
 
-	// Unlocked fast path for CLI subcommands (ExistingOnly) running alongside a
-	// live ZE_AUTH=key server: probe store_meta immutably first (never creates
-	// sidecars or temp copies of legacy plaintext DBs), then open directly.
+	// Shared-lock fast path for CLI subcommands (ExistingOnly) running alongside a
+	// live ZE_AUTH=key server: fails closed if an exclusive cutover is in progress,
+	// never creates plaintext temp copies, and uses normal WAL locking if sidecars exist.
 	if opts.ExistingOnly {
+		sharedUnlock, err := acquireDataLock(opts.DataDir, false)
+		if err != nil {
+			return nil, nil, err
+		}
 		if fileExists(dbPath) && !fileExists(readyPath) {
-			st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+			st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn, false)
 			if err != nil {
+				sharedUnlock()
 				return nil, nil, err
 			}
 			if converted {
+				st.lockRelease = sharedUnlock
 				return st, &BootstrapResult{}, nil
 			}
 		}
+		sharedUnlock()
 		return nil, nil, ErrKeyModeUninitialized
 	}
 
@@ -426,7 +466,20 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 	if err != nil {
 		return nil, nil, err
 	}
-	defer unlock()
+	var releaseOnce sync.Once
+	releaseExclusive := func() { releaseOnce.Do(unlock) }
+	defer releaseExclusive()
+
+	attachSharedLock := func(st *Store) error {
+		releaseExclusive()
+		sharedUnlock, err := acquireDataLock(opts.DataDir, false)
+		if err != nil {
+			_ = st.Close()
+			return err
+		}
+		st.lockRelease = sharedUnlock
+		return nil
+	}
 
 	// Sweep any abandoned legacy preflight temp dirs from an earlier crash (failing
 	// closed if cleanup fails), and clean any abandoned Phase 1 staging file.
@@ -447,20 +500,23 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 		if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath, nil); err != nil {
 			return nil, nil, fmt.Errorf("resume cutover: %w", err)
 		}
-		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn, true)
 		if err != nil {
 			return nil, nil, err
 		}
 		if !converted {
 			return nil, nil, errors.New("resumed database missing key-mode metadata")
 		}
+		if err := attachSharedLock(st); err != nil {
+			return nil, nil, err
+		}
 		return st, &BootstrapResult{}, nil
 	}
 
-	// If ze-search.db already exists, probe immutably whether it's already
-	// converted (zero temp copy and zero -shm writes) or still legacy.
+	// If ze-search.db already exists, probe immutably under the exclusive lock
+	// whether it's already converted (zero temp copy, zero -shm writes) or legacy.
 	if fileExists(dbPath) {
-		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -470,6 +526,9 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 				st.Close()
 				return nil, nil, fmt.Errorf("clean legacy leftover: %w", err)
 			}
+			if err := attachSharedLock(st); err != nil {
+				return nil, nil, err
+			}
 			return st, &BootstrapResult{}, nil
 		}
 		// Genuine legacy DB -> perform preflight + staged encrypted cutover.
@@ -478,12 +537,15 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 			_ = removeDBAndSidecars(stagingPath)
 			return nil, nil, err
 		}
-		st, converted, err = tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		st, converted, err = tryOpenConverted(ctx, dbPath, keyring, nowFn, true)
 		if err != nil {
 			return nil, nil, err
 		}
 		if !converted {
 			return nil, nil, errors.New("converted database failed post-cutover verification")
+		}
+		if err := attachSharedLock(st); err != nil {
+			return nil, nil, err
 		}
 		return st, boot, nil
 	}
@@ -500,22 +562,21 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 		_ = removeDBAndSidecars(readyPath)
 		return nil, nil, err
 	}
-	st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+	st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn, true)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !converted {
 		return nil, nil, errors.New("fresh key-mode database failed verification")
 	}
+	if err := attachSharedLock(st); err != nil {
+		return nil, nil, err
+	}
 	return st, boot, nil
 }
 
-func tryOpenConverted(ctx context.Context, dbPath string, keyring *secrets.Keyring, nowFn func() time.Time) (*Store, bool, error) {
-	// Probe store_meta directly from the main SQLite file with mode=ro&immutable=1:
-	// zero sidecar writes, zero -shm reader-mark updates, and zero temp copies of
-	// legacy plaintext databases (auth_mode and master_sentinel are always
-	// checkpointed into the main file before cutover activation).
-	meta, exists, err := probeStoreMetaImmutable(ctx, dbPath)
+func tryOpenConverted(ctx context.Context, dbPath string, keyring *secrets.Keyring, nowFn func() time.Time, hasExclusiveLock bool) (*Store, bool, error) {
+	meta, exists, err := probeStoreMetaSafe(ctx, dbPath, hasExclusiveLock)
 	if err != nil {
 		return nil, false, err
 	}
@@ -724,13 +785,18 @@ type legacyAISettings struct {
 
 // preflightVerifyLegacyKey validates ZE_SECRET_KEY / ZE_LEGACY_SECRET_KEY
 // against any legacy sealed AI key without creating sidecars or modifying a
-// single byte in ZE_DATA_DIR (even when -wal exists without -shm).
-func preflightVerifyLegacyKey(ctx context.Context, dbPath string, opts KeyModeOptions) error {
+// single byte in ZE_DATA_DIR (even when -wal exists without -shm). Fails closed
+// if removing the throwaway preflight copy fails so plaintext copies never survive.
+func preflightVerifyLegacyKey(ctx context.Context, dbPath string, opts KeyModeOptions) (retErr error) {
 	db, cleanup, err := openLegacyPreflightIsolated(ctx, dbPath)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer func() {
+		if cerr := cleanup(); cerr != nil && retErr == nil {
+			retErr = fmt.Errorf("remove legacy preflight copy: %w", cerr)
+		}
+	}()
 
 	var found string
 	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='app_settings'`).Scan(&found); err != nil {

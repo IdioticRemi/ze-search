@@ -2737,3 +2737,52 @@ test("site menu matches canonical rules and tags for trailing-dot and IDNA hosts
   await act(async () => removeIdnBtn.click());
   expect(deleteDomainRule).toHaveBeenCalledWith(12);
 });
+
+test("open /search tab never replays Profile A's query under Profile B after a cross-tab switch", async () => {
+  mocks.params = { q: "profile-a-private-query" };
+  vi.mocked(fetchSearch).mockClear();
+  qc.setQueryData(authSessionQuery.queryKey, {
+    authMode: "key",
+    authenticated: true,
+    profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "profile-a-private-query",
+    results: [
+      {
+        id: "1",
+        kind: "web",
+        url: "https://a.example",
+        displayUrl: "a.example",
+        title: "Hit A",
+        snippet: "",
+        host: "a.example",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 1,
+  });
+
+  await render();
+  expect(container.textContent).toContain("Hit A");
+  vi.mocked(fetchSearch).mockClear();
+
+  // Cross-tab switch clears profile caches and switches session to Profile B.
+  await act(async () => {
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "auth" });
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+  });
+
+  expect(container.textContent).toContain("Session changed");
+  expect(container.textContent).not.toContain("Hit A");
+  expect(fetchSearch).not.toHaveBeenCalled();
+});

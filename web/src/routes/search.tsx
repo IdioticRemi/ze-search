@@ -83,7 +83,7 @@ function useResultKeys() {
 
 export function SearchPage() {
   const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
-  const [handoffProfile] = useState(
+  const [ownerProfile, setOwnerProfile] = useState<string | null>(
     () => new URLSearchParams(window.location.search).get("_p")?.trim() || null,
   );
   useEffect(() => {
@@ -97,13 +97,18 @@ export function SearchPage() {
       window.history.replaceState(window.history.state, "", target);
     }
   }, []);
+  // Bind this search route to the first authenticated key-mode profile that owns
+  // it so a cross-tab switch to Profile B never silently replays Profile A's query.
+  if (keyMode && authenticated && session?.profileId && ownerProfile === null) {
+    setOwnerProfile(session.profileId);
+  }
   if (authPending && !session) {
     return <div className="min-h-dvh" />;
   }
   if (keyMode && !authenticated) {
     return <SignInGate returnTo={`${window.location.pathname}${window.location.search}`} />;
   }
-  if (handoffProfile && keyMode && session?.profileId !== handoffProfile) {
+  if (ownerProfile && keyMode && session?.profileId !== ownerProfile) {
     return (
       <div className="safe-area-x flex min-h-dvh flex-col items-center justify-center py-12">
         <div className="w-full max-w-[28rem] space-y-4 rounded-2xl border border-line bg-surface p-6">

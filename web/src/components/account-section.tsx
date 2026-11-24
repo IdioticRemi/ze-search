@@ -28,6 +28,7 @@ export function AccountSection() {
   const { session } = useAuthSession();
   const [copiedId, setCopiedId] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
+  const [rotateHiddenNotice, setRotateHiddenNotice] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteWord, setDeleteWord] = useState("");
 
@@ -51,6 +52,7 @@ export function AccountSection() {
     mutationFn: rotateProfileKey,
     onSuccess: (issued) => {
       setConfirmRotate(false);
+      setRotateHiddenNotice(false);
       // Store the one-time key above the auth gate so switching tabs to a
       // password manager (which refetches session -> unauthenticated) never
       // unmounts or destroys the key display before the user saves it.
@@ -61,30 +63,42 @@ export function AccountSection() {
     onSuccessAfterEpochChange: async (issued) => {
       // An auth reset happened while rotate-key was in flight (either our own
       // revocation observed by a background refresh, or another tab switching to
-      // Profile B). Verify the live server session and re-check authEpoch after
-      // the await before deciding whether to reveal the one-time replacement key.
-      const checkEpoch = getAuthEpoch();
-      try {
-        const sess = await getAuthSession();
-        if (sess.authenticated && sess.profileId && sess.profileId !== issued.profileId) {
-          applyAuthSession(qc, sess, false);
+      // Profile B). Re-verify the live server session and check authEpoch BEFORE
+      // applying any session or revealing the replacement key; retry briefly on
+      // mid-flight epoch churn (e.g. a late 401 from our just-revoked session) so
+      // we neither adopt a stale session nor silently discard the user's new key.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const checkEpoch = getAuthEpoch();
+        let sess;
+        try {
+          sess = await getAuthSession();
+        } catch {
+          setConfirmRotate(false);
+          setRotateHiddenNotice(true);
           return;
         }
         if (getAuthEpoch() !== checkEpoch) {
+          continue;
+        }
+        if (sess.authenticated && sess.profileId && sess.profileId !== issued.profileId) {
+          applyAuthSession(qc, sess, false);
           return;
         }
         const active = getActiveProfileHeader();
         if (active && active !== issued.profileId) {
           return;
         }
-      } catch {
-        // Cannot confirm another profile didn't sign in; fail closed.
+        setConfirmRotate(false);
+        setRotateHiddenNotice(false);
+        setPendingRotatedKey(issued);
+        clearProfileClientState(qc, true);
+        qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
         return;
       }
+      // Still unable to confirm after 3 checks: fail closed (never risk leaking
+      // the key into another profile) and tell the user recovery is needed.
       setConfirmRotate(false);
-      setPendingRotatedKey(issued);
-      clearProfileClientState(qc, true);
-      qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+      setRotateHiddenNotice(true);
     },
   });
 
@@ -191,6 +205,12 @@ export function AccountSection() {
             </button>
           )}
         </div>
+        {rotateHiddenNotice && (
+          <p role="alert" className="mt-3 text-sm text-danger">
+            Your account key was replaced, but this tab could not confirm your session safely. Ask
+            the server operator for a recovery link if you do not have the new key.
+          </p>
+        )}
         {confirmRotate && (
           <div className="mt-3 space-y-3 rounded-xl border border-warn/40 bg-warn/8 p-3.5 text-sm">
             <p className="flex items-start gap-2 text-fg-soft">

@@ -73,7 +73,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
     token ? "" : "No one-time token was found in this link.",
   );
   const [loadingPreview, setLoadingPreview] = useState<boolean>(!!token);
-  const [confirmSwitch, setConfirmSwitch] = useState(false);
+  const [confirmedForProfile, setConfirmedForProfile] = useState<string | null>(null);
   const [issued, setIssued] = useState<IssuedKeyResponse | null>(null);
   const [sessionChanged, setSessionChanged] = useState(false);
   const selfResetting = useRef(false);
@@ -107,6 +107,9 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
         ? session.profileId
         : ""
       : (preview?.currentProfileId ?? "");
+  // Bind switch confirmation strictly to the exact profile ID the user confirmed
+  // so a cross-tab switch from Profile A to Profile B automatically unchecks it.
+  const confirmSwitch = Boolean(activeProfileId && confirmedForProfile === activeProfileId);
 
   useEffect(() => {
     document.title = copy.pageTitle;
@@ -137,25 +140,36 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   }, [kind, token]);
 
   const redeem = useMutation({
-    mutationFn: () => redeemClaim(kind, token, confirmSwitch, activeProfileId || undefined),
+    mutationFn: (vars: {
+      confirmSwitch: boolean;
+      expectedProfileId?: string;
+      startEpoch: number;
+    }) => redeemClaim(kind, token, vars.confirmSwitch, vars.expectedProfileId),
     onError: (err) => {
       if (err instanceof ApiError && err.code === "confirm_switch_required") {
         // Refresh session so the confirmation checkbox updates to the newly signed-in profile.
-        setConfirmSwitch(false);
+        setConfirmedForProfile(null);
         void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
       }
     },
-    onSuccess: async (res) => {
+    onSuccess: async (res, vars) => {
       clearCapturedClaim();
-      const redeemEpoch = getAuthEpoch();
+      const checkEpoch = getAuthEpoch();
       let sess: AuthSession;
       try {
         const fetched = await getAuthSession();
+        if (getAuthEpoch() !== checkEpoch) {
+          hasIssued.current = false;
+          setIssued(null);
+          setPreview(null);
+          setSessionChanged(true);
+          return;
+        }
         sess = fetched ?? { authMode: "key", authenticated: true, profileId: res.profileId };
       } catch {
-        // If another tab switched or cleared auth while getAuthSession was in flight,
-        // never synthesize a session or reveal the old claim's permanent key.
-        if (getAuthEpoch() !== redeemEpoch) {
+        // If another tab switched or cleared auth while redeemClaim or getAuthSession
+        // was in flight, never synthesize a session or reveal the old claim's key.
+        if (getAuthEpoch() !== vars.startEpoch || getAuthEpoch() !== checkEpoch) {
           hasIssued.current = false;
           setIssued(null);
           setPreview(null);
@@ -256,7 +270,9 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
                       <input
                         type="checkbox"
                         checked={confirmSwitch}
-                        onChange={(e) => setConfirmSwitch(e.target.checked)}
+                        onChange={(e) =>
+                          setConfirmedForProfile(e.target.checked ? activeProfileId : null)
+                        }
                         className="mt-1 size-4 shrink-0"
                       />
                       <span>
@@ -283,7 +299,13 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
                     <button
                       type="button"
                       disabled={redeem.isPending || (!!activeProfileId && !confirmSwitch)}
-                      onClick={() => redeem.mutate()}
+                      onClick={() =>
+                        redeem.mutate({
+                          confirmSwitch,
+                          expectedProfileId: activeProfileId || undefined,
+                          startEpoch: getAuthEpoch(),
+                        })
+                      }
                       className="inline-flex h-10 items-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
                     >
                       {redeem.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}

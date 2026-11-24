@@ -855,3 +855,95 @@ func TestAuthLifecycleConcurrencyAndManagementIndependence(t *testing.T) {
 		t.Fatalf("subsequent write after commit failed: %v", err)
 	}
 }
+
+func TestKeyModeProbeLockingAndPreflightSweep(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("store.Open sweeps abandoned preflight dirs for its volume", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		legacy.Close()
+
+		abandoned := filepath.Join(os.TempDir(), legacyPreflightPrefixFor(dir)+"abandoned")
+		if err := os.MkdirAll(abandoned, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(abandoned) })
+
+		st, err := Open(ctx, dir)
+		if err != nil {
+			t.Fatalf("Open none mode: %v", err)
+		}
+		defer st.Close()
+		if fileExists(abandoned) {
+			t.Fatal("store.Open must sweep leftover preflight temp dir on rollback to none mode")
+		}
+	})
+
+	t.Run("ExistingOnly CLI on legacy DB creates zero temp copies", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		legacy.Close()
+
+		prefix := legacyPreflightPrefixFor(dir)
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey, ExistingOnly: true}); !errors.Is(err, ErrKeyModeUninitialized) {
+			t.Fatalf("ExistingOnly on legacy = %v, want ErrKeyModeUninitialized", err)
+		}
+		for _, base := range []string{dir, os.TempDir()} {
+			entries, err := os.ReadDir(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), prefix) {
+					t.Fatalf("ExistingOnly created unexpected temp copy %s in %s", e.Name(), base)
+				}
+			}
+		}
+	})
+
+	t.Run("live WAL key-mode store coexists safely with ExistingOnly CLI and blocks ZE_AUTH=none", func(t *testing.T) {
+		dir := t.TempDir()
+		st, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		// Perform active writes so -wal and -shm are live while st remains open.
+		if _, _, err := st.CreateInvite(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		// ExistingOnly CLI shares the lock and reads via WAL/SHM coordination without SQLITE_CORRUPT.
+		cliSt, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey, ExistingOnly: true})
+		if err != nil {
+			t.Fatalf("ExistingOnly alongside live key server: %v", err)
+		}
+		profiles, err := cliSt.ListProfiles(ctx)
+		cliSt.Close()
+		if err != nil || len(profiles) != 1 {
+			t.Fatalf("CLI ListProfiles = %+v err=%v", profiles, err)
+		}
+
+		// ZE_AUTH=none fails closed with ErrConvertedStore against the live WAL key-mode DB.
+		if _, err := Open(ctx, dir); !errors.Is(err, ErrConvertedStore) {
+			t.Fatalf("ZE_AUTH=none against live WAL key server = %v, want ErrConvertedStore", err)
+		}
+
+		// A second full key-mode server startup cannot take the exclusive lock while st is open.
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey}); !errors.Is(err, ErrUpgradeInProgress) {
+			t.Fatalf("second live key-mode server = %v, want ErrUpgradeInProgress", err)
+		}
+	})
+
+	t.Run("sweepStalePreflightDirs fails closed on unreadable directory", func(t *testing.T) {
+		notADir := filepath.Join(t.TempDir(), "regular-file")
+		if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := sweepStalePreflightDirs(notADir); err == nil {
+			t.Fatal("expected sweepStalePreflightDirs to fail closed on non-directory ReadDir error")
+		}
+	})
+}

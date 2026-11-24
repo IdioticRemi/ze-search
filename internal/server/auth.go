@@ -185,19 +185,6 @@ func (s *Server) setProfileCookie(w http.ResponseWriter, token string, expires t
 	})
 }
 
-func (s *Server) clearProfileCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     s.profileCookieName(),
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   s.isHTTPS(),
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-		Expires:  time.Unix(0, 0).UTC(),
-	})
-}
-
 func (s *Server) manageCookieName() string {
 	if s.isHTTPS() {
 		return manageCookieHTTPS
@@ -552,10 +539,10 @@ func validClaimKind(kind string) bool {
 
 // POST /api/auth/logout — revokes only the current profile session.
 // Rejects requests with no profile cookie (401) or a mismatched X-Ze-Profile
-// header (409). For active sessions, revocation happens server-side without
-// emitting Set-Cookie Max-Age=-1 so a delayed response can never erase a
-// different profile's cookie set by another tab; expired/dead cookies are still
-// cleared with Set-Cookie Max-Age=-1.
+// header (409). Revocation happens exclusively server-side without emitting
+// Set-Cookie Max-Age=-1 (even for already-expired/revoked cookies) so a delayed
+// logout response from Profile A can never erase Profile B's cookie if another
+// tab switched profiles concurrently.
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
@@ -567,9 +554,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "sign in with your account key")
 		return
 	}
-	activeSession := false
 	if sess, err := s.store.ValidateProfileSession(r.Context(), c.Value); err == nil {
-		activeSession = true
 		if want := strings.TrimSpace(r.Header.Get(profileHeaderName)); want != sess.ProfileID {
 			writeError(w, http.StatusConflict, "profile_mismatch", "your session switched to another profile; reload to continue")
 			return
@@ -578,9 +563,6 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.RevokeProfileSession(r.Context(), c.Value); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not revoke session")
 		return
-	}
-	if !activeSession {
-		s.clearProfileCookie(w)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

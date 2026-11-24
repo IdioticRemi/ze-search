@@ -1231,4 +1231,205 @@ describe("Personal Settings vs /manage boundary", () => {
     await flush();
     expect(container.textContent).not.toContain(newKey);
   });
+
+  test("ClaimPage rejects late getAuthSession response if authEpoch changed while in flight", async () => {
+    const issuedKey = "Z".repeat(43);
+    window.history.replaceState(null, "", "/invite#t=invtok-late-sess");
+    vi.mocked(getAuthSession).mockResolvedValueOnce({ authMode: "key", authenticated: false });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "invite",
+      expiresAt: "2030-01-01T00:00:00Z",
+    });
+    vi.mocked(redeemClaim).mockResolvedValueOnce({
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      accountKey: issuedKey,
+    });
+
+    let resolveLateSession!: (v: {
+      authMode: "key";
+      authenticated: boolean;
+      profileId?: string;
+    }) => void;
+    vi.mocked(getAuthSession).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveLateSession = res;
+        }),
+    );
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="invite" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const createBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Create private profile"),
+    )!;
+    await act(async () => {
+      createBtn.click();
+    });
+    await flush();
+
+    // Another tab switches to Profile B while ClaimPage's getAuthSession() is in flight!
+    await act(async () => {
+      applyAuthSession(
+        qc,
+        {
+          authMode: "key",
+          authenticated: true,
+          profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        },
+        false,
+      );
+    });
+
+    // Now the stale getAuthSession() (captured before the switch) resolves with Profile A!
+    await act(async () => {
+      resolveLateSession({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      });
+    });
+    await flush();
+
+    // Profile A's permanent key MUST NOT be revealed and Profile B MUST remain active!
+    expect(container.textContent).not.toContain(issuedKey);
+    expect(container.textContent).toContain("Session changed");
+    expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+  });
+
+  test("ClaimPage switch confirmation automatically unchecks if active profile changes A -> B", async () => {
+    window.history.replaceState(null, "", "/invite#t=invtok-bind-confirm");
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "invite",
+      expiresAt: "2030-01-01T00:00:00Z",
+      currentProfileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="invite" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    await act(async () => {
+      checkbox.click();
+    });
+    expect(checkbox.checked).toBe(true);
+
+    // Cross-tab switch updates live session to Profile B before the user submits!
+    await act(async () => {
+      qc.setQueryData(authSessionQuery.queryKey, {
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      });
+    });
+    await flush();
+
+    const checkboxAfter = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const submitBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Create private profile"),
+    ) as HTMLButtonElement;
+    expect(checkboxAfter.checked).toBe(false);
+    expect(submitBtn.disabled).toBe(true);
+    expect(container.textContent).toContain("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+  });
+
+  test("rotate-key retries on harmless mid-flight epoch bump (never silently loses key) and never applies stale B over C", async () => {
+    const rotatedKey = "K".repeat(43);
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+
+    let resolveRotate!: (v: { profileId: string; accountKey: string }) => void;
+    vi.mocked(rotateProfileKey).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveRotate = res;
+        }),
+    );
+
+    let resolveFirstCheck!: (v: {
+      authMode: "key";
+      authenticated: boolean;
+      profileId?: string;
+    }) => void;
+    vi.mocked(getAuthSession)
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveFirstCheck = res;
+          }),
+      )
+      .mockResolvedValueOnce({ authMode: "key", authenticated: false });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Replace key"))!
+        .click();
+    });
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Confirm key replacement"))!
+        .click();
+    });
+
+    // Trigger onSuccessAfterEpochChange via an auth reset while rotate-key is in flight.
+    await act(async () => {
+      clearProfileClientState(qc, false);
+      qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+    });
+    await act(async () => {
+      resolveRotate({ profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa", accountKey: rotatedKey });
+    });
+    await flush();
+
+    // Another harmless 401 bumps authEpoch while getAuthSession() attempt #1 is in flight!
+    await act(async () => {
+      clearProfileClientState(qc, false);
+    });
+    // Attempt #1 resolves with a stale different-profile response; because authEpoch changed,
+    // it MUST NOT apply B — it retries and confirms unauthenticated on attempt #2, revealing the key!
+    await act(async () => {
+      resolveFirstCheck({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      });
+    });
+    await flush();
+
+    expect(container.textContent).toContain("Account key replaced");
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      rotatedKey,
+    );
+  });
 });

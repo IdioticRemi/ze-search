@@ -346,9 +346,14 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	hdrA := map[string]string{profileHeaderName: issuedA.ProfileID}
 	hdrB := map[string]string{profileHeaderName: issuedB.ProfileID}
 
-	// Both cookies present: profile logout affects ONLY profile session, leaving management intact!
-	if rec := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieA, mgmtCookie}, hdrA); rec.Code != http.StatusNoContent {
-		t.Fatalf("profile logout with both cookies = %d", rec.Code)
+	// Both cookies present: profile logout affects ONLY profile session, leaving management intact
+	// and emitting zero Set-Cookie deletions so a delayed logout can never clobber another tab's cookie.
+	recLogoutA := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieA, mgmtCookie}, hdrA)
+	if recLogoutA.Code != http.StatusNoContent {
+		t.Fatalf("profile logout with both cookies = %d", recLogoutA.Code)
+	}
+	if len(recLogoutA.Result().Cookies()) != 0 {
+		t.Fatalf("active profile logout must not emit Set-Cookie, got %+v", recLogoutA.Result().Cookies())
 	}
 	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("logged-out profile cookie should fail, got %d", rec.Code)
@@ -835,6 +840,32 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	if recAIB.Code != http.StatusOK || !strings.Contains(recAIB.Body.String(), "Answer-2") {
 		t.Fatalf("Profile B AI stream shared A's cache or failed = %d %s", recAIB.Code, recAIB.Body.String())
 	}
+	// Key mode must NOT expose installation AI model names in stream metadata.
+	if strings.Contains(recAIA.Body.String(), "test-model") {
+		t.Fatalf("key-mode AI stream leaked installation model name in meta:\n%s", recAIA.Body.String())
+	}
+
+	// 3a. Key-mode AI upstream error details must not leak installation model names or internal URLs.
+	errAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"error":{"message":"model internal-secret-model failed at http://10.22.33.44:11434"}}`)
+	}))
+	defer errAI.Close()
+	if rec := env.do("PUT", "/manage/api/ai/config", api.AIConfigInput{
+		Enabled: true, BaseURL: errAI.URL, Model: "internal-secret-model",
+	}, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("update ai config (errAI) = %d", rec.Code)
+	}
+	recAIErr := env.do("GET", "/api/ai/answer?q=upstream+err+detail+check", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "same-origin"})
+	if !strings.Contains(recAIErr.Body.String(), "HTTP 502") {
+		t.Fatalf("expected HTTP 502 error event, got %d %s", recAIErr.Code, recAIErr.Body.String())
+	}
+	for _, leak := range []string{"internal-secret-model", "10.22.33.44"} {
+		if strings.Contains(recAIErr.Body.String(), leak) {
+			t.Fatalf("key-mode AI error leaked %q:\n%s", leak, recAIErr.Body.String())
+		}
+	}
 
 	// 3b. CLI recovery while an AI stream is open terminates the stream and prevents further chunks!
 	firstChunkSent := make(chan struct{})
@@ -858,7 +889,7 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	}))
 	defer liveAI.Close()
 	if rec := env.do("PUT", "/manage/api/ai/config", api.AIConfigInput{
-		Enabled: true, BaseURL: liveAI.URL, Model: "test-model",
+		Enabled: true, BaseURL: liveAI.URL, Model: "test-model", ReadPages: true,
 	}, []*http.Cookie{mCookie}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("update ai config = %d", rec.Code)
 	}
@@ -868,7 +899,8 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 		streamDone <- rec.Body.String()
 	}()
 	<-firstChunkSent
-	if _, _, err := env.st.RecoverProfile(ctx, issuedA.ProfileID); err != nil {
+	recTokA, _, err := env.st.RecoverProfile(ctx, issuedA.ProfileID)
+	if err != nil {
 		t.Fatalf("RecoverProfile mid-stream: %v", err)
 	}
 	close(releaseSecondChunk)
@@ -876,16 +908,61 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	if strings.Contains(streamBody, "AfterRevokeLeak") {
 		t.Fatalf("open AI stream flushed tokens AFTER CLI recovery revoked session:\n%s", streamBody)
 	}
-	// Re-login Profile A via a fresh invite/recovery so step 5 still has a valid cookieA.
-	invA2, _, _ := env.st.CreateInvite(ctx)
-	recA2 := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindInvite, Token: invA2}, nil, nil)
+	// Recover original Profile A using the issued recovery token so steps 3c/4/5 run against A.
+	recA2 := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindRecovery, Token: recTokA}, nil, nil)
+	if recA2.Code != http.StatusOK {
+		t.Fatalf("redeem recovery for Profile A = %d %s", recA2.Code, recA2.Body.String())
+	}
 	var issuedA2 api.IssuedKeyResponse
 	json.Unmarshal(recA2.Body.Bytes(), &issuedA2)
+	if issuedA2.ProfileID != issuedA.ProfileID {
+		t.Fatalf("recovered profile id = %q, want %q", issuedA2.ProfileID, issuedA.ProfileID)
+	}
 	cookieA = findCookie(recA2.Result().Cookies(), profileCookieHTTPS)
 	hdrA = map[string]string{profileHeaderName: issuedA2.ProfileID}
+
+	// 3c. Deep AI stream revoked during source lookup returns 401 and emits zero SSE events.
+	searchStarted := make(chan struct{})
+	releaseSearch := make(chan struct{})
+	blockingStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(searchStarted)
+		<-releaseSearch
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"results":[{"url":"https://example.org/deep","title":"Deep","content":"Deep snippet"}]}`)
+	}))
+	defer blockingStub.Close()
+	blockingSearx, err := searxng.New(searxng.Config{URL: blockingStub.URL, TimeoutMs: 5000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.srv.search.SetInstances([]provider.Instance{{ID: 2, Name: "BlockStub", Type: "searxng", Provider: blockingSearx}})
+	deepResCh := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deepResCh <- env.do("GET", "/api/ai/answer?q=deep+revoke+check&deep=1", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "same-origin"})
+	}()
+	<-searchStarted
+	recTokA2, _, err := env.st.RecoverProfile(ctx, issuedA.ProfileID)
+	if err != nil {
+		t.Fatalf("RecoverProfile before deep meta: %v", err)
+	}
+	close(releaseSearch)
+	deepRec := <-deepResCh
+	if deepRec.Code != http.StatusUnauthorized {
+		t.Fatalf("deep AI stream revoked during aiSources = %d %s, want 401", deepRec.Code, deepRec.Body.String())
+	}
+	if strings.Contains(deepRec.Body.String(), "event: meta") || strings.Contains(deepRec.Body.String(), "event: status") {
+		t.Fatalf("revoked deep AI stream must not emit SSE events:\n%s", deepRec.Body.String())
+	}
+	// Recover Profile A for steps 4-5.
+	recA3 := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindRecovery, Token: recTokA2}, nil, nil)
+	if recA3.Code != http.StatusOK {
+		t.Fatalf("redeem second recovery for Profile A = %d %s", recA3.Code, recA3.Body.String())
+	}
+	cookieA = findCookie(recA3.Result().Cookies(), profileCookieHTTPS)
 	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "secretbang", Name: "Secret", URL: "https://sb.example/?q={q}"}, []*http.Cookie{cookieA}, hdrA)
 
-	// 4. Expired session logout clears dead cookie (204), while missing/mismatched X-Ze-Profile logout returns 409 and keeps B intact.
+	// 4. Expired/revoked session logout returns 204 without Set-Cookie (cannot clobber a newer tab's cookie),
+	// while missing/mismatched X-Ze-Profile logout returns 409 and keeps B intact.
 	missingHdrLogout := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieB}, nil)
 	if missingHdrLogout.Code != http.StatusConflict {
 		t.Fatalf("logout missing X-Ze-Profile = %d, want 409", missingHdrLogout.Code)
@@ -902,8 +979,8 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	if recDeadOut.Code != http.StatusNoContent {
 		t.Fatalf("expired cookie logout = %d, want 204", recDeadOut.Code)
 	}
-	if cleared := findCookie(recDeadOut.Result().Cookies(), profileCookieHTTPS); cleared == nil || cleared.MaxAge >= 0 {
-		t.Fatalf("expected Max-Age=-1 cookie clear on expired logout, got %+v", cleared)
+	if len(recDeadOut.Result().Cookies()) != 0 {
+		t.Fatalf("expired/revoked logout must NOT emit Set-Cookie (could erase newer tab's cookie), got %+v", recDeadOut.Result().Cookies())
 	}
 
 	// 5. Log redaction on DELETE /api/bangs/custom/{trigger} AND failing SearXNG transport error (including private host/port)!

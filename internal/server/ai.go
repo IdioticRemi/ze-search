@@ -113,18 +113,27 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 	scope := s.principalScope(r)
 	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
+		if s.keyMode() && r.Context().Err() == nil && !s.sessionStillValid(r.Context(), r) {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+			return
+		}
 		writeSearchError(w, err)
 		return
 	}
+	if !s.sessionStillValid(ctx, r) {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+		return
+	}
+	valid := func() bool { return s.sessionStillValid(ctx, r) }
 	send := startEvents(w)
 	if len(sources) == 0 {
 		send("error", api.AIAnswerError{Code: "no_results", Message: "There are no results to answer from."})
 		return
 	}
 	if deep {
-		if send("meta", meta) != nil || !s.readPages(ctx, scope, send, in.text, sources) || ctx.Err() != nil {
+		if !valid() || send("meta", meta) != nil || !s.readPages(ctx, scope, valid, send, in.text, sources) || ctx.Err() != nil || !valid() {
 			// Nothing read: the browser keeps its snippet answer.
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && valid() {
 				send("done", struct{}{})
 			}
 			return
@@ -132,7 +141,7 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	if text, ok := s.ai.CachedScoped(scope, in.text, sources); ok {
 		// A deep answer already sent its meta before reading pages.
-		if !s.sessionStillValid(ctx, r) {
+		if !valid() {
 			return
 		}
 		meta.Cached = !deep
@@ -141,7 +150,7 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	streamAnswer(ctx, s.keyMode(), func() bool { return s.sessionStillValid(ctx, r) }, send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
+	streamAnswer(ctx, s.keyMode(), valid, send, meta, !deep, "ai answer failed", func(emit func(string) error) error {
 		return s.ai.AnswerScoped(ctx, scope, in.text, sources, emit)
 	})
 }
@@ -185,7 +194,15 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 	defer cancelStream()
 	sources, meta, err := s.aiSources(ctx, r, in)
 	if err != nil {
+		if s.keyMode() && r.Context().Err() == nil && !s.sessionStillValid(r.Context(), r) {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+			return
+		}
 		writeSearchError(w, err)
+		return
+	}
+	if !s.sessionStillValid(ctx, r) {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
 		return
 	}
 	send := startEvents(w)
@@ -289,7 +306,13 @@ func followUpTurns(msgs []api.AITurn) ([]ai.Message, string) {
 // the first MaxSources results, skipping sites tagged Unreliable. First
 // answers and follow-ups share it so citation numbers can't drift apart.
 func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput) ([]ai.Source, api.AIAnswerMeta, error) {
-	meta := api.AIAnswerMeta{Model: s.ai.Model(), Sources: []api.AISource{}}
+	model := s.ai.Model()
+	if s.keyMode() {
+		// Installation AI configuration (model name, endpoint URL, API key) is
+		// operator-owned in key mode and hidden from personal profiles.
+		model = ""
+	}
+	meta := api.AIAnswerMeta{Model: model, Sources: []api.AISource{}}
 	resp, err := s.runSearch(ctx, r, in)
 	if err != nil {
 		return nil, meta, err
@@ -311,7 +334,10 @@ func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput)
 // readPages reads the first pages.MaxPages https sources and attaches the
 // passages it found to them. It sends the two "status" events and reports
 // whether any page was read. Unread sources keep their snippets.
-func (s *Server) readPages(ctx context.Context, scope string, send sendEvent, question string, sources []ai.Source) bool {
+func (s *Server) readPages(ctx context.Context, scope string, valid func() bool, send sendEvent, question string, sources []ai.Source) bool {
+	if ctx.Err() != nil || (valid != nil && !valid()) {
+		return false
+	}
 	var idx []int
 	var urls []string
 	for i, src := range sources {
@@ -334,6 +360,9 @@ func (s *Server) readPages(ctx context.Context, scope string, send sendEvent, qu
 				read = append(read, idx[k]+1)
 			}
 		}
+	}
+	if ctx.Err() != nil || (valid != nil && !valid()) {
+		return false
 	}
 	return send("status", api.AIAnswerStatus{Read: read}) == nil && len(read) > 0
 }
@@ -410,6 +439,11 @@ func classifyAIError(err error, keyMode bool) (code, msg string) {
 	case errors.As(err, &st) && st.Code == 429:
 		return "ai_rate_limited", "The AI endpoint is rate limiting requests. Try again later."
 	case errors.As(err, &st):
+		if keyMode {
+			// Upstream error bodies can echo installation model names or internal
+			// endpoint URLs; hide raw details from personal profiles in key mode.
+			return "ai_status", fmt.Sprintf("The AI endpoint returned HTTP %d.", st.Code)
+		}
 		return "ai_status", statusMessage(st)
 	case errors.Is(err, secrets.ErrDecrypt), errors.Is(err, secrets.ErrNoKey):
 		if keyMode {
