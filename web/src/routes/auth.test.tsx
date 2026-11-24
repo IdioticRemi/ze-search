@@ -747,6 +747,35 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
   });
 
+  test("AccessPage broadcasts when the exchange response is lost, but not on an API refusal", async () => {
+    window.history.replaceState(null, "", "/access#k=secretkey&q=cats");
+    vi.mocked(exchangeAccessKey).mockRejectedValueOnce(new ApiError(401, "invalid_key", "nope"));
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <AccessPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(localStorage.getItem("ze.auth.ping")).toBeNull();
+    await act(async () => root.unmount());
+
+    // Set-Cookie may have landed before the body was lost.
+    root = createRoot(container);
+    window.history.replaceState(null, "", "/access#k=secretkey&q=cats");
+    vi.mocked(exchangeAccessKey).mockRejectedValueOnce(new TypeError("network error"));
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <AccessPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
+  });
+
   test("AccessPage tells other tabs to drop the old profile when the follow-up session check fails", async () => {
     window.history.replaceState(null, "", "/access#k=secretkey&q=cats");
     vi.mocked(exchangeAccessKey).mockResolvedValueOnce({

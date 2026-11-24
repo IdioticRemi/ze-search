@@ -923,6 +923,17 @@ func TestKeyModeProbeLockingAndPreflightSweep(t *testing.T) {
 		if !fileExists(other) {
 			t.Fatal("another volume's preflight copy in the shared temp dir must not be swept")
 		}
+		// The same directory spelled as a relative path must be recognised too.
+		if err := os.MkdirAll(mine, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(tmp)
+		if err := sweepStalePreflightDirs("."); err != nil {
+			t.Fatal(err)
+		}
+		if !fileExists(other) {
+			t.Fatal("a relative ZE_DATA_DIR naming the shared temp dir must not sweep other volumes' copies")
+		}
 	})
 
 	t.Run("store.Open replays a hot rollback journal left by a DELETE-mode crash", func(t *testing.T) {

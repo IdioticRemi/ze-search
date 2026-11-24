@@ -1,4 +1,15 @@
 import { useState } from "react";
+import { getActiveProfileHeader } from "../lib/api";
+
+// Bound to the active profile (key mode) so a stale tab's icon loads are refused.
+function faviconURL(host: string, cachedOnly: boolean | undefined): string {
+  const params = new URLSearchParams();
+  if (cachedOnly) params.set("cached", "1");
+  const profile = getActiveProfileHeader();
+  if (profile) params.set("_p", profile);
+  const qs = params.toString();
+  return `/fav/${encodeURIComponent(host)}${qs ? `?${qs}` : ""}`;
+}
 
 // Stable, muted hue per host so initials badges are distinguishable.
 function hue(host: string): number {
@@ -39,7 +50,7 @@ export function Favicon({
       {state !== "ok" && letter}
       {enabled && state !== "failed" && (
         <img
-          src={`/fav/${encodeURIComponent(host)}${cachedOnly ? "?cached=1" : ""}`}
+          src={faviconURL(host, cachedOnly)}
           alt=""
           width={16}
           height={16}

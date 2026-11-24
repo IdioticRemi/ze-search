@@ -481,6 +481,15 @@ func (s *Server) handleOpenSearch(w http.ResponseWriter, _ *http.Request) {
 // GET /fav/{host}
 func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	scope := s.principalScope(r)
+	if s.keyMode() {
+		// A delayed icon load from another profile's results must not fetch
+		// under the profile another tab switched to.
+		if want := strings.TrimSpace(r.URL.Query().Get("_p")); want != "" && want != scope {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
+		}
+	}
 	get, missTTL := s.favicon.GetScoped, "private, max-age=3600"
 	if s.keyMode() {
 		missTTL = "no-store"

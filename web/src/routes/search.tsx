@@ -88,13 +88,17 @@ export function SearchPage() {
   );
   useEffect(() => {
     const qs = new URLSearchParams(window.location.search);
+    const bound = qs.get("_p")?.trim();
     if (qs.has("_p")) {
       qs.delete("_p");
       const next = qs.toString();
       const target = next
         ? `/search?${next}${window.location.hash}`
         : `/search${window.location.hash}`;
-      window.history.replaceState(window.history.state, "", target);
+      // Move the binding into history state in the same step, so a reload
+      // before the session loads still carries it (boot prefetch sends it as _p).
+      const state = window.history.state as Record<string, unknown> | null;
+      window.history.replaceState(bound ? { ...state, zeProfile: bound } : state, "", target);
     }
   }, []);
   // A history entry remembers the profile that created it: Back/Forward can

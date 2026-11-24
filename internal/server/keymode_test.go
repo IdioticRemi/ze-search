@@ -449,6 +449,11 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if rec := env.do("GET", "/api/search?q=cats&_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusConflict {
 		t.Fatalf("/api/search _p mismatch = %d, want 409", rec.Code)
 	}
+	// A stale tab's favicon load bound to B is refused under A's cookie before any fetch
+	// (an SSRF-blocked host, so a regression can never reach the network).
+	if rec := env.do("GET", "/fav/127.0.0.1?_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("/fav _p mismatch = %d %q, want 404 no-store", rec.Code, rec.Header().Get("Cache-Control"))
+	}
 
 	// Cross-site GET navigations rejected on /api/search, /api/rates, /fav/{host}, /img, /suggest, and /search!
 	for _, p := range []string{"/api/search?q=cats", "/api/rates", "/fav/example.com"} {

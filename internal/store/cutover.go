@@ -129,6 +129,17 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
+// sameDir reports whether a and b name the same directory, including through
+// relative paths, symlinks or junctions.
+func sameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
+}
+
 func legacyPreflightPrefixFor(dataDir string) string {
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {
@@ -175,7 +186,7 @@ func sweepStalePreflightDirs(dataDir string) error {
 		return nil
 	}
 	tmp := os.TempDir()
-	sharedTmp := tmp != "" && filepath.Clean(tmp) == filepath.Clean(dataDir)
+	sharedTmp := tmp != "" && sameDir(tmp, dataDir)
 	dataPrefix := legacyPreflightTempPrefix
 	if sharedTmp {
 		// ZE_DATA_DIR is the shared temp dir: other volumes' copies live here too.

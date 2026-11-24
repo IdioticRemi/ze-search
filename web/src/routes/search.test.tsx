@@ -2882,3 +2882,17 @@ test("signing in as Profile B from a signed-out Profile A entry goes home instea
     window.history.replaceState(null, "", "/");
   }
 });
+
+test("stripping _p moves the profile binding into history state before the session loads", async () => {
+  window.history.replaceState(null, "", "/search?q=cats&_p=prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+  qc.removeQueries({ queryKey: authSessionQuery.queryKey });
+  try {
+    await render();
+    expect(window.location.search).toBe("?q=cats");
+    expect((window.history.state as { zeProfile?: string } | null)?.zeProfile).toBe(
+      "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
+});

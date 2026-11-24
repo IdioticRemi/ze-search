@@ -97,6 +97,9 @@ export function AccessPage() {
       })
       .catch((err: unknown) => {
         clearCapturedAccess();
+        // A dropped connection can lose the body after Set-Cookie already
+        // landed: tell other tabs to recheck. An API refusal set no cookie.
+        if (!(err instanceof ApiError) || err.status === 0) clearProfileClientState(qc, true);
         setState({
           kind: "error",
           message:
@@ -127,6 +130,7 @@ export function AccessPage() {
       clearProfileClientState(qc, true);
       await finishAuthenticated(captured.q, res.profileId);
     } catch (err) {
+      if (!(err instanceof ApiError) || err.status === 0) clearProfileClientState(qc, true);
       setSwitching(false);
       setState({
         kind: "error",
