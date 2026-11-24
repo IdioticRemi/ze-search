@@ -139,14 +139,14 @@ func legacyPreflightPrefixFor(dataDir string) string {
 }
 
 // sweepStalePreflightDirs cleans all leftover legacy preflight temp copies
-// belonging strictly to dataDir (in both dataDir and os.TempDir()) with no age
-// floor, returning an error if any removal fails so a plaintext copy can never
+// belonging to dataDir with no age floor: every preflight dir inside dataDir
+// (whatever path it was hashed from, so remounting the volume elsewhere still
+// finds it), and only this dataDir's prefix in the shared os.TempDir(), returning an error if any removal fails so a plaintext copy can never
 // survive cutover silently. Safe to call under either the exclusive key-mode
 // startup lock or the shared none-mode lock (no exclusive legacy preflight can
 // be active concurrently).
 func sweepStalePreflightDirs(dataDir string) error {
-	prefix := legacyPreflightPrefixFor(dataDir)
-	cleanDir := func(base string) error {
+	cleanDir := func(base, prefix string) error {
 		if base == "" {
 			return nil
 		}
@@ -174,11 +174,11 @@ func sweepStalePreflightDirs(dataDir string) error {
 		}
 		return nil
 	}
-	if err := cleanDir(dataDir); err != nil {
+	if err := cleanDir(dataDir, legacyPreflightTempPrefix); err != nil {
 		return err
 	}
 	if tmp := os.TempDir(); tmp != "" && filepath.Clean(tmp) != filepath.Clean(dataDir) {
-		if err := cleanDir(tmp); err != nil {
+		if err := cleanDir(tmp, legacyPreflightPrefixFor(dataDir)); err != nil {
 			return err
 		}
 	}

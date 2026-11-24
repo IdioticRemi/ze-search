@@ -467,6 +467,17 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if rec := env.do("GET", "/suggest?q=!priv", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `["!priv",[]]` {
 		t.Fatalf("cross-site GET /suggest leaked suggestions: %d %s", rec.Code, rec.Body.String())
 	}
+	// A stale tab still bound to another profile gets nothing from A's cookie; the matching header works.
+	callsBeforeSug := env.prov.calls
+	if rec := env.do("GET", "/suggest?q=!priv", nil, []*http.Cookie{cookieA}, hdrB); strings.TrimSpace(rec.Body.String()) != `["!priv",[]]` {
+		t.Fatalf("/suggest with mismatched X-Ze-Profile = %s, want empty", rec.Body.String())
+	}
+	if rec := env.do("GET", "/suggest?q=stale+tab+text", nil, []*http.Cookie{cookieA}, hdrB); strings.TrimSpace(rec.Body.String()) != `["stale tab text",[]]` || env.prov.calls != callsBeforeSug {
+		t.Fatalf("/suggest with mismatched X-Ze-Profile went upstream: %s (calls %d→%d)", rec.Body.String(), callsBeforeSug, env.prov.calls)
+	}
+	if rec := env.do("GET", "/suggest?q=!priv", nil, []*http.Cookie{cookieA}, hdrA); !strings.HasPrefix(rec.Body.String(), `["!priv",["!priv"`) {
+		t.Fatalf("/suggest with matching X-Ze-Profile = %s, want A's bang", rec.Body.String())
+	}
 	// Restore prefsA (with ArticlePaywallCheck enabled) for the paywall test below.
 	env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieA}, hdrA)
 

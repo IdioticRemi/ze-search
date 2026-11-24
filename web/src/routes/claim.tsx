@@ -166,6 +166,15 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
         setPreview(null);
         setKeyHidden({ reason, profileId: res.profileId });
         setSessionChanged(true);
+        // Redemption already set the claimed profile's cookie: drop cached profile
+        // state here and in other tabs, and re-read the session.
+        selfResetting.current = true;
+        try {
+          clearProfileClientState(qc, true);
+        } finally {
+          selfResetting.current = false;
+        }
+        void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
       };
       // An epoch bump alone is not proof of a cross-tab switch: our own session
       // refetch noticing the new cookie bumps it too. Reveal the key only once the

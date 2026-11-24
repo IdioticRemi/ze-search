@@ -2842,3 +2842,43 @@ test("a Profile A entry seen as Profile B drops its _p-bound boot prefetch", asy
   // Otherwise B's next deliberate search for "cats" would adopt it and fail.
   expect(window.__zeBoot).toBeUndefined();
 });
+
+test("signing in as Profile B from a signed-out Profile A entry goes home instead of resuming A's search", async () => {
+  mocks.params = { q: "profile-a-signed-out-query" };
+  window.history.replaceState(null, "", "/search?q=profile-a-signed-out-query");
+  mocks.historyState = { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" };
+  qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+  try {
+    await render();
+    const input = container.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "K".repeat(43),
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input.closest("form")!.requestSubmit();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(fetchSpy).toHaveBeenCalledWith("/api/auth/login", expect.anything());
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: "/", replace: true });
+    expect(fetchSearch).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+    window.history.replaceState(null, "", "/");
+  }
+});

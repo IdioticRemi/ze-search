@@ -870,6 +870,18 @@ func TestKeyModeProbeLockingAndPreflightSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(abandoned) })
+		// A copy left in the volume while it was mounted at another path carries
+		// that path's hash; it is still plaintext on this volume and must go.
+		remounted := filepath.Join(dir, legacyPreflightPrefixFor(filepath.Join(dir, "old-mount"))+"copy")
+		if err := os.MkdirAll(remounted, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Another volume's copy in the shared temp dir is not ours to remove.
+		otherVolume := filepath.Join(os.TempDir(), legacyPreflightPrefixFor(t.TempDir())+"other")
+		if err := os.MkdirAll(otherVolume, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(otherVolume) })
 
 		st, err := Open(ctx, dir)
 		if err != nil {
@@ -878,6 +890,12 @@ func TestKeyModeProbeLockingAndPreflightSweep(t *testing.T) {
 		defer st.Close()
 		if fileExists(abandoned) {
 			t.Fatal("store.Open must sweep leftover preflight temp dir on rollback to none mode")
+		}
+		if fileExists(remounted) {
+			t.Fatal("store.Open must sweep a preflight copy left in the volume under another mount path")
+		}
+		if !fileExists(otherVolume) {
+			t.Fatal("store.Open must not sweep another volume's preflight copy from the shared temp dir")
 		}
 	})
 

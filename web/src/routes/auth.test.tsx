@@ -901,6 +901,8 @@ describe("Personal Settings vs /manage boundary", () => {
 
     expect(container.textContent).not.toContain(issuedKey);
     expect(container.querySelector("#ze-issued-key")).toBeNull();
+    // The cookie already changed: other tabs are told to drop cached profile state.
+    expect(localStorage.getItem("ze.auth.ping")).not.toBeNull();
     // The browser may still be signed in to the claimed profile: offer self-service first.
     expect(container.textContent).toContain("Couldn't confirm your session");
     expect(container.textContent).toContain("replace its key in Settings → Account");
