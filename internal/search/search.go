@@ -124,6 +124,9 @@ type Request struct {
 	HomeArea    *api.HomeArea
 	NearMe      bool
 	LensDomains []string
+	// HideInstanceNames reports failures by provider type: instance names are
+	// installation configuration that personal profiles must not see.
+	HideInstanceNames bool
 }
 
 func (s *Service) acquireScope(ctx context.Context, scope string) (func(), error) {
@@ -296,7 +299,11 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, e
 		if o.err != nil {
 			lastErr = o.err
 			slog.Warn("provider failed", "provider_id", in.ID, "reason", describe(o.err))
-			out.Degraded = append(out.Degraded, api.Degraded{Provider: in.Name, Reason: describe(o.err)})
+			name := in.Name
+			if r.HideInstanceNames {
+				name = in.Type
+			}
+			out.Degraded = append(out.Degraded, api.Degraded{Provider: name, Reason: describe(o.err)})
 			continue
 		}
 		answered++

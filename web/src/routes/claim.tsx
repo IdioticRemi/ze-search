@@ -76,6 +76,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const [confirmedForProfile, setConfirmedForProfile] = useState<string | null>(null);
   const [issued, setIssued] = useState<IssuedKeyResponse | null>(null);
   const [sessionChanged, setSessionChanged] = useState(false);
+  const [keyHidden, setKeyHidden] = useState(false);
   const selfResetting = useRef(false);
   const hasIssued = useRef(false);
   const { session } = useAuthSession();
@@ -154,51 +155,51 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
     },
     onSuccess: async (res, vars) => {
       clearCapturedClaim();
-      const checkEpoch = getAuthEpoch();
-      let sess: AuthSession;
-      try {
-        const fetched = await getAuthSession();
-        if (getAuthEpoch() !== checkEpoch) {
-          hasIssued.current = false;
-          setIssued(null);
-          setPreview(null);
-          setSessionChanged(true);
-          return;
-        }
-        sess = fetched ?? { authMode: "key", authenticated: true, profileId: res.profileId };
-      } catch {
-        // If another tab switched or cleared auth while redeemClaim or getAuthSession
-        // was in flight, never synthesize a session or reveal the old claim's key.
-        if (getAuthEpoch() !== vars.startEpoch || getAuthEpoch() !== checkEpoch) {
-          hasIssued.current = false;
-          setIssued(null);
-          setPreview(null);
-          setSessionChanged(true);
-          return;
-        }
-        // Transient network error with no concurrent profile switch: synthesize
-        // local session state so IssuedKeyCard stays visible for the user to save.
-        sess = { authMode: "key", authenticated: true, profileId: res.profileId };
-      }
-      if (!sess.authenticated || sess.profileId !== res.profileId) {
+      const hideKey = () => {
         hasIssued.current = false;
         setIssued(null);
         setPreview(null);
+        setKeyHidden(true);
         setSessionChanged(true);
+      };
+      // An epoch bump alone is not proof of a cross-tab switch: our own session
+      // refetch noticing the new cookie bumps it too. Reveal the key only once the
+      // live server session is confirmed as the claimed profile, retrying on churn.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const checkEpoch = getAuthEpoch();
+        let sess: AuthSession;
+        try {
+          sess = await getAuthSession();
+        } catch {
+          // Offline and auth changed meanwhile: nothing proves this tab is still ours.
+          if (getAuthEpoch() !== vars.startEpoch) {
+            hideKey();
+            return;
+          }
+          // Transient network error with no concurrent auth change: keep the key
+          // visible for the user to save.
+          sess = { authMode: "key", authenticated: true, profileId: res.profileId };
+        }
+        if (getAuthEpoch() !== checkEpoch) continue;
+        if (!sess.authenticated || sess.profileId !== res.profileId) {
+          hideKey();
+          return;
+        }
+        // Suppress our own callback strictly around the synchronous reset calls
+        // (zero awaits inside), with a single cross-tab broadcast via applyAuthSession.
+        selfResetting.current = true;
+        try {
+          clearProfileClientState(qc, false);
+          applyAuthSession(qc, sess, true);
+        } finally {
+          selfResetting.current = false;
+        }
+        hasIssued.current = true;
+        setSessionChanged(false);
+        setIssued(res);
         return;
       }
-      // Suppress our own callback strictly around the synchronous reset calls
-      // (zero awaits inside), with a single cross-tab broadcast via applyAuthSession.
-      selfResetting.current = true;
-      try {
-        clearProfileClientState(qc, false);
-        applyAuthSession(qc, sess, true);
-      } finally {
-        selfResetting.current = false;
-      }
-      hasIssued.current = true;
-      setSessionChanged(false);
-      setIssued(res);
+      hideKey();
     },
   });
 
@@ -215,6 +216,12 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
             <p className="text-sm text-muted">
               This browser&apos;s session was signed out or switched in another tab.
             </p>
+            {keyHidden && (
+              <p role="alert" className="text-sm text-danger">
+                This link was used, but its account key could not be shown safely. Ask the server
+                operator for a recovery link.
+              </p>
+            )}
             <Link
               to="/"
               onClick={clearCapturedClaim}

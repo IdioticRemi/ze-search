@@ -197,7 +197,7 @@ Open **Settings → Browser setup** for copyable URLs.
    - **Browser installation paths:**
      - **Helium / Chromium / Chrome / Edge / Brave (desktop):** Add a custom search engine under `chrome://settings/searchEngines` (**Site search → Add**) with either the cookie-backed template (`https://search.example.com/search?q=%s`) or the private fragment template (`https://search.example.com/access#k=<account-key>&q=%s`). Automatic OpenSearch discovery always uses the credential-free `/search?q=%s` template.
      - **Waterfox / Firefox (desktop & Android):** Built-in OpenSearch discovery (`/opensearch.xml`) installs the credential-free cookie-backed template. For a private fragment template (`https://search.example.com/access#k=<account-key>&q=%s`), use custom search engine settings (Android **Settings → Search → Add search engine**, or desktop custom search engine / keyword bookmark where supported by your browser version; test once with a query containing `+` and `&` after installing).
-   - **Warning:** Anyone with a copy of the private template can sign in to your profile, and browsers may sync search engines across devices. Signing out clears your cookie, but searching again with a still-installed private template signs you back in until you delete the search engine in browser settings or replace your account key under **Settings → Account**.
+   - **Warning:** Anyone with a copy of the private template can sign in to your profile, and browsers may sync search engines across devices. Signing out ends this browser's session, but searching again with a still-installed private template signs you back in until you delete the search engine in browser settings or replace your account key under **Settings → Account**.
 
 ---
 

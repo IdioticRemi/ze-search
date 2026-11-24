@@ -19,6 +19,7 @@ import {
   parsePastedClaimInput,
   safeReturnPath,
   setPendingRotatedKey,
+  setRotatedKeyLost,
   useAuthCoordinator,
   useProfileMutation,
 } from "../lib/auth";
@@ -121,6 +122,7 @@ beforeEach(() => {
   clearCapturedAccess();
   clearCapturedClaim();
   setPendingRotatedKey(null);
+  setRotatedKeyLost(false);
   setActiveProfileHeader(null);
   window.__zeBoot = undefined;
   localStorage.clear();
@@ -240,7 +242,7 @@ describe("/claim one-time redemption", () => {
       profileId: "prf_owner111111111111111111111",
       accountKey: issuedKey,
     });
-    vi.mocked(getAuthSession).mockResolvedValueOnce({
+    vi.mocked(getAuthSession).mockResolvedValue({
       authMode: "key",
       authenticated: true,
       profileId: "prf_owner111111111111111111111",
@@ -783,6 +785,64 @@ describe("Personal Settings vs /manage boundary", () => {
     });
   });
 
+  test("ClaimPage still reveals the key after a harmless epoch bump once the live session confirms the claimed profile", async () => {
+    const issuedKey = "H".repeat(43);
+    window.history.replaceState(null, "", "/claim#t=claimtok-harmless-bump");
+    vi.mocked(getAuthSession).mockResolvedValueOnce({ authMode: "key", authenticated: false });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "owner_claim",
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      expiresAt: "2026-11-24T00:00:00Z",
+    });
+    vi.mocked(redeemClaim).mockResolvedValueOnce({
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      accountKey: issuedKey,
+    });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="owner_claim" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    let resolveFirst!: (v: { authMode: "key"; authenticated: boolean; profileId?: string }) => void;
+    vi.mocked(getAuthSession)
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveFirst = res;
+          }),
+      )
+      .mockResolvedValue({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      });
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Claim profile"))!
+        .click();
+    });
+    await flush();
+    // A focus refetch in this tab notices the new cookie and bumps the epoch.
+    await act(async () => {
+      clearProfileClientState(qc, false);
+      resolveFirst({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      });
+    });
+    await flush();
+
+    expect(container.textContent).not.toContain("Session changed");
+    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
+      issuedKey,
+    );
+  });
+
   test("ClaimPage refuses to synthesize Profile A key when another tab switches during failed follow-up session check", async () => {
     const issuedKey = "S".repeat(43);
     window.history.replaceState(null, "", "/claim#t=claimtok-race-fail");
@@ -831,6 +891,7 @@ describe("Personal Settings vs /manage boundary", () => {
 
     expect(container.textContent).toContain("Session changed");
     expect(container.textContent).not.toContain(issuedKey);
+    expect(container.textContent).toContain("Ask the server operator for a recovery link");
   });
 
   test("key rotation preserves one-time replacement key even if concurrent session refresh observes revoked session and unmounts Settings", async () => {
@@ -952,6 +1013,60 @@ describe("Personal Settings vs /manage boundary", () => {
     // Profile A's rotated key MUST NEVER appear, and Profile B's session is applied!
     expect(container.textContent).not.toContain(rotatedKey);
     expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    // ...but the user is told the key was hidden and how to recover.
+    expect(container.textContent).toContain("so the new key was not shown");
+  });
+
+  test("hidden rotation key still shows the recovery notice after Settings unmounted to the sign-in gate", async () => {
+    const rotatedKey = "R".repeat(43);
+    setActiveProfileHeader("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    let resolveRotate!: (v: { profileId: string; accountKey: string }) => void;
+    vi.mocked(rotateProfileKey).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveRotate = res;
+        }),
+    );
+    vi.mocked(getAuthSession).mockRejectedValue(new Error("offline"));
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Replace key"))!
+        .click();
+    });
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Confirm key replacement"))!
+        .click();
+    });
+    // A background refresh observes the revoked session and unmounts AccountSection.
+    await act(async () => {
+      clearProfileClientState(qc, false);
+      qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+    });
+    await flush();
+    expect(container.textContent).toContain("Private search profiles");
+
+    await act(async () => {
+      resolveRotate({ profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa", accountKey: rotatedKey });
+    });
+    await flush();
+
+    expect(container.textContent).not.toContain(rotatedKey);
+    expect(container.textContent).toContain("so the new key was not shown");
   });
 
   test("fetchSearch aborts instead of falling back to Profile B when __zeBoot carries _p=prf_A", async () => {
@@ -1250,12 +1365,19 @@ describe("Personal Settings vs /manage boundary", () => {
       authenticated: boolean;
       profileId?: string;
     }) => void;
-    vi.mocked(getAuthSession).mockImplementationOnce(
-      () =>
-        new Promise((res) => {
-          resolveLateSession = res;
-        }),
-    );
+    vi.mocked(getAuthSession)
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveLateSession = res;
+          }),
+      )
+      // The retry asks the live server, which now reports Profile B.
+      .mockResolvedValue({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      });
 
     await act(async () => {
       root.render(

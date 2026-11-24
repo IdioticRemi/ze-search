@@ -145,7 +145,8 @@ func (s *Server) handleAIAnswer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		meta.Cached = !deep
-		if (deep || send("meta", meta) == nil) && send("delta", api.AIAnswerDelta{Text: text}) == nil {
+		// Re-check between events: the session can be revoked while meta flushes.
+		if (deep || send("meta", meta) == nil) && valid() && send("delta", api.AIAnswerDelta{Text: text}) == nil && valid() {
 			send("done", struct{}{})
 		}
 		return

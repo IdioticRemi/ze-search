@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -877,6 +878,55 @@ func TestKeyModeProbeLockingAndPreflightSweep(t *testing.T) {
 		defer st.Close()
 		if fileExists(abandoned) {
 			t.Fatal("store.Open must sweep leftover preflight temp dir on rollback to none mode")
+		}
+	})
+
+	t.Run("store.Open replays a hot rollback journal left by a DELETE-mode crash", func(t *testing.T) {
+		srcDir := t.TempDir()
+		legacy := open(t, srcDir)
+		if _, err := legacy.db.ExecContext(ctx, `PRAGMA journal_mode = DELETE`); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+		raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(srcDir, dbFilename)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		conn, err := raw.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		// A tiny page cache forces dirty pages to spill into the main file, which
+		// makes the copied -journal genuinely hot (it must be rolled back).
+		for _, q := range []string{`PRAGMA cache_size = 1`, `BEGIN IMMEDIATE`} {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 200 {
+			if _, err := conn.ExecContext(ctx, `INSERT INTO bangs (user_id, trigger, name, url) VALUES (1, ?, ?, 'https://u.example/?q={q}')`,
+				"uncommitted"+strconv.Itoa(i), strings.Repeat("x", 500)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hotDir := t.TempDir()
+		for _, f := range []string{dbFilename, dbFilename + "-journal"} {
+			if err := copyFile(filepath.Join(srcDir, f), filepath.Join(hotDir, f)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+
+		st, err := Open(ctx, hotDir)
+		if err != nil {
+			t.Fatalf("ZE_AUTH=none Open with hot rollback journal: %v", err)
+		}
+		defer st.Close()
+		var n int
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM bangs WHERE trigger LIKE 'uncommitted%'`).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("hot journal not rolled back: count=%d err=%v", n, err)
 		}
 	})
 

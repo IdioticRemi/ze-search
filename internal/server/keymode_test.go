@@ -47,6 +47,7 @@ type keyModeEnv struct {
 	now       *time.Time
 	origin    string
 	logBuf    *bytes.Buffer
+	onFlush   func() // when set, do() calls it after every flushed response chunk
 }
 
 type countingPaywallGetter struct {
@@ -158,8 +159,24 @@ func (e *keyModeEnv) do(method, target string, body any, cookies []*http.Cookie,
 		req.AddCookie(c)
 	}
 	rec := httptest.NewRecorder()
+	if e.onFlush != nil {
+		e.h.ServeHTTP(&flushHookRecorder{ResponseRecorder: rec, onFlush: e.onFlush}, req)
+		return rec
+	}
 	e.h.ServeHTTP(rec, req)
 	return rec
+}
+
+// flushHookRecorder runs onFlush after each flushed SSE event so tests can
+// revoke a session between two events deterministically.
+type flushHookRecorder struct {
+	*httptest.ResponseRecorder
+	onFlush func()
+}
+
+func (f *flushHookRecorder) Flush() {
+	f.ResponseRecorder.Flush()
+	f.onFlush()
 }
 
 func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
@@ -393,7 +410,7 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "priv", Name: "Private", URL: "https://private-a.example/?q={q}"}, []*http.Cookie{cookieA}, hdrA)
 	prefsA := store.NewMemberPrefs()
 	prefsA.ArticlePaywallCheck = api.ArticlePaywallCheckWebAndNews
-	prefsA.HomeArea = &api.HomeArea{Label: "SecretTownA", Lat: 50.123, Lon: 4.567, CountryCode: "be"}
+	prefsA.HomeArea = &api.HomeArea{Label: "SecretTownA", Lat: 50.12345, Lon: 4.56789, CountryCode: "be"}
 	env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieA}, hdrA)
 
 	// Profile B cannot read, modify, or delete Profile A's guessed IDs!
@@ -560,7 +577,7 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	for _, secret := range []string{
 		testKeyModeMaster, issuedA.AccountKey, issuedB.AccountKey, mgmtKey,
 		cookieA.Value, cookieB.Value, mgmtCookie.Value,
-		"SecretTownA", "50.123", "4.567", "sharedquery", "private-a.example", "SecretLens",
+		"SecretTownA", "50.12345", "4.56789", "sharedquery", "private-a.example", "SecretLens",
 	} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("canary %q leaked into server logs:\n%s", secret, logs)
@@ -844,6 +861,29 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	if strings.Contains(recAIA.Body.String(), "test-model") {
 		t.Fatalf("key-mode AI stream leaked installation model name in meta:\n%s", recAIA.Body.String())
 	}
+	// A cached answer must not stream once the session is revoked after meta is flushed.
+	invC, _, _ := env.st.CreateInvite(ctx)
+	recC := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: secrets.ClaimKindInvite, Token: invC}, nil, nil)
+	var issuedC api.IssuedKeyResponse
+	json.Unmarshal(recC.Body.Bytes(), &issuedC)
+	cookieC := findCookie(recC.Result().Cookies(), profileCookieHTTPS)
+	sameOrigin := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	if rec := env.do("GET", "/api/ai/answer?q=cached+revoke+check", nil, []*http.Cookie{cookieC}, sameOrigin); !strings.Contains(rec.Body.String(), "event: done") {
+		t.Fatalf("warm AI cache for C = %d %s", rec.Code, rec.Body.String())
+	}
+	var revokeOnce sync.Once
+	env.onFlush = func() {
+		revokeOnce.Do(func() {
+			if _, _, err := env.st.RecoverProfile(ctx, issuedC.ProfileID); err != nil {
+				t.Errorf("RecoverProfile during cached stream: %v", err)
+			}
+		})
+	}
+	recCached := env.do("GET", "/api/ai/answer?q=cached+revoke+check", nil, []*http.Cookie{cookieC}, sameOrigin)
+	env.onFlush = nil
+	if body := recCached.Body.String(); !strings.Contains(body, "event: meta") || strings.Contains(body, "event: delta") || strings.Contains(body, "event: done") {
+		t.Fatalf("cached AI answer streamed after session revocation:\n%s", body)
+	}
 
 	// 3a. Key-mode AI upstream error details must not leak installation model names or internal URLs.
 	errAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -992,8 +1032,15 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.srv.search.SetInstances([]provider.Instance{{ID: 99, Name: "SecretProviderName", Type: "searxng", Provider: deadSearx}})
-	_ = env.do("GET", "/api/search?q=topsecretquerycanary", nil, []*http.Cookie{cookieA}, nil)
+	env.srv.search.SetInstances([]provider.Instance{
+		{ID: 1, Name: "Fake", Type: "fake", Provider: env.prov},
+		{ID: 99, Name: "SecretProviderName", Type: "searxng", Provider: deadSearx},
+	})
+	// A partial failure reports the provider type, never the operator-chosen instance name.
+	recPartial := env.do("GET", "/api/search?q=topsecretquerycanary", nil, []*http.Cookie{cookieA}, nil)
+	if recPartial.Code != http.StatusOK || strings.Contains(recPartial.Body.String(), "SecretProviderName") || !strings.Contains(recPartial.Body.String(), `"provider":"searxng"`) {
+		t.Fatalf("partial search failure must name the provider type only = %d %s", recPartial.Code, recPartial.Body.String())
+	}
 
 	logs := env.logBuf.String()
 	for _, canary := range []string{"secretbang", "private-searx-path", "127.0.0.1:1", "topsecretquerycanary", "SecretProviderName"} {

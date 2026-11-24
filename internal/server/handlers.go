@@ -242,6 +242,8 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		HomeArea:    prefs.HomeArea,
 		NearMe:      near,
 		LensDomains: lensDomains,
+
+		HideInstanceNames: s.keyMode(),
 	})
 	if err != nil {
 		return nil, policy, err

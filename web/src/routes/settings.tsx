@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
-import { AccountSection } from "../components/account-section";
+import { AccountSection, RotatedKeyLostNotice } from "../components/account-section";
 import { AISection } from "../components/ai-section";
 import { RotatedKeyScreen, SignInGate } from "../components/auth-views";
 import { BackLink } from "../components/chrome";
@@ -114,10 +114,20 @@ export function SettingsPage() {
     return <div className="min-h-dvh" />;
   }
   if (keyMode && !authenticated) {
-    return <SignInGate returnTo="/settings" />;
+    return (
+      <>
+        <RotatedKeyLostNotice />
+        <SignInGate returnTo="/settings" />
+      </>
+    );
   }
   // Key by profileId so switching profiles remounts the page and discards any local drafts.
-  return <AuthenticatedSettingsPage key={session?.profileId ?? "none"} keyMode={keyMode} />;
+  return (
+    <>
+      {keyMode && <RotatedKeyLostNotice />}
+      <AuthenticatedSettingsPage key={session?.profileId ?? "none"} keyMode={keyMode} />
+    </>
+  );
 }
 
 function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
@@ -712,9 +722,9 @@ function BrowserSection({ keyMode }: { keyMode: boolean }) {
                 <span>
                   <strong>Treat a private template as a saved credential.</strong> Anyone with it
                   can sign in to your profile, and your browser may sync search engines across
-                  devices. Signing out clears your cookie, but searching again with an installed
-                  private template will sign you back in until you remove the search engine from
-                  your browser settings (or replace your account key).
+                  devices. Signing out ends this browser's session, but searching again with an
+                  installed private template will sign you back in until you remove the search
+                  engine from your browser settings (or replace your account key).
                 </span>
               </p>
               <div>

@@ -214,8 +214,17 @@ func probeStoreMetaSafe(ctx context.Context, path string, hasExclusiveLock bool)
 	hasWAL := fileExists(path + "-wal")
 	hasSHM := fileExists(path + "-shm")
 	hasJournal := fileExists(path + "-journal")
-	if hasExclusiveLock || (!hasWAL && !hasSHM && !hasJournal) {
+	if !hasWAL && !hasSHM && !hasJournal {
 		return probeStoreMetaImmutable(ctx, path)
+	}
+	if hasExclusiveLock {
+		meta, exists, err := probeStoreMetaImmutable(ctx, path)
+		if err == nil || !hasWAL {
+			return meta, exists, err
+		}
+		// immutable=1 ignores the WAL, so a crash mid-checkpoint can leave the
+		// main file unreadable on its own. No writer can be live under the
+		// exclusive lock, so read through the WAL instead of failing every restart.
 	}
 	db, err := openSQLiteReadOnly(ctx, path)
 	if err != nil {
@@ -397,6 +406,13 @@ func checkNotConverted(ctx context.Context, dataDir string) error {
 		// Shared lock is held by Open(): uses immutable=1 when no sidecars exist
 		// and normal WAL/SHM read-only locking when a live key-mode server is running.
 		meta, exists, err := probeStoreMetaSafe(ctx, dbPath, false)
+		if err != nil && fileExists(dbPath+"-journal") && !fileExists(dbPath+"-wal") {
+			// A hot rollback journal (crash of a DELETE-mode legacy store) can only be
+			// replayed by a writer, so the read-only probe fails with
+			// SQLITE_READONLY_ROLLBACK. Key-mode stores always run in WAL mode, so
+			// read the marker from the main file and let openSQLite replay the journal.
+			meta, exists, err = probeStoreMetaImmutable(ctx, dbPath)
+		}
 		if err != nil {
 			return err
 		}

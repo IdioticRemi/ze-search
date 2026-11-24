@@ -64,7 +64,28 @@ const rotatedKeyListeners = new Set<() => void>();
 
 export function setPendingRotatedKey(issued: IssuedKeyResponse | null) {
   pendingRotatedKey = issued;
+  if (issued) rotatedKeyLost = false;
   for (const fn of rotatedKeyListeners) fn();
+}
+
+// Set when a key rotation succeeded but its key had to be hidden (the session
+// could not be confirmed). Lives above the auth gate, like pendingRotatedKey,
+// so the recovery notice survives Settings unmounting to the sign-in gate.
+let rotatedKeyLost = false;
+
+export function setRotatedKeyLost(lost: boolean) {
+  rotatedKeyLost = lost;
+  for (const fn of rotatedKeyListeners) fn();
+}
+
+export function useRotatedKeyLost(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      rotatedKeyListeners.add(cb);
+      return () => rotatedKeyListeners.delete(cb);
+    },
+    () => rotatedKeyLost,
+  );
 }
 
 export function usePendingRotatedKey(): IssuedKeyResponse | null {

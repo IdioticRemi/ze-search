@@ -414,3 +414,8 @@ mode while preserving `ZE_AUTH=none` for unconverted single-owner volumes.
   an already signed-in profile, and redirects to `/search?q=…` so bangs resolve.
   Stale tabs are guarded both client-side (cross-tab pings, bfcache checks,
   stream aborts) and server-side (`X-Ze-Profile` precondition returning 409).
+- **Logout revokes server-side and never deletes the cookie:** All tabs share
+  one `__Host-ze_profile` cookie, so a delayed logout's `Set-Cookie` deletion
+  could erase the cookie another tab just set for a different profile. The
+  revoked cookie stays until it expires and only earns 401s; don't restore the
+  `Max-Age=-1` clear.

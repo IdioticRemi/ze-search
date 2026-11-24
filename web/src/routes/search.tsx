@@ -9,7 +9,7 @@ import { VERTICALS, supportsLens, type VerticalId } from "../lib/verticals";
 import { LensEmpty, SearchAllSites } from "../components/lens-state";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Clock, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
@@ -97,18 +97,37 @@ export function SearchPage() {
       window.history.replaceState(window.history.state, "", target);
     }
   }, []);
+  // A history entry remembers the profile that created it: Back/Forward can
+  // remount this page after a cross-tab switch, and must not replay the query.
+  const entryProfile = useRouterState({ select: (s) => s.location.state.zeProfile });
+  const owner = entryProfile ?? ownerProfile;
   // Bind this search route to the first authenticated key-mode profile that owns
   // it so a cross-tab switch to Profile B never silently replays Profile A's query.
-  if (keyMode && authenticated && session?.profileId && ownerProfile === null) {
+  if (keyMode && authenticated && session?.profileId && owner === null) {
     setOwnerProfile(session.profileId);
   }
+  const sessionProfile = session?.profileId;
+  useEffect(() => {
+    if (
+      !keyMode ||
+      !authenticated ||
+      !sessionProfile ||
+      (owner ?? sessionProfile) !== sessionProfile
+    ) {
+      return;
+    }
+    const state = window.history.state as Record<string, unknown> | null;
+    if (state?.zeProfile !== sessionProfile) {
+      window.history.replaceState({ ...state, zeProfile: sessionProfile }, "");
+    }
+  });
   if (authPending && !session) {
     return <div className="min-h-dvh" />;
   }
   if (keyMode && !authenticated) {
     return <SignInGate returnTo={`${window.location.pathname}${window.location.search}`} />;
   }
-  if (ownerProfile && keyMode && session?.profileId !== ownerProfile) {
+  if (owner && keyMode && session?.profileId !== owner) {
     return (
       <div className="safe-area-x flex min-h-dvh flex-col items-center justify-center py-12">
         <div className="w-full max-w-[28rem] space-y-4 rounded-2xl border border-line bg-surface p-6">

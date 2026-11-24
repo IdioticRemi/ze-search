@@ -43,7 +43,11 @@ const mocks = vi.hoisted(() => ({
     lens?: string;
   },
   navigate: vi.fn(),
-  historyState: {} as { zeViewer?: boolean; zeVideoLimit?: { key: string; count: number } },
+  historyState: {} as {
+    zeViewer?: boolean;
+    zeVideoLimit?: { key: string; count: number };
+    zeProfile?: string;
+  },
 }));
 vi.mock("../router", () => ({ searchRoute: { useSearch: () => mocks.params } }));
 vi.mock("../lib/instant", async (original) => ({
@@ -149,6 +153,7 @@ beforeEach(() => {
     .mockReturnValue(new Promise(() => {}));
   vi.mocked(checkPaywalls).mockReset().mockResolvedValue({ restricted: [] });
   mocks.historyState = {};
+  window.history.replaceState(null, "");
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(authSessionQuery.queryKey, { authMode: "none", authenticated: true });
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
@@ -2785,4 +2790,37 @@ test("open /search tab never replays Profile A's query under Profile B after a c
   expect(container.textContent).toContain("Session changed");
   expect(container.textContent).not.toContain("Hit A");
   expect(fetchSearch).not.toHaveBeenCalled();
+});
+
+test("Back to a /search entry created by Profile A never replays its query under Profile B", async () => {
+  mocks.params = { q: "profile-a-history-query" };
+  qc.setQueryData(authSessionQuery.queryKey, {
+    authMode: "key",
+    authenticated: true,
+    profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  await render();
+  // Mounting under A stamps the current history entry with its owner.
+  expect((window.history.state as { zeProfile?: string } | null)?.zeProfile).toBe(
+    "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  );
+  await act(async () => root.unmount());
+
+  // Another tab switched to Profile B; Back remounts the page on A's entry.
+  root = createRoot(container);
+  qc.clear();
+  vi.mocked(fetchSearch).mockClear();
+  qc.setQueryData(authSessionQuery.queryKey, {
+    authMode: "key",
+    authenticated: true,
+    profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  });
+  mocks.historyState = { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" };
+  await render();
+
+  expect(container.textContent).toContain("Session changed");
+  expect(fetchSearch).not.toHaveBeenCalled();
+  expect((window.history.state as { zeProfile?: string } | null)?.zeProfile).toBe(
+    "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  );
 });

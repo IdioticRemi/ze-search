@@ -16,7 +16,9 @@ import {
   authSessionQuery,
   clearProfileClientState,
   setPendingRotatedKey,
+  setRotatedKeyLost,
   useAuthSession,
+  useRotatedKeyLost,
   useProfileMutation,
 } from "../lib/auth";
 import { PrivacyLimitsNote } from "./auth-views";
@@ -28,7 +30,6 @@ export function AccountSection() {
   const { session } = useAuthSession();
   const [copiedId, setCopiedId] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
-  const [rotateHiddenNotice, setRotateHiddenNotice] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteWord, setDeleteWord] = useState("");
 
@@ -52,7 +53,6 @@ export function AccountSection() {
     mutationFn: rotateProfileKey,
     onSuccess: (issued) => {
       setConfirmRotate(false);
-      setRotateHiddenNotice(false);
       // Store the one-time key above the auth gate so switching tabs to a
       // password manager (which refetches session -> unauthenticated) never
       // unmounts or destroys the key display before the user saves it.
@@ -74,7 +74,7 @@ export function AccountSection() {
           sess = await getAuthSession();
         } catch {
           setConfirmRotate(false);
-          setRotateHiddenNotice(true);
+          setRotatedKeyLost(true);
           return;
         }
         if (getAuthEpoch() !== checkEpoch) {
@@ -82,14 +82,15 @@ export function AccountSection() {
         }
         if (sess.authenticated && sess.profileId && sess.profileId !== issued.profileId) {
           applyAuthSession(qc, sess, false);
+          setRotatedKeyLost(true);
           return;
         }
         const active = getActiveProfileHeader();
         if (active && active !== issued.profileId) {
+          setRotatedKeyLost(true);
           return;
         }
         setConfirmRotate(false);
-        setRotateHiddenNotice(false);
         setPendingRotatedKey(issued);
         clearProfileClientState(qc, true);
         qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
@@ -98,7 +99,7 @@ export function AccountSection() {
       // Still unable to confirm after 3 checks: fail closed (never risk leaking
       // the key into another profile) and tell the user recovery is needed.
       setConfirmRotate(false);
-      setRotateHiddenNotice(true);
+      setRotatedKeyLost(true);
     },
   });
 
@@ -205,12 +206,6 @@ export function AccountSection() {
             </button>
           )}
         </div>
-        {rotateHiddenNotice && (
-          <p role="alert" className="mt-3 text-sm text-danger">
-            Your account key was replaced, but this tab could not confirm your session safely. Ask
-            the server operator for a recovery link if you do not have the new key.
-          </p>
-        )}
         {confirmRotate && (
           <div className="mt-3 space-y-3 rounded-xl border border-warn/40 bg-warn/8 p-3.5 text-sm">
             <p className="flex items-start gap-2 text-fg-soft">
@@ -324,5 +319,36 @@ export function AccountSection() {
         <PrivacyLimitsNote />
       </div>
     </Section>
+  );
+}
+
+/**
+ * Shown by the Settings route (above the auth gate) when a key rotation
+ * succeeded but its new key had to stay hidden.
+ */
+export function RotatedKeyLostNotice() {
+  const lost = useRotatedKeyLost();
+  if (!lost) return null;
+  return (
+    <div className="safe-area-x pt-4">
+      <div
+        role="alert"
+        className="mx-auto flex max-w-[44rem] items-start gap-3 rounded-xl border border-danger/40 bg-danger/5 p-3.5 text-sm text-danger"
+      >
+        <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+        <p className="min-w-0 flex-1">
+          An account key was replaced, but this tab switched profiles or could not confirm the
+          session, so the new key was not shown. Ask the server operator for a recovery link for
+          that profile.
+        </p>
+        <button
+          type="button"
+          onClick={() => setRotatedKeyLost(false)}
+          className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-muted hover:bg-raised hover:text-fg pointer-coarse:min-h-11"
+        >
+          Dismiss
+        </button>
+      </div>
+    </div>
   );
 }

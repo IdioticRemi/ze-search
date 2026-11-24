@@ -127,5 +127,8 @@ declare module "@tanstack/react-router" {
     zeViewer?: boolean;
     /** Revealed video rows for this history entry, before scroll restoration. */
     zeVideoLimit?: { key: string; count: number };
+    /** Key-mode profile that owns this /search entry (non-secret handle), so
+     *  Back/Forward after a profile switch never replays its query. */
+    zeProfile?: string;
   }
 }
