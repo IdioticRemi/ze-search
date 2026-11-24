@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { Lens, LensInput } from "../gen/api";
-import { ApiError, createLens, deleteLens, updateLens } from "../lib/api";
+import { ApiError, createLens, deleteLens, getAuthEpoch, updateLens } from "../lib/api";
 import { invalidateResults } from "../lib/ai";
 import { lensesQuery } from "../lib/queries";
 import { Section } from "./settings-section";
@@ -37,8 +37,12 @@ export function LensesSection() {
   const save = useMutation({
     mutationFn: ({ id, input }: { id: number | null; input: LensInput; starter?: boolean }) =>
       id === null ? createLens(input) : updateLens(id, input),
-    onMutate: () => setNotice(""),
-    onSuccess: (_data, { starter }) => {
+    onMutate: () => {
+      setNotice("");
+      return { epoch: getAuthEpoch() };
+    },
+    onSuccess: (_data, { starter }, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
       if (!starter) {
         setEditing(null);
         setName("");
@@ -53,8 +57,10 @@ export function LensesSection() {
     onMutate: () => {
       save.reset();
       setNotice("");
+      return { epoch: getAuthEpoch() };
     },
-    onSuccess: (_data, id) => {
+    onSuccess: (_data, id, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
       if (editing === id) {
         setEditing(null);
         setName("");

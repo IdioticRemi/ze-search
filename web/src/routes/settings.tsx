@@ -28,7 +28,13 @@ import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
 import { Section } from "../components/settings-section";
 import type { DomainAction } from "../gen/api";
-import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
+import {
+  ApiError,
+  createDomainRule,
+  deleteDomainRule,
+  getAuthEpoch,
+  listDomainRules,
+} from "../lib/api";
 import {
   authSessionQuery,
   setPendingRotatedKey,
@@ -481,13 +487,29 @@ function DomainsSection() {
   };
   const add = useMutation({
     mutationFn: createDomainRule,
-    onSuccess: () => {
+    onMutate: () => ({ epoch: getAuthEpoch() }),
+    onSuccess: (_data, _vars, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
       setDomain("");
       invalidate();
     },
   });
-  const remove = useMutation({ mutationFn: deleteDomainRule, onSuccess: invalidate });
-  const change = useMutation({ mutationFn: createDomainRule, onSuccess: invalidate });
+  const remove = useMutation({
+    mutationFn: deleteDomainRule,
+    onMutate: () => ({ epoch: getAuthEpoch() }),
+    onSuccess: (_data, _vars, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+      invalidate();
+    },
+  });
+  const change = useMutation({
+    mutationFn: createDomainRule,
+    onMutate: () => ({ epoch: getAuthEpoch() }),
+    onSuccess: (_data, _vars, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+      invalidate();
+    },
+  });
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();

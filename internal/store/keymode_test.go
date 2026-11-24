@@ -345,8 +345,9 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey, LegacySecretKey: "legacy-key-16-chars!!"}); !errors.Is(err, ErrUpgradeInProgress) {
 			t.Fatalf("cutover with live none-mode store = %v, want ErrUpgradeInProgress", err)
 		}
-		// Checkpoint and remove WAL so we can assert read-only preflight does NOT create -wal/-shm.
-		_, _ = legacy.db.ExecContext(ctx, `PRAGMA journal_mode(DELETE)`)
+		// Checkpoint WAL cleanly (still in journal_mode=WAL!) and remove sidecars
+		// so we test that read-only preflight on a WAL-mode DB does NOT recreate -wal/-shm.
+		_, _ = legacy.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 		legacy.Close()
 		_ = removeSQLiteSidecars(filepath.Join(dir, dbFilename))
 
@@ -367,6 +368,31 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		}
 		if fileExists(filepath.Join(dir, dbFilename+"-wal")) || fileExists(filepath.Join(dir, dbFilename+"-shm")) {
 			t.Fatal("failed preflight created WAL/SHM sidecars!")
+		}
+	})
+
+	t.Run("legacy volume without tag tables and with pretty-printed provider JSON migrates cleanly", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		// Drop tag tables to simulate an older pre-dismissals legacy schema, and
+		// insert a provider row with pretty-printed JSON config.
+		if _, err := legacy.db.ExecContext(ctx, `DROP TABLE domain_tag_dismissals; DROP TABLE domain_tags;`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := legacy.db.ExecContext(ctx,
+			`INSERT INTO provider_instances (type, name, config, secrets, enabled, position) VALUES ('searxng', 'Pretty', '{ "url": "http://127.0.0.1:9999" }', '{}', 1, 0)`); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+
+		st, boot, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey})
+		if err != nil || !boot.MigratedFromLegacy {
+			t.Fatalf("legacy pre-tags migration failed: err=%v boot=%+v", err, boot)
+		}
+		defer st.Close()
+		provs, err := st.ProviderInstances(ctx)
+		if err != nil || len(provs) != 1 || provs[0].Name != "Pretty" {
+			t.Fatalf("migrated providers = %+v err=%v", provs, err)
 		}
 	})
 }
@@ -535,6 +561,17 @@ func TestAuthLifecycleConcurrencyAndManagementIndependence(t *testing.T) {
 	}
 	if reInvited.UserID <= recRes.UserID {
 		t.Fatalf("expected strictly monotonic user_id > %d after deleting last profile, got %d", recRes.UserID, reInvited.UserID)
+	}
+
+	// Session-bound rotation and deletion must fail if CLI recovery revoked the session first.
+	if _, _, err := st.RecoverProfile(ctx, reInvited.ProfileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.RotateProfileKeyForSession(ctx, reInvited.SessionToken); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("RotateProfileKeyForSession after recovery = %v, want ErrInvalidCredential", err)
+	}
+	if err := st.DeleteProfileForSession(ctx, reInvited.SessionToken); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("DeleteProfileForSession after recovery = %v, want ErrInvalidCredential", err)
 	}
 
 	// Verify immediateTx.Commit handles failed commit without poisoning the pool.

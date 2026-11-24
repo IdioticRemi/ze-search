@@ -342,8 +342,11 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if rec := env.do("GET", "/manage/api/ai/config", nil, []*http.Cookie{mgmtCookie}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("mgmt GET ai config = %d %s", rec.Code, rec.Body.String())
 	}
+	hdrA := map[string]string{profileHeaderName: issuedA.ProfileID}
+	hdrB := map[string]string{profileHeaderName: issuedB.ProfileID}
+
 	// Both cookies present: profile logout affects ONLY profile session, leaving management intact!
-	if rec := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusNoContent {
+	if rec := env.do("POST", "/api/auth/logout", nil, []*http.Cookie{cookieA, mgmtCookie}, hdrA); rec.Code != http.StatusNoContent {
 		t.Fatalf("profile logout with both cookies = %d", rec.Code)
 	}
 	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusUnauthorized {
@@ -368,35 +371,39 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	}
 
 	// 5. Profile A vs Profile B isolation: objects, guessed IDs, bangs, same-query search cache, paywall handles, stale-tab guard!
+	// Profile mutation without X-Ze-Profile precondition must be rejected with 409!
+	if rec := env.do("POST", "/api/domain-rules", api.DomainRuleInput{Domain: "blocked.org", Action: api.DomainActionBlock}, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("profile mutation missing X-Ze-Profile = %d, want 409", rec.Code)
+	}
 	// Profile A creates a domain rule, lens, custom bang, and enables article paywall check.
-	recRuleA := env.do("POST", "/api/domain-rules", api.DomainRuleInput{Domain: "blocked.org", Action: api.DomainActionBlock}, []*http.Cookie{cookieA}, nil)
+	recRuleA := env.do("POST", "/api/domain-rules", api.DomainRuleInput{Domain: "blocked.org", Action: api.DomainActionBlock}, []*http.Cookie{cookieA}, hdrA)
 	var ruleA api.DomainRule
 	json.Unmarshal(recRuleA.Body.Bytes(), &ruleA)
 
-	recLensA := env.do("POST", "/api/lenses", api.LensInput{Name: "SecretLens", Domains: []string{"a.example.com"}}, []*http.Cookie{cookieA}, nil)
+	recLensA := env.do("POST", "/api/lenses", api.LensInput{Name: "SecretLens", Domains: []string{"a.example.com"}}, []*http.Cookie{cookieA}, hdrA)
 	var lensA api.Lens
 	json.Unmarshal(recLensA.Body.Bytes(), &lensA)
 
-	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "priv", Name: "Private", URL: "https://private-a.example/?q={q}"}, []*http.Cookie{cookieA}, nil)
+	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "priv", Name: "Private", URL: "https://private-a.example/?q={q}"}, []*http.Cookie{cookieA}, hdrA)
 	prefsA := store.NewMemberPrefs()
 	prefsA.ArticlePaywallCheck = api.ArticlePaywallCheckWebAndNews
 	prefsA.HomeArea = &api.HomeArea{Label: "SecretTownA", Lat: 50.123, Lon: 4.567, CountryCode: "be"}
-	env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieA}, nil)
+	env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieA}, hdrA)
 
 	// Profile B cannot read, modify, or delete Profile A's guessed IDs!
-	if rec := env.do("DELETE", fmt.Sprintf("/api/domain-rules/%d", ruleA.ID), nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusNotFound {
+	if rec := env.do("DELETE", fmt.Sprintf("/api/domain-rules/%d", ruleA.ID), nil, []*http.Cookie{cookieB}, hdrB); rec.Code != http.StatusNotFound {
 		t.Fatalf("B deleted A's domain rule: %d", rec.Code)
 	}
-	if rec := env.do("PUT", fmt.Sprintf("/api/lenses/%d", lensA.ID), api.LensInput{Name: "Hijack", Domains: []string{"evil.com"}}, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusNotFound {
+	if rec := env.do("PUT", fmt.Sprintf("/api/lenses/%d", lensA.ID), api.LensInput{Name: "Hijack", Domains: []string{"evil.com"}}, []*http.Cookie{cookieB}, hdrB); rec.Code != http.StatusNotFound {
 		t.Fatalf("B updated A's lens: %d", rec.Code)
 	}
-	if rec := env.do("DELETE", fmt.Sprintf("/api/lenses/%d", lensA.ID), nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusNotFound {
+	if rec := env.do("DELETE", fmt.Sprintf("/api/lenses/%d", lensA.ID), nil, []*http.Cookie{cookieB}, hdrB); rec.Code != http.StatusNotFound {
 		t.Fatalf("B deleted A's lens: %d", rec.Code)
 	}
 	if rec := env.do("GET", fmt.Sprintf("/api/search?q=cats&lens=%d", lensA.ID), nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("B used A's lens: %d", rec.Code)
 	}
-	if rec := env.do("DELETE", "/api/bangs/custom/priv", nil, []*http.Cookie{cookieB}, nil); rec.Code != http.StatusNotFound {
+	if rec := env.do("DELETE", "/api/bangs/custom/priv", nil, []*http.Cookie{cookieB}, hdrB); rec.Code != http.StatusNotFound {
 		t.Fatalf("B deleted A's bang: %d", rec.Code)
 	}
 	// Profile B's /search?q=!priv+test does NOT resolve Profile A's custom bang!
@@ -406,6 +413,13 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	// Profile A's /search?q=!priv+test DOES redirect.
 	if rec := env.do("GET", "/search?q=!priv+test", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://private-a.example/?q=test" {
 		t.Fatalf("A bang redirect = %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Cross-site GET navigations to /api/search, /api/rates, /fav/{host} rejected with 403 in key mode!
+	for _, p := range []string{"/api/search?q=cats", "/api/rates", "/fav/example.com"} {
+		if rec := env.do("GET", p, nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusForbidden {
+			t.Fatalf("cross-site GET %s = %d, want 403", p, rec.Code)
+		}
 	}
 
 	// Same-query search: Profile A has blocked.org blocked & paywall handles attached; Profile B sees both results and CANNOT use Profile A's paywall handles!
@@ -435,8 +449,8 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	// Enable paywall checks for B and try to submit A's paywall handle -> must be ignored (0 fetches).
 	prefsB := store.NewMemberPrefs()
 	prefsB.ArticlePaywallCheck = api.ArticlePaywallCheckWebAndNews
-	env.do("PUT", "/api/prefs", prefsB, []*http.Cookie{cookieB}, nil)
-	recPwB := env.do("POST", "/api/paywall-checks", api.PaywallChecksRequest{Handles: []string{handleA}}, []*http.Cookie{cookieB}, nil)
+	env.do("PUT", "/api/prefs", prefsB, []*http.Cookie{cookieB}, hdrB)
+	recPwB := env.do("POST", "/api/paywall-checks", api.PaywallChecksRequest{Handles: []string{handleA}}, []*http.Cookie{cookieB}, hdrB)
 	var pwRespB api.PaywallChecksResponse
 	json.Unmarshal(recPwB.Body.Bytes(), &pwRespB)
 	if len(pwRespB.Restricted) != 0 || env.pwFetcher.calls != 0 {
@@ -570,9 +584,10 @@ func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
 	json.Unmarshal(recRedeem.Body.Bytes(), &issued)
 	pCookie := findCookie(recRedeem.Result().Cookies(), profileCookieHTTPS)
 
+	hdr := map[string]string{profileHeaderName: issued.ProfileID}
 	prefs := store.NewMemberPrefs()
 	prefs.HomeArea = &api.HomeArea{Label: "LifecycleCity", Lat: 51.0, Lon: 3.7, CountryCode: "be"}
-	if rec := env.do("PUT", "/api/prefs", prefs, []*http.Cookie{pCookie}, nil); rec.Code != http.StatusOK {
+	if rec := env.do("PUT", "/api/prefs", prefs, []*http.Cookie{pCookie}, hdr); rec.Code != http.StatusOK {
 		t.Fatalf("put prefs = %d", rec.Code)
 	}
 
@@ -616,7 +631,7 @@ func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
 	}
 
 	// Rotate key via HTTP: old cookie & old key revoked, new key re-logs in and still decrypts saved prefs.
-	recRot := env.do("POST", "/api/auth/rotate-key", nil, []*http.Cookie{pCookie}, nil)
+	recRot := env.do("POST", "/api/auth/rotate-key", nil, []*http.Cookie{pCookie}, hdr)
 	if recRot.Code != http.StatusOK {
 		t.Fatalf("rotate-key = %d %s", recRot.Code, recRot.Body.String())
 	}
@@ -663,7 +678,7 @@ func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
 	}
 
 	// Delete the last remaining profile via HTTP: profile gone, management session stays valid.
-	if rec := env.do("DELETE", "/api/auth/profile", nil, []*http.Cookie{pCookie3}, nil); rec.Code != http.StatusNoContent {
+	if rec := env.do("DELETE", "/api/auth/profile", nil, []*http.Cookie{pCookie3}, hdr); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete profile = %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := env.do("GET", "/api/prefs", nil, []*http.Cookie{pCookie3}, nil); rec.Code != http.StatusUnauthorized {
@@ -699,8 +714,10 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 		t.Fatalf("Profile A failed to load own imgproxy URL: got %d", rec.Code)
 	}
 
+	hdrA := map[string]string{profileHeaderName: issuedA.ProfileID}
+
 	// 2. /suggest with prefs.Suggestions=false returns empty list even for custom bangs!
-	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "secretbang", Name: "Secret", URL: "https://sb.example/?q={q}"}, []*http.Cookie{cookieA}, nil)
+	env.do("PUT", "/api/bangs/custom", api.BangInput{Trigger: "secretbang", Name: "Secret", URL: "https://sb.example/?q={q}"}, []*http.Cookie{cookieA}, hdrA)
 	recSugOff := env.do("GET", "/suggest?q=!secret", nil, []*http.Cookie{cookieA}, nil)
 	if recSugOff.Code != http.StatusOK || strings.TrimSpace(recSugOff.Body.String()) != `["!secret",[]]` {
 		t.Fatalf("suggest with Suggestions=false leaked bang: %s", recSugOff.Body.String())
@@ -756,11 +773,11 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 		t.Fatalf("expected Max-Age=-1 cookie clear on expired logout, got %+v", cleared)
 	}
 
-	// 5. Log redaction on DELETE /api/bangs/custom/{trigger} AND failing SearXNG transport error!
-	if rec := env.do("DELETE", "/api/bangs/custom/secretbang", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusNoContent {
+	// 5. Log redaction on DELETE /api/bangs/custom/{trigger} AND failing SearXNG transport error (including private host/port)!
+	if rec := env.do("DELETE", "/api/bangs/custom/secretbang", nil, []*http.Cookie{cookieA}, hdrA); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete custom bang = %d", rec.Code)
 	}
-	// Configure a dead SearXNG URL so transport fails with *url.Error.
+	// Configure a dead SearXNG URL so transport fails with *url.Error / net.OpError.
 	deadSearx, err := searxng.New(searxng.Config{URL: "http://127.0.0.1:1/private-searx-path", TimeoutMs: 1000})
 	if err != nil {
 		t.Fatal(err)
@@ -769,7 +786,7 @@ func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	_ = env.do("GET", "/api/search?q=topsecretquerycanary", nil, []*http.Cookie{cookieA}, nil)
 
 	logs := env.logBuf.String()
-	for _, canary := range []string{"secretbang", "private-searx-path", "topsecretquerycanary", "SecretProviderName"} {
+	for _, canary := range []string{"secretbang", "private-searx-path", "127.0.0.1:1", "topsecretquerycanary", "SecretProviderName"} {
 		if strings.Contains(logs, canary) {
 			t.Errorf("canary %q leaked into server logs:\n%s", canary, logs)
 		}

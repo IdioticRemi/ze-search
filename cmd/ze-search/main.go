@@ -137,8 +137,8 @@ func run() error {
 	// and the listener is bound. Ordinary restarts emit no credential or claim.
 	printBootstrapHandoff(os.Stdout, cfg, boot)
 	if cfg.Auth == config.AuthKey && (boot == nil || !boot.Initialized) {
-		if unclaimed, err := st.HasUnclaimedOwnerWithoutClaim(ctx); err == nil && unclaimed {
-			slog.Warn("initial owner profile is unclaimed with no active claim; run `ze-search accounts list` and `ze-search accounts recover <profile-id>`")
+		if unclaimed, err := st.HasUnclaimedOwner(ctx); err == nil && unclaimed {
+			slog.Warn("initial owner profile is still unclaimed; if you missed the initial claim link, run `ze-search accounts list` and `ze-search accounts recover <profile-id>`")
 		}
 	}
 

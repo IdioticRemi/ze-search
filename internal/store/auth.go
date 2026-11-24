@@ -285,10 +285,10 @@ func (s *Store) AccessExchangeWithKey(ctx context.Context, rawKey, currentSessio
 	}, nil
 }
 
-// HasUnclaimedOwnerWithoutClaim reports whether the initial owner profile has
-// never been claimed and has no live owner_claim token (e.g. if initial
-// bootstrap output was lost or expired before redemption).
-func (s *Store) HasUnclaimedOwnerWithoutClaim(ctx context.Context) (bool, error) {
+// HasUnclaimedOwner reports whether the initial owner profile is still
+// unclaimed (key_verifier IS NULL), e.g. if initial startup failed before
+// printing the claim link or the link expired before redemption.
+func (s *Store) HasUnclaimedOwner(ctx context.Context) (bool, error) {
 	if s.keyring == nil {
 		return false, nil
 	}
@@ -297,11 +297,7 @@ func (s *Store) HasUnclaimedOwnerWithoutClaim(ctx context.Context) (bool, error)
 		SELECT COUNT(*)
 		FROM profiles p
 		JOIN store_meta m ON m.key = ? AND m.value = p.profile_id
-		WHERE p.key_verifier IS NULL
-		  AND NOT EXISTS (
-			SELECT 1 FROM claims c
-			WHERE c.user_id = p.user_id AND c.expires_at > ?
-		  )`, metaOwnerProfileID, s.now().UTC().Unix()).Scan(&unclaimed)
+		WHERE p.key_verifier IS NULL`, metaOwnerProfileID).Scan(&unclaimed)
 	if err != nil {
 		return false, err
 	}
@@ -401,6 +397,96 @@ func (s *Store) RevokeProfileSession(ctx context.Context, rawToken string) error
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM profile_sessions WHERE verifier = ?`, verifier); err != nil {
 		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// RotateProfileKeyForSession atomically re-validates the initiating session
+// inside BEGIN IMMEDIATE before replacing the profile's permanent account key
+// and revoking all sessions and pending claims. This ensures an in-flight HTTP
+// rotation can never undo a concurrent CLI recovery.
+func (s *Store) RotateProfileKeyForSession(ctx context.Context, rawSessionToken string) (newKey, profileID string, err error) {
+	if s.keyring == nil || !secrets.ValidBearerKey(rawSessionToken) {
+		return "", "", ErrInvalidCredential
+	}
+	newKey, err = secrets.GenerateBearerKey()
+	if err != nil {
+		return "", "", err
+	}
+	sessVerifier := s.keyring.ProfileSessionVerifier(rawSessionToken)
+	newVerifier := s.keyring.ProfileKeyVerifier(newKey)
+	now := s.now().UTC().Unix()
+
+	tx, err := s.beginImmediate(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+
+	var userID int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT s.user_id, p.profile_id
+		FROM profile_sessions s
+		JOIN profiles p ON p.user_id = s.user_id
+		WHERE s.verifier = ? AND s.expires_at > ?`, sessVerifier, now).
+		Scan(&userID, &profileID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrInvalidCredential
+	}
+	if err != nil {
+		return "", "", err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE profiles SET key_verifier = ?, updated_at = ? WHERE user_id = ?`, newVerifier, now, userID)
+	if err != nil {
+		return "", "", err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", "", ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM profile_sessions WHERE user_id = ?`, userID); err != nil {
+		return "", "", err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM claims WHERE user_id = ?`, userID); err != nil {
+		return "", "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", "", err
+	}
+	return newKey, profileID, nil
+}
+
+// DeleteProfileForSession atomically re-validates the initiating session inside
+// BEGIN IMMEDIATE before permanently deleting the profile, preventing an
+// in-flight request from deleting a profile whose session was just revoked.
+func (s *Store) DeleteProfileForSession(ctx context.Context, rawSessionToken string) error {
+	if s.keyring == nil || !secrets.ValidBearerKey(rawSessionToken) {
+		return ErrInvalidCredential
+	}
+	sessVerifier := s.keyring.ProfileSessionVerifier(rawSessionToken)
+	now := s.now().UTC().Unix()
+
+	tx, err := s.beginImmediate(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var userID int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT user_id FROM profile_sessions WHERE verifier = ? AND expires_at > ?`, sessVerifier, now).
+		Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidCredential
+	}
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 	return tx.Commit(ctx)
 }

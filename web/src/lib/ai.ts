@@ -190,8 +190,19 @@ export function useAIAnswer(
       const ac = new AbortController();
       closeStream = () => ac.abort();
       sourceRef.current = { close: closeStream } as EventSource;
-      void streamAIAnswer(targetURL, ac.signal, (ev) => handleEvent(ev.event, ev.data)).catch(
-        (err: unknown) => {
+      void streamAIAnswer(targetURL, ac.signal, (ev) => handleEvent(ev.event, ev.data))
+        .then(() => {
+          // Handle unexpected clean EOF without a terminal done/error event.
+          if (settled || ac.signal.aborted) return;
+          settled = true;
+          deepActive.current = null;
+          deepFrom.current = null;
+          const message = "The AI answer ended unexpectedly.";
+          setState(
+            from ? { ...from, deepError: message } : { status: "error", meta, text, message },
+          );
+        })
+        .catch((err: unknown) => {
           if (settled || ac.signal.aborted) return;
           settled = true;
           deepActive.current = null;
@@ -201,8 +212,7 @@ export function useAIAnswer(
           setState(
             from ? { ...from, deepError: message } : { status: "error", meta, text, message },
           );
-        },
-      );
+        });
     } else {
       const es = new EventSource(targetURL);
       closeStream = () => es.close();

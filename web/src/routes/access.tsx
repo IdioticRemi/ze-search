@@ -63,6 +63,7 @@ export function AccessPage() {
     void exchangeAccessKey(captured.key, false)
       .then((res) => {
         if (res.status === "confirm_switch") {
+          clearCapturedAccess();
           setState({
             kind: "confirm_switch",
             currentProfileId: res.currentProfileId ?? "",
@@ -73,6 +74,7 @@ export function AccessPage() {
         return finishAuthenticated(captured.q);
       })
       .catch((err: unknown) => {
+        clearCapturedAccess();
         setState({
           kind: "error",
           message:

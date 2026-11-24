@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -42,20 +43,34 @@ func (l *authRateLimiter) allow(ip string, now time.Time) bool {
 		return true
 	}
 	const (
-		burst      = 60.0
-		refillRate = 2.0 // tokens per second
+		burst      = 120.0
+		refillRate = 5.0 // tokens per second per client IP
+		maxBuckets = 1024
 	)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.buckets) > 1024 {
-		for k, b := range l.buckets {
-			if now.Sub(b.last) > 5*time.Minute {
-				delete(l.buckets, k)
-			}
-		}
-	}
 	b := l.buckets[ip]
 	if b == nil {
+		if len(l.buckets) >= maxBuckets {
+			for k, v := range l.buckets {
+				if now.Sub(v.last) > 5*time.Minute {
+					delete(l.buckets, k)
+				}
+			}
+			// Hard cap: evict oldest bucket if still at capacity.
+			if len(l.buckets) >= maxBuckets {
+				var oldestKey string
+				var oldestTime time.Time
+				for k, v := range l.buckets {
+					if oldestKey == "" || v.last.Before(oldestTime) {
+						oldestKey, oldestTime = k, v.last
+					}
+				}
+				if oldestKey != "" {
+					delete(l.buckets, oldestKey)
+				}
+			}
+		}
 		b = &ipBucket{tokens: burst, last: now}
 		l.buckets[ip] = b
 	} else {
@@ -72,16 +87,47 @@ func (l *authRateLimiter) allow(ip string, now time.Time) bool {
 	return true
 }
 
-func clientIP(r *http.Request) string {
+func (s *Server) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	remoteAddr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return host
+	}
+	isTrusted := func(a netip.Addr) bool {
+		if s.cfg == nil {
+			return false
+		}
+		for _, pfx := range s.cfg.TrustedProxies {
+			if pfx.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	if !isTrusted(remoteAddr) {
+		return remoteAddr.String()
+	}
+	// Walk X-Forwarded-For right-to-left skipping configured trusted proxies.
+	xff := r.Header.Get("X-Forwarded-For")
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		cand := strings.TrimSpace(parts[i])
+		addr, err := netip.ParseAddr(cand)
+		if err != nil {
+			break
+		}
+		if !isTrusted(addr) {
+			return addr.String()
+		}
+	}
+	return remoteAddr.String()
 }
 
 func (s *Server) allowAuthAttempt(w http.ResponseWriter, r *http.Request) bool {
-	if s.authLimiter != nil && !s.authLimiter.allow(clientIP(r), time.Now()) {
+	if s.authLimiter != nil && !s.authLimiter.allow(s.clientIP(r), time.Now()) {
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many authentication attempts; try again shortly")
 		return false
@@ -92,8 +138,9 @@ func (s *Server) allowAuthAttempt(w http.ResponseWriter, r *http.Request) bool {
 type principalCtxKey struct{}
 
 type principal struct {
-	userID    int64
-	profileID string
+	userID       int64
+	profileID    string
+	sessionToken string
 }
 
 func (s *Server) keyMode() bool {
@@ -215,8 +262,10 @@ func (s *Server) optionalProfile(r *http.Request) (principal, bool) {
 	return principal{userID: sess.UserID, profileID: sess.ProfileID}, true
 }
 
-// requireProfile enforces a valid profile session in key mode (and checks the
-// stale-tab precondition header X-Ze-Profile). Never accepts a management cookie.
+// requireProfile enforces a valid profile session in key mode, blocks
+// cross-site top-level GET navigations from triggering outbound work, and
+// enforces the X-Ze-Profile stale-tab precondition (required on all mutations).
+// Never accepts a management cookie.
 func (s *Server) requireProfile(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.keyMode() {
@@ -225,16 +274,28 @@ func (s *Server) requireProfile(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		sess, _, ok := s.readProfileSession(r)
+		switch r.Header.Get("Sec-Fetch-Site") {
+		case "", "same-origin", "none":
+		default:
+			writeError(w, http.StatusForbidden, "cross_origin", "cross-origin request rejected")
+			return
+		}
+		sess, tok, ok := s.readProfileSession(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthenticated", "sign in with your account key")
 			return
 		}
-		if want := strings.TrimSpace(r.Header.Get(profileHeaderName)); want != "" && want != sess.ProfileID {
+		want := strings.TrimSpace(r.Header.Get(profileHeaderName))
+		isRead := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
+		if (!isRead && want != sess.ProfileID) || (isRead && want != "" && want != sess.ProfileID) {
 			writeError(w, http.StatusConflict, "profile_mismatch", "your session switched to another profile; reload to continue")
 			return
 		}
-		ctx := context.WithValue(r.Context(), principalCtxKey{}, principal{userID: sess.UserID, profileID: sess.ProfileID})
+		ctx := context.WithValue(r.Context(), principalCtxKey{}, principal{
+			userID:       sess.UserID,
+			profileID:    sess.ProfileID,
+			sessionToken: tok,
+		})
 		next(w, r.WithContext(ctx))
 	}
 }
@@ -488,7 +549,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sess, err := s.store.ValidateProfileSession(r.Context(), c.Value); err == nil {
-		if want := strings.TrimSpace(r.Header.Get(profileHeaderName)); want != "" && want != sess.ProfileID {
+		if want := strings.TrimSpace(r.Header.Get(profileHeaderName)); want != sess.ProfileID {
 			writeError(w, http.StatusConflict, "profile_mismatch", "your session switched to another profile; reload to continue")
 			return
 		}
@@ -501,9 +562,9 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// POST /api/auth/rotate-key — atomically replaces the signed-in profile's
-// account key, revokes all sessions and pending claims, clears the cookie, and
-// returns the new permanent key once.
+// POST /api/auth/rotate-key — atomically re-validates the initiating session,
+// replaces the signed-in profile's account key, revokes all sessions and
+// pending claims, clears the cookie, and returns the new permanent key once.
 func (s *Server) handleAuthRotateKey(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
@@ -511,7 +572,11 @@ func (s *Server) handleAuthRotateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := s.principal(r)
-	newKey, pid, err := s.store.RotateProfileKey(r.Context(), p.userID)
+	newKey, pid, err := s.store.RotateProfileKeyForSession(r.Context(), p.sessionToken)
+	if errors.Is(err, store.ErrInvalidCredential) {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not replace account key")
 		return
@@ -523,8 +588,9 @@ func (s *Server) handleAuthRotateKey(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// DELETE /api/auth/profile — permanently deletes the signed-in profile and all
-// of its encrypted settings, verifiers, claims and sessions.
+// DELETE /api/auth/profile — atomically re-validates the initiating session and
+// permanently deletes the signed-in profile and all of its encrypted settings,
+// verifiers, claims and sessions.
 func (s *Server) handleAuthDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
@@ -532,7 +598,12 @@ func (s *Server) handleAuthDeleteProfile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	p := s.principal(r)
-	if err := s.store.DeleteProfile(r.Context(), p.userID); err != nil {
+	err := s.store.DeleteProfileForSession(r.Context(), p.sessionToken)
+	if errors.Is(err, store.ErrInvalidCredential) {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not delete profile")
 		return
 	}

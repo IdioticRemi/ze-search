@@ -47,6 +47,7 @@ const networkError = () =>
 // a stale tab from Profile A can neither read nor overwrite Profile B after a
 // cross-tab cookie switch. Never persisted to browser storage.
 let activeProfileHeader: string | null = null;
+let scopedProfileOverride: string | null | undefined;
 
 export function setActiveProfileHeader(profileId: string | null) {
   activeProfileHeader = profileId || null;
@@ -54,6 +55,20 @@ export function setActiveProfileHeader(profileId: string | null) {
 
 export function getActiveProfileHeader(): string | null {
   return activeProfileHeader;
+}
+
+/**
+ * Synchronously pins X-Ze-Profile for the request initiated by `fn()` to the
+ * profile captured when a mutation was enqueued, without changing API arity.
+ */
+export function withProfileHeader<T>(profileId: string | null, fn: () => T): T {
+  const prev = scopedProfileOverride;
+  scopedProfileOverride = profileId;
+  try {
+    return fn();
+  } finally {
+    scopedProfileOverride = prev;
+  }
 }
 
 // Monotonically incremented whenever profile client state is wiped (logout,
@@ -142,7 +157,11 @@ async function request<T>(
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body) headers["Content-Type"] = "application/json";
   const headerProfile =
-    profileHeaderOverride !== undefined ? profileHeaderOverride : activeProfileHeader;
+    profileHeaderOverride !== undefined
+      ? profileHeaderOverride
+      : scopedProfileOverride !== undefined
+        ? scopedProfileOverride
+        : activeProfileHeader;
   if (headerProfile && isProfileScopedPath(path)) {
     headers["X-Ze-Profile"] = headerProfile;
   }

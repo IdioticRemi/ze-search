@@ -132,6 +132,11 @@ func parseCanonicalOrigin(raw string) (*url.URL, error) {
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 128 {
+			return nil, fmt.Errorf("hostname must be ASCII (punycode) to match browser Origin headers")
+		}
+	}
 	port := u.Port()
 	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
 		port = ""

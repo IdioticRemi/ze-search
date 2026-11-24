@@ -101,13 +101,66 @@ jobs:
           echo "$out" | grep -q "not writable" || { echo "unhelpful error: $out"; exit 1; }
 
           docker run -d --name ze -p 8080:8080 -e ZE_AUTH=none "$TAG"
+          ok=0
           for i in $(seq 1 30); do
             if curl -fsS localhost:8080/healthz && docker exec ze /ze-search healthcheck; then
-              exit 0
+              ok=1; break
             fi
             sleep 1
           done
-          docker logs ze; exit 1
+          [ "$ok" = 1 ] || { docker logs ze; exit 1; }
+          docker rm -f ze
+
+          # ZE_AUTH=key containerized smoke test: bootstrap handoff, shell-free CLI,
+          # one-use management pickup, rotation, and clean restart without re-printing claims.
+          kd=$(mktemp -d) && chmod 777 "$kd"
+          KEY="k9xQ2mP7vL4nR8wT1yB6cF3hJ5dS0aZ9uE4iO7pW2qX"
+          docker run -d --name ze-key -p 8081:8080 \
+            -e ZE_AUTH=key \
+            -e ZE_PUBLIC_URL=https://search.example \
+            -e ZE_SECRET_KEY="$KEY" \
+            -v "$kd:/data" "$TAG"
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS localhost:8081/healthz && docker exec ze-key /ze-search healthcheck; then
+              ok=1; break
+            fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { docker logs ze-key; exit 1; }
+          logs=$(docker logs ze-key 2>&1)
+          echo "$logs" | grep -q "https://search.example/claim#t=" || { echo "missing owner claim in stdout: $logs"; exit 1; }
+          pid=$(docker exec ze-key /ze-search accounts list)
+          echo "$pid" | grep -qE '^prf_[a-z2-7]{26}$' || { echo "unexpected accounts list: $pid"; exit 1; }
+          inv=$(docker exec ze-key /ze-search accounts invite)
+          echo "$inv" | grep -q "https://search.example/invite#t=" || { echo "unexpected invite: $inv"; exit 1; }
+          mkey=$(docker exec ze-key /ze-search management take-key | tail -n 1)
+          [ "${#mkey}" = 43 ] || { echo "bad management key len"; exit 1; }
+          echo "$logs" | grep -qF "$mkey" && { echo "management key leaked to startup logs!"; exit 1; }
+          if docker exec ze-key /ze-search management take-key >/dev/null 2>&1; then
+            echo "second management take-key should have failed"; exit 1
+          fi
+          rkey=$(docker exec ze-key /ze-search management rotate-key | tail -n 1)
+          [ "${#rkey}" = 43 ] && [ "$rkey" != "$mkey" ] || { echo "bad rotated management key"; exit 1; }
+          # Restart must not re-print any claim link and must reject ZE_AUTH=none.
+          docker rm -f ze-key
+          if docker run --rm -e ZE_AUTH=none -v "$kd:/data" "$TAG" >/dev/null 2>&1; then
+            echo "converted volume should reject ZE_AUTH=none"; exit 1
+          fi
+          docker run -d --name ze-key2 -p 8081:8080 \
+            -e ZE_AUTH=key \
+            -e ZE_PUBLIC_URL=https://search.example \
+            -e ZE_SECRET_KEY="$KEY" \
+            -v "$kd:/data" "$TAG"
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS localhost:8081/healthz; then ok=1; break; fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { docker logs ze-key2; exit 1; }
+          logs2=$(docker logs ze-key2 2>&1)
+          echo "$logs2" | grep -q "/claim#t=" && { echo "restart re-printed claim link!"; exit 1; }
+          docker rm -f ze-key2
       - name: Log in to GHCR
         if: github.event_name == 'push'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

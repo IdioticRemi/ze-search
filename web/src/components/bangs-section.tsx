@@ -5,6 +5,7 @@ import type { Bang } from "../gen/api";
 import {
   ApiError,
   deleteCustomBang,
+  getAuthEpoch,
   listCustomBangs,
   putCustomBang,
   searchBangs,
@@ -33,14 +34,20 @@ export function BangsSection() {
   };
   const add = useMutation({
     mutationFn: putCustomBang,
-    onSuccess: (data) => {
+    onMutate: () => ({ epoch: getAuthEpoch() }),
+    onSuccess: (data, _vars, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
       setDraft({ trigger: "", name: "", url: "" });
       onChanged(data);
     },
   });
   const remove = useMutation({
     mutationFn: deleteCustomBang,
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["bangs"] }),
+    onMutate: () => ({ epoch: getAuthEpoch() }),
+    onSuccess: (_data, _vars, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+      void qc.invalidateQueries({ queryKey: ["bangs"] });
+    },
   });
 
   function onSubmit(e: FormEvent) {

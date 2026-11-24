@@ -458,4 +458,64 @@ describe("Personal Settings vs /manage boundary", () => {
     // Switching from A to B on session refetch must wipe A's cached prefs!
     expect(qc.getQueryData(prefsQuery.queryKey)).toBeUndefined();
   });
+
+  test("cold load null -> profile preserves and adopts matching __zeBoot search prefetch", async () => {
+    setActiveProfileHeader(null);
+    window.__zeBoot = {
+      search: "?q=cats",
+      res: Promise.resolve(
+        new Response(JSON.stringify({ query: "cats", results: [{ title: "BootHitA" }] }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Ze-Profile": "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          },
+        }),
+      ),
+    };
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+
+    await qc.fetchQuery(authSessionQuery);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const res = await fetchSearch({ q: "cats" });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(res.results[0]?.title).toBe("BootHitA");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("pendingRotatedKey stays visible while signed out, and clears if a different profile signs in", async () => {
+    const newKey = "R".repeat(43);
+    setPendingRotatedKey({
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      accountKey: newKey,
+    });
+    // Refetch while signed out keeps rotated key visible.
+    vi.mocked(getAuthSession).mockResolvedValueOnce({ authMode: "key", authenticated: false });
+    await qc.fetchQuery(authSessionQuery);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage />
+        </QueryClientProvider>,
+      );
+    });
+    expect(container.textContent).toContain("Account key replaced");
+
+    // Another tab signing into Profile B clears Profile A's rotated key immediately!
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+    await qc.fetchQuery(authSessionQuery);
+    await flush();
+    expect(container.textContent).not.toContain(newKey);
+  });
 });

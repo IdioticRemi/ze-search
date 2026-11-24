@@ -233,16 +233,14 @@ func (c *Client) getJSON(ctx context.Context, path string, v url.Values, dst any
 		if errors.Is(err, context.DeadlineExceeded) {
 			return fmt.Errorf("%w: timeout", provider.ErrUnavailable)
 		}
-		// Never return raw *url.Error: its string embeds the upstream URL,
-		// search query, lens domains and coordinates.
+		// Never embed raw *url.Error or net.OpError/DNSError strings: they
+		// contain the encrypted provider hostname/IP/port, search query,
+		// lens domains, redirect URLs and near-me coordinates.
 		var ue *url.Error
-		if errors.As(err, &ue) && ue.Err != nil {
-			if ue.Timeout() {
-				return fmt.Errorf("%w: timeout", provider.ErrUnavailable)
-			}
-			return fmt.Errorf("%w: %s failed: %v", provider.ErrUnavailable, ue.Op, ue.Err)
+		if errors.As(err, &ue) && ue.Timeout() {
+			return fmt.Errorf("%w: timeout", provider.ErrUnavailable)
 		}
-		return fmt.Errorf("%w: request failed", provider.ErrUnavailable)
+		return fmt.Errorf("%w: transport error", provider.ErrUnavailable)
 	}
 	defer res.Body.Close()
 

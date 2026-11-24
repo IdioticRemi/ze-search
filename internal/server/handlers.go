@@ -243,9 +243,13 @@ func writeSearchError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, "no_providers", "no search provider is configured")
 	case errors.Is(err, context.Canceled):
 		// client went away
-	default:
-		slog.Warn("search failed", "err", err)
+	case errors.Is(err, search.ErrAllFailed):
+		// Never log raw err: upstream errors must not echo provider hosts or queries.
+		slog.Warn("search failed", "reason", "all_providers_failed")
 		writeError(w, http.StatusBadGateway, "upstream_unavailable", "search providers are not responding")
+	default:
+		slog.Error("search failed", "reason", "internal")
+		writeError(w, http.StatusInternalServerError, "internal", "could not complete search")
 	}
 }
 
@@ -362,14 +366,18 @@ func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.optionalProfile(r)
 	if ok {
 		prefs, err := s.store.Prefs(r.Context(), p.userID)
-		if err == nil && prefs.Suggestions {
-			if t := strings.TrimSpace(q); strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
-				// Address-bar bang completion: "!yo" → "!yt", "!youtube"...
-				userBangs, _ := s.store.Bangs(r.Context(), p.userID)
-				for _, b := range s.bangs.Suggest(t, userBangs, 8) {
-					list = append(list, "!"+b.Trigger)
+		if err == nil {
+			t := strings.TrimSpace(q)
+			if strings.HasPrefix(t, "!") && !strings.Contains(t, " ") {
+				// In key mode, honor prefs.Suggestions for bang completion too;
+				// in none mode preserve local bang completion regardless.
+				if !s.keyMode() || prefs.Suggestions {
+					userBangs, _ := s.store.Bangs(r.Context(), p.userID)
+					for _, b := range s.bangs.Suggest(t, userBangs, 8) {
+						list = append(list, "!"+b.Trigger)
+					}
 				}
-			} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") {
+			} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions {
 				if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
 					list = got
 				}

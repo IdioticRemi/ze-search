@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -42,8 +43,9 @@ var (
 	// ErrKeyModeUninitialized is returned when CLI commands run against a data
 	// directory that has not yet been initialized in ZE_AUTH=key mode.
 	ErrKeyModeUninitialized = errors.New("data directory is not initialized in ZE_AUTH=key mode; start the server with ZE_AUTH=key first")
-	// ErrUpgradeInProgress is returned when another process holds the upgrade lock.
-	ErrUpgradeInProgress = errors.New("another upgrade or initialization is already in progress in this data directory")
+	// ErrUpgradeInProgress is returned when another running ze-search process
+	// (an active upgrade or a running ZE_AUTH=none server) holds the data lock.
+	ErrUpgradeInProgress = errors.New("data directory is currently locked by another running ze-search process (stop any running server before upgrading)")
 )
 
 // KeyModeOptions configures opening or converting a store in ZE_AUTH=key mode.
@@ -85,8 +87,14 @@ func openSQLite(ctx context.Context, path string) (*sql.DB, error) {
 }
 
 func openSQLiteReadOnly(ctx context.Context, path string) (*sql.DB, error) {
-	dsn := "file:" + filepath.ToSlash(path) +
-		"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
+	// When no -wal/-shm sidecars exist, immutable=1 prevents SQLite from
+	// creating sidecars in a writable directory even on WAL-mode databases.
+	// When a -wal exists (unclean shutdown), omit immutable=1 so WAL frames
+	// are still read cleanly.
+	dsn := "file:" + filepath.ToSlash(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
+	if !fileExists(path+"-wal") && !fileExists(path+"-shm") {
+		dsn += "&immutable=1"
+	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -192,26 +200,28 @@ func readMetaMap(ctx context.Context, db policyReader) (map[string]string, bool,
 // checkNotConverted fails closed when ZE_AUTH=none attempts to open a converted
 // or mid-cutover ZE_AUTH=key data directory without modifying existing files.
 func checkNotConverted(ctx context.Context, dataDir string) error {
-	for _, artifact := range []string{readyFilename, legacyCleanupFilename, stagingFilename} {
+	for _, artifact := range []string{readyFilename, legacyCleanupFilename} {
 		if fileExists(filepath.Join(dataDir, artifact)) {
 			return ErrConvertedStore
 		}
 	}
 	dbPath := filepath.Join(dataDir, dbFilename)
-	if !fileExists(dbPath) {
-		return nil
+	if fileExists(dbPath) {
+		db, err := openSQLiteReadOnly(ctx, dbPath)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		meta, exists, err := readMetaMap(ctx, db)
+		if err != nil {
+			return err
+		}
+		if exists && meta[metaAuthMode] == "key" {
+			return ErrConvertedStore
+		}
 	}
-	db, err := openSQLiteReadOnly(ctx, dbPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	meta, exists, err := readMetaMap(ctx, db)
-	if err != nil {
-		return err
-	}
-	if exists && meta[metaAuthMode] == "key" {
-		return ErrConvertedStore
+	if fileExists(filepath.Join(dataDir, stagingFilename)) {
+		return ErrUpgradeInProgress
 	}
 	return nil
 }
@@ -278,26 +288,23 @@ func OpenKeyMode(ctx context.Context, opts KeyModeOptions) (*Store, *BootstrapRe
 	}
 
 	// Resume interrupted Phase 2 cutover if a validated ready DB exists.
+	// Never delete readyPath on transient errors (e.g. SIGTERM, I/O error):
+	// readyPath is only created via atomic rename after checkpoint + fsync.
 	if fileExists(readyPath) {
-		if err := verifyConvertedFile(ctx, readyPath, keyring); err == nil {
-			if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath); err != nil {
-				return nil, nil, fmt.Errorf("resume cutover: %w", err)
-			}
-			st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !converted {
-				return nil, nil, errors.New("resumed database missing key-mode metadata")
-			}
-			return st, &BootstrapResult{}, nil
-		} else if errors.Is(err, ErrWrongSecretKey) {
+		if err := verifyConvertedFile(ctx, readyPath, keyring); err != nil {
 			return nil, nil, err
 		}
-		// Corrupt/incomplete ready file from a crashed pre-commit write: remove and re-stage.
-		if err := removeDBAndSidecars(readyPath); err != nil {
-			return nil, nil, fmt.Errorf("clean corrupt ready file: %w", err)
+		if err := commitReadyFile(dbPath, readyPath, legacyCleanupPath); err != nil {
+			return nil, nil, fmt.Errorf("resume cutover: %w", err)
 		}
+		st, converted, err := tryOpenConverted(ctx, dbPath, keyring, nowFn)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !converted {
+			return nil, nil, errors.New("resumed database missing key-mode metadata")
+		}
+		return st, &BootstrapResult{}, nil
 	}
 
 	// If ze-search.db already exists, check whether it's already converted or legacy.
@@ -555,22 +562,45 @@ type legacyAISettings struct {
 	ReadPages    bool   `json:"readPages,omitempty"`
 }
 
-func preflightReadLegacy(ctx context.Context, dbPath string, opts KeyModeOptions) (*legacySnapshot, error) {
-	// Open strictly read-only without running migrations or setting WAL mode so
-	// a failed preflight (e.g. wrong ZE_SECRET_KEY) never modifies legacy files.
-	rawDB, err := openSQLiteReadOnly(ctx, dbPath)
+func preflightReadLegacy(ctx context.Context, dbPath string, opts KeyModeOptions, exclusive bool) (*legacySnapshot, error) {
+	// Phase 0 opens strictly read-only so a wrong/missing ZE_SECRET_KEY never
+	// modifies legacy files. Phase 1 re-reads under BEGIN EXCLUSIVE so even a
+	// pre-upgrade binary that does not honor ze-search.data.lock cannot race
+	// the snapshot with concurrent writes.
+	var (
+		rawDB *sql.DB
+		err   error
+	)
+	if exclusive {
+		dsn := "file:" + filepath.ToSlash(dbPath) + "?_pragma=busy_timeout(100)"
+		rawDB, err = sql.Open("sqlite", dsn)
+		if err == nil {
+			err = rawDB.PingContext(ctx)
+		}
+	} else {
+		rawDB, err = openSQLiteReadOnly(ctx, dbPath)
+	}
 	if err != nil {
+		if rawDB != nil {
+			rawDB.Close()
+		}
 		return nil, err
 	}
 	defer rawDB.Close()
 
-	// Read all legacy tables inside a single read-only snapshot transaction.
 	db, err := rawDB.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, `BEGIN DEFERRED`); err != nil {
+	beginSQL := `BEGIN DEFERRED`
+	if exclusive {
+		beginSQL = `BEGIN EXCLUSIVE`
+	}
+	if _, err := db.ExecContext(ctx, beginSQL); err != nil {
+		if exclusive && strings.Contains(err.Error(), "SQLITE_BUSY") {
+			return nil, ErrUpgradeInProgress
+		}
 		return nil, err
 	}
 	defer func() { _, _ = db.ExecContext(context.Background(), `ROLLBACK`) }()
@@ -580,7 +610,7 @@ func preflightReadLegacy(ctx context.Context, dbPath string, opts KeyModeOptions
 		return db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&found) == nil
 	}
 
-	snap := &legacySnapshot{}
+	snap := &legacySnapshot{tags: []api.DomainTags{}}
 
 	// 1. Check app_settings first so we fail fast on wrong ZE_SECRET_KEY / ZE_LEGACY_SECRET_KEY.
 	if hasTable("app_settings") {
@@ -800,8 +830,14 @@ func decryptLegacyAIKey(sealed, masterSecret, legacySecret string) (string, erro
 }
 
 func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacyCleanupPath string, keyring *secrets.Keyring, opts KeyModeOptions, nowFn func() time.Time) (*BootstrapResult, error) {
-	// Phase 0: read-only preflight of legacy DB.
-	snap, err := preflightReadLegacy(ctx, dbPath, opts)
+	// Phase 0: read-only preflight validates ZE_SECRET_KEY / ZE_LEGACY_SECRET_KEY
+	// before acquiring any write lock or modifying legacy files.
+	if _, err := preflightReadLegacy(ctx, dbPath, opts, false); err != nil {
+		return nil, err
+	}
+	// Phase 1a: take an exclusive SQLite snapshot so even an un-upgraded legacy
+	// binary that does not check ze-search.data.lock cannot race writes.
+	snap, err := preflightReadLegacy(ctx, dbPath, opts, true)
 	if err != nil {
 		return nil, err
 	}
@@ -992,6 +1028,17 @@ func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacy
 	return boot, nil
 }
 
+func jsonEqual(a, b []byte) bool {
+	var ca, cb bytes.Buffer
+	if err := json.Compact(&ca, a); err != nil {
+		return strings.TrimSpace(string(a)) == strings.TrimSpace(string(b))
+	}
+	if err := json.Compact(&cb, b); err != nil {
+		return strings.TrimSpace(string(a)) == strings.TrimSpace(string(b))
+	}
+	return bytes.Equal(ca.Bytes(), cb.Bytes())
+}
+
 func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapshot, wantPrefs api.Prefs) error {
 	gotPrefs, err := st.Prefs(ctx, OwnerID)
 	if err != nil {
@@ -1022,42 +1069,106 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 	if err != nil || len(gotTags) != len(snap.tags) {
 		return fmt.Errorf("domain tags count mismatch: got %d want %d (%v)", len(gotTags), len(snap.tags), err)
 	}
-	wantTagsJSON, _ := json.Marshal(snap.tags)
+	wantTags := snap.tags
+	if wantTags == nil {
+		wantTags = []api.DomainTags{}
+	}
+	wantTagsJSON, _ := json.Marshal(wantTags)
 	gotTagsJSON, _ := json.Marshal(gotTags)
 	if string(wantTagsJSON) != string(gotTagsJSON) {
 		return errors.New("domain tags value mismatch after encryption")
 	}
 
-	gotBangs, err := st.Bangs(ctx, OwnerID)
-	if err != nil || len(gotBangs) != len(snap.bangs) {
-		return fmt.Errorf("bangs count mismatch: got %d want %d (%v)", len(gotBangs), len(snap.bangs), err)
+	// Verify exact preserved bang IDs and decrypted values.
+	pid, err := queryProfileID(ctx, st.db, OwnerID)
+	if err != nil {
+		return fmt.Errorf("readback owner profile id: %w", err)
 	}
-	bangByTrigger := make(map[string]api.Bang, len(gotBangs))
-	for _, b := range gotBangs {
-		bangByTrigger[b.Trigger] = b
+	bangRows, err := st.db.QueryContext(ctx, `SELECT id, ciphertext FROM enc_bangs WHERE user_id = ?`, OwnerID)
+	if err != nil {
+		return fmt.Errorf("readback enc_bangs: %w", err)
+	}
+	bangByID := make(map[int64]encBangPayload, len(snap.bangs))
+	for bangRows.Next() {
+		var id int64
+		var ct string
+		if err := bangRows.Scan(&id, &ct); err != nil {
+			bangRows.Close()
+			return err
+		}
+		pt, err := st.keyring.ProfileOpen(pid, "bang", strconv.FormatInt(id, 10), ct)
+		if err != nil {
+			bangRows.Close()
+			return fmt.Errorf("decrypt bang %d: %w", id, err)
+		}
+		var payload encBangPayload
+		if err := json.Unmarshal(pt, &payload); err != nil {
+			bangRows.Close()
+			return err
+		}
+		bangByID[id] = payload
+	}
+	if err := bangRows.Err(); err != nil {
+		bangRows.Close()
+		return err
+	}
+	bangRows.Close()
+	if len(bangByID) != len(snap.bangs) {
+		return fmt.Errorf("bangs count mismatch: got %d want %d", len(bangByID), len(snap.bangs))
 	}
 	for _, want := range snap.bangs {
-		got, ok := bangByTrigger[want.Trigger]
-		if !ok || got.Name != want.Name || got.URL != want.URL {
+		got, ok := bangByID[want.ID]
+		if !ok || got.Trigger != want.Trigger || got.Name != want.Name || got.URL != want.URL {
 			return fmt.Errorf("bang %d value mismatch after encryption", want.ID)
 		}
 	}
 
-	gotLenses, err := st.Lenses(ctx, OwnerID)
-	if err != nil || len(gotLenses) != len(snap.lenses) {
-		return fmt.Errorf("lenses count mismatch: got %d want %d (%v)", len(gotLenses), len(snap.lenses), err)
+	// Verify exact preserved lens IDs, positions, created_at and decrypted values.
+	type gotLensRow struct {
+		position  int
+		createdAt int64
+		payload   encLensPayload
 	}
-	lensByID := make(map[int64]api.Lens, len(gotLenses))
-	for _, l := range gotLenses {
-		lensByID[l.ID] = l
+	lensRows, err := st.db.QueryContext(ctx, `SELECT id, position, created_at, ciphertext FROM enc_lenses WHERE user_id = ?`, OwnerID)
+	if err != nil {
+		return fmt.Errorf("readback enc_lenses: %w", err)
+	}
+	lensByID := make(map[int64]gotLensRow, len(snap.lenses))
+	for lensRows.Next() {
+		var id, createdAt int64
+		var pos int
+		var ct string
+		if err := lensRows.Scan(&id, &pos, &createdAt, &ct); err != nil {
+			lensRows.Close()
+			return err
+		}
+		pt, err := st.keyring.ProfileOpen(pid, "lens", strconv.FormatInt(id, 10), ct)
+		if err != nil {
+			lensRows.Close()
+			return fmt.Errorf("decrypt lens %d: %w", id, err)
+		}
+		var payload encLensPayload
+		if err := json.Unmarshal(pt, &payload); err != nil {
+			lensRows.Close()
+			return err
+		}
+		lensByID[id] = gotLensRow{position: pos, createdAt: createdAt, payload: payload}
+	}
+	if err := lensRows.Err(); err != nil {
+		lensRows.Close()
+		return err
+	}
+	lensRows.Close()
+	if len(lensByID) != len(snap.lenses) {
+		return fmt.Errorf("lenses count mismatch: got %d want %d", len(lensByID), len(snap.lenses))
 	}
 	for _, want := range snap.lenses {
 		got, ok := lensByID[want.ID]
-		if !ok || got.Name != want.Name {
+		if !ok || got.payload.Name != want.Name || got.position != want.Position || got.createdAt != want.CreatedAt {
 			return fmt.Errorf("lens %d value mismatch after encryption", want.ID)
 		}
 		wDom, _ := json.Marshal(want.Domains)
-		gDom, _ := json.Marshal(got.Domains)
+		gDom, _ := json.Marshal(got.payload.Domains)
 		if string(wDom) != string(gDom) {
 			return fmt.Errorf("lens %d domains mismatch after encryption", want.ID)
 		}
@@ -1074,8 +1185,7 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 	for _, want := range snap.providers {
 		got, ok := provByID[want.ID]
 		if !ok || got.Type != want.Type || got.Name != want.Name || got.Enabled != want.Enabled || got.Position != want.Position ||
-			strings.TrimSpace(string(got.Config)) != strings.TrimSpace(string(want.Config)) ||
-			strings.TrimSpace(string(got.Secrets)) != strings.TrimSpace(string(want.Secrets)) {
+			!jsonEqual(got.Config, want.Config) || !jsonEqual(got.Secrets, want.Secrets) {
 			return fmt.Errorf("provider %d value mismatch after encryption", want.ID)
 		}
 	}
@@ -1099,13 +1209,13 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 	}
 	if snap.hasImgProxy {
 		var raw json.RawMessage
-		if err := st.Setting(ctx, "imgproxy", &raw); err != nil || strings.TrimSpace(string(raw)) != strings.TrimSpace(string(snap.imgProxyRaw)) {
+		if err := st.Setting(ctx, "imgproxy", &raw); err != nil || !jsonEqual(raw, snap.imgProxyRaw) {
 			return fmt.Errorf("readback imgproxy mismatch: %v", err)
 		}
 	}
 	if snap.hasRates {
 		var raw json.RawMessage
-		if err := st.Setting(ctx, "rates", &raw); err != nil || strings.TrimSpace(string(raw)) != strings.TrimSpace(string(snap.ratesRaw)) {
+		if err := st.Setting(ctx, "rates", &raw); err != nil || !jsonEqual(raw, snap.ratesRaw) {
 			return fmt.Errorf("readback rates mismatch: %v", err)
 		}
 	}

@@ -11,6 +11,7 @@ import {
   captureClaimToken,
   clearCapturedClaim,
   clearProfileClientState,
+  useAuthSession,
 } from "../lib/auth";
 
 const COPY: Record<
@@ -65,6 +66,13 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const [loadingPreview, setLoadingPreview] = useState<boolean>(!!token);
   const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [issued, setIssued] = useState<IssuedKeyResponse | null>(null);
+  const { session } = useAuthSession();
+  // Hide any issued-key screen immediately if another tab signs into a different profile.
+  const visibleIssued =
+    issued &&
+    !(session?.authenticated && session.profileId && session.profileId !== issued.profileId)
+      ? issued
+      : null;
 
   useEffect(() => {
     document.title = copy.pageTitle;
@@ -81,6 +89,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
       })
       .catch((err: unknown) => {
         if (!active) return;
+        clearCapturedClaim();
         setPreviewErr(
           err instanceof ApiError
             ? err.message
@@ -115,8 +124,12 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
           <Logo size="lg" wordmark="always" />
         </div>
 
-        {issued ? (
-          <IssuedKeyCard issued={issued} title={copy.issuedTitle} subtitle={copy.issuedSubtitle} />
+        {visibleIssued ? (
+          <IssuedKeyCard
+            issued={visibleIssued}
+            title={copy.issuedTitle}
+            subtitle={copy.issuedSubtitle}
+          />
         ) : (
           <div className="space-y-5 rounded-2xl border border-line bg-surface p-5 sm:p-6">
             {loadingPreview ? (
@@ -132,6 +145,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
                 </p>
                 <Link
                   to="/"
+                  onClick={clearCapturedClaim}
                   className="inline-flex h-10 items-center rounded-xl bg-fg px-4 text-sm font-medium text-bg pointer-coarse:min-h-11"
                 >
                   Back to home

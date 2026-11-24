@@ -198,20 +198,21 @@ Open **Settings → Browser setup** for copyable URLs.
 
 ## Backup and tested restore procedure
 
-1. **Back up the database consistently (including `-wal` and `-shm` if present):**
+1. **Back up the database consistently (including `-wal` and `-shm` if present, without copying cutover artifacts):**
    ```sh
    docker compose stop ze-search
    VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$(docker compose ps -aq ze-search)")"
    docker run --rm -v "${VOLUME}:/data:ro" -v "$PWD/backups:/backup" alpine \
-     sh -c 'mkdir -p "/backup/ze-$(date +%F)" && cp -a /data/ze-search.db* "/backup/ze-$(date +%F)/"'
+     sh -c 'd="/backup/ze-$(date +%F)" && mkdir -p "$d" && cp -a /data/ze-search.db "$d/" && for s in -wal -shm; do [ -f "/data/ze-search.db$s" ] && cp -a "/data/ze-search.db$s" "$d/"; done'
    docker compose start ze-search
    ```
-   (Keep `ZE_SECRET_KEY` backed up separately. Copying `ze-search.db*` preserves `-wal` and `-shm` if the container did not checkpoint cleanly before stopping.)
+   (Keep `ZE_SECRET_KEY` backed up separately. Explicitly copying `ze-search.db`, `-wal`, and `-shm` preserves uncheckpointed frames without accidentally copying `.staging`/`.ready` files.)
 2. **Test the restore on a throwaway directory before deleting pre-upgrade backups:**
    The container runs as distroless `nonroot` (`UID 65532`, `GID 65532`), so grant that UID write access to the throwaway restore directory (and bind `ZE_LISTEN=127.0.0.1:8080` or use loopback port publishing when using `ZE_ALLOW_INSECURE_HTTP=1`):
    ```sh
    mkdir -p /tmp/ze-restore-test
-   cp -a "$PWD/backups/ze-YYYY-MM-DD"/ze-search.db* /tmp/ze-restore-test/
+   cp -a "$PWD/backups/ze-YYYY-MM-DD"/ze-search.db /tmp/ze-restore-test/
+   for s in -wal -shm; do [ -f "$PWD/backups/ze-YYYY-MM-DD/ze-search.db$s" ] && cp -a "$PWD/backups/ze-YYYY-MM-DD/ze-search.db$s" /tmp/ze-restore-test/; done
    chown -R 65532:65532 /tmp/ze-restore-test
    docker run --rm -p 127.0.0.1:18080:8080 \
      -e ZE_AUTH=key \

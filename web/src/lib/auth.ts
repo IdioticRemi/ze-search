@@ -16,9 +16,13 @@ export const authSessionQuery = queryOptions({
     const prevId = getActiveProfileHeader();
     const sess = await getAuthSession();
     const nextId = sess.authMode === "key" && sess.authenticated ? (sess.profileId ?? null) : null;
-    if (prevId !== nextId) {
-      // Never silently flip X-Ze-Profile while cached profile queries from the
-      // previous profile remain in memory (e.g. after visibilitychange).
+    // Clear any retained rotated-key screen if a different profile signed in.
+    if (nextId !== null && pendingRotatedKey && pendingRotatedKey.profileId !== nextId) {
+      setPendingRotatedKey(null);
+    }
+    // Only wipe caches when switching away from a real prior profile (never on
+    // initial cold load null -> prf_X, which would discard window.__zeBoot).
+    if (prevId !== null && prevId !== nextId) {
       clearProfileClientState(client, false);
     }
     setActiveProfileHeader(nextId);
@@ -120,6 +124,9 @@ export function clearProfileClientState(qc: QueryClient, broadcast = true) {
 export function applyAuthSession(qc: QueryClient, next: AuthSession, broadcast = true) {
   const prevId = getActiveProfileHeader();
   const nextId = next.authMode === "key" && next.authenticated ? (next.profileId ?? null) : null;
+  if (nextId !== null && pendingRotatedKey && pendingRotatedKey.profileId !== nextId) {
+    setPendingRotatedKey(null);
+  }
   if (prevId !== nextId) {
     clearProfileClientState(qc, broadcast);
   }
@@ -136,7 +143,12 @@ export function useAuthCoordinator(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     const resync = (wipeFirst: boolean) => {
-      if (wipeFirst) clearProfileClientState(qc, false);
+      if (wipeFirst) {
+        clearProfileClientState(qc, false);
+        // Immediately suspend authenticated views while the new session is fetched
+        // so a stale page cannot remain interactive while X-Ze-Profile is cleared.
+        qc.removeQueries({ queryKey: authSessionQuery.queryKey });
+      }
       void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
     };
     const unsubInvalid = onAuthInvalidated(() => resync(true));

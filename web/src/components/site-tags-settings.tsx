@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import type { ArticlePaywallCheck, DomainTag, DomainTags } from "../gen/api";
-import { putDomainTags } from "../lib/api";
+import { getAuthEpoch, putDomainTags } from "../lib/api";
 import { invalidateResults } from "../lib/ai";
 import { prefsQuery, useUpdatePrefs } from "../lib/queries";
 import {
@@ -54,7 +54,9 @@ export function SiteTagsSettings() {
   const note = noteItems().some((i) => i.value === picked) ? picked : "paywall";
   const save = useMutation({
     mutationFn: putDomainTags,
-    onSuccess: (saved) => {
+    onMutate: () => ({ epoch: getAuthEpoch() }),
+    onSuccess: (saved, _vars, ctx) => {
+      if (ctx && ctx.epoch !== getAuthEpoch()) return;
       qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) =>
         [
           ...current.filter((s) => s.domain !== saved.domain),

@@ -16,11 +16,14 @@ import type {
   TagEffect,
 } from "../gen/api";
 import {
+  ApiError,
   createDomainRule,
   deleteDomainRule,
+  getActiveProfileHeader,
   getAuthEpoch,
   listDomainRules,
   putDomainTags,
+  withProfileHeader,
 } from "./api";
 import { invalidateResults } from "./ai";
 import {
@@ -191,23 +194,49 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
     activeVisit.current = visit.number;
     knownHidden.current = undefined;
   }, [visit.number]);
+  const pendingQueue = useRef<Array<{ epoch: number; profileId: string | null }>>([]);
   const mutation = useMutation({
     mutationFn: async (change: Change) => {
-      if (change.tags !== undefined)
-        return putDomainTags({
+      const entry = pendingQueue.current.shift();
+      if (!entry || entry.epoch !== getAuthEpoch()) {
+        throw new ApiError(409, "profile_mismatch", "profile changed before save could run");
+      }
+      if (change.tags !== undefined) {
+        const body = {
           domain: domainInput(change.domain),
           tags: change.tags,
           dismissed: change.dismissed ?? [],
-        });
-      if (change.action)
-        return createDomainRule({ domain: domainInput(change.domain), action: change.action });
-      if (change.previous) await deleteDomainRule(change.previous.id);
+        };
+        return withProfileHeader(entry.profileId, () => putDomainTags(body));
+      }
+      if (change.action) {
+        const body = { domain: domainInput(change.domain), action: change.action };
+        return withProfileHeader(entry.profileId, () => createDomainRule(body));
+      }
+      if (change.previous) {
+        await withProfileHeader(entry.profileId, () => deleteDomainRule(change.previous!.id));
+      }
     },
     onMutate: async (change) => {
+      // Capture auth epoch and profile ID synchronously BEFORE any await so a
+      // profile switch during cancelQueries cannot contaminate Profile B.
+      const epoch = getAuthEpoch();
+      const profileId = getActiveProfileHeader();
+      pendingQueue.current.push({ epoch, profileId });
       await qc.cancelQueries({ queryKey: ["search"] });
       await qc.cancelQueries({ queryKey: ["paywall-checks"] });
       await qc.cancelQueries({ queryKey: domainRulesQuery.queryKey });
       await qc.cancelQueries({ queryKey: domainTagsQuery.queryKey });
+      if (epoch !== getAuthEpoch()) {
+        return {
+          epoch,
+          aborted: true as const,
+          previousRules: [] as DomainRule[],
+          previousSites: [] as DomainTags[],
+          previousPage: undefined as ResultPages | undefined,
+          previousHidden: undefined as Map<unknown, Result[]> | undefined,
+        };
+      }
       const previousRules = qc.getQueryData(domainRulesQuery.queryKey) ?? [];
       const previousSites = qc.getQueryData(domainTagsQuery.queryKey) ?? [];
       const previousPage = qc.getQueryData<ResultPages>(change.searchKey);
@@ -290,7 +319,8 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
           change: change.undo ? undefined : change,
         });
       return {
-        epoch: getAuthEpoch(),
+        epoch,
+        aborted: false as const,
         previousRules,
         previousSites,
         previousPage,
@@ -298,7 +328,7 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
       };
     },
     onError: (_error, change, ctx) => {
-      if (!ctx || ctx.epoch !== getAuthEpoch()) return;
+      if (!ctx || ctx.aborted || ctx.epoch !== getAuthEpoch()) return;
       qc.setQueryData(domainRulesQuery.queryKey, ctx.previousRules);
       qc.setQueryData(domainTagsQuery.queryKey, ctx.previousSites);
       qc.setQueryData(change.searchKey, ctx.previousPage);
@@ -314,7 +344,7 @@ export function useSiteRules(searchKey: readonly unknown[], searchIdentity: stri
         });
     },
     onSuccess: (saved, change, ctx) => {
-      if (ctx && ctx.epoch !== getAuthEpoch()) return;
+      if (!ctx || ctx.aborted || ctx.epoch !== getAuthEpoch()) return;
       if (saved && "tags" in saved) {
         const savedDomain = canonicalHost(saved.domain);
         qc.setQueryData<DomainTags[]>(domainTagsQuery.queryKey, (current = []) => [

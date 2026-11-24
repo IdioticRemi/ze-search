@@ -22,6 +22,7 @@ func TestLoad(t *testing.T) {
 		{"key mode rejects non-loopback listen with insecure http", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "http://127.0.0.1:8080", "ZE_ALLOW_INSECURE_HTTP": "1", "ZE_LISTEN": "0.0.0.0:8080", "ZE_SECRET_KEY": strongKey}, false},
 		{"key mode rejects path in public url", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://search.example.com/sub", "ZE_SECRET_KEY": strongKey}, false},
 		{"key mode rejects bare query mark in public url", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://search.example.com?", "ZE_SECRET_KEY": strongKey}, false},
+		{"key mode rejects non-ascii hostname", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://süch.example.com", "ZE_SECRET_KEY": strongKey}, false},
 		{"key mode normalizes default port 443", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://Search.Example.COM:443", "ZE_SECRET_KEY": strongKey}, true},
 		{"key mode rejects weak secret", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://search.example.com", "ZE_SECRET_KEY": "short-key-16char"}, false},
 		{"key mode rejects repetitive secret", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://search.example.com", "ZE_SECRET_KEY": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, false},
