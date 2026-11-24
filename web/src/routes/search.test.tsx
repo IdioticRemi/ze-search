@@ -2824,3 +2824,21 @@ test("Back to a /search entry created by Profile A never replays its query under
     "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   );
 });
+
+test("a Profile A entry seen as Profile B drops its _p-bound boot prefetch", async () => {
+  mocks.params = { q: "cats" };
+  qc.setQueryData(authSessionQuery.queryKey, {
+    authMode: "key",
+    authenticated: true,
+    profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  });
+  mocks.historyState = { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" };
+  window.__zeBoot = {
+    search: "?q=cats&_p=prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    res: Promise.resolve(new Response(null, { status: 409 })),
+  };
+  await render();
+  expect(container.textContent).toContain("Session changed");
+  // Otherwise B's next deliberate search for "cats" would adopt it and fail.
+  expect(window.__zeBoot).toBeUndefined();
+});

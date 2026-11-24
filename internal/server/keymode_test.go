@@ -383,8 +383,9 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	cookieA = findCookie(recLoginA.Result().Cookies(), profileCookieHTTPS)
 
 	// Management logout affects ONLY management session, leaving Profile A intact!
-	if rec := env.do("POST", "/manage/api/logout", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("mgmt logout = %d", rec.Code)
+	// It emits no Set-Cookie, so a delayed response can't erase a newer tab's management cookie.
+	if rec := env.do("POST", "/manage/api/logout", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusNoContent || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("mgmt logout = %d, cookies %+v", rec.Code, rec.Result().Cookies())
 	}
 	if rec := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{cookieA, mgmtCookie}, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("logged-out mgmt cookie should fail, got %d", rec.Code)

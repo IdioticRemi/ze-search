@@ -16,6 +16,7 @@ import { ApiError, loginWithKey } from "../lib/api";
 import {
   applyAuthSession,
   parsePastedClaimInput,
+  resumeTarget,
   safeReturnPath,
   setPendingClaimHandoff,
   useAuthSession,
@@ -25,7 +26,14 @@ import { Logo } from "./chrome";
 const inputCls =
   "h-10 pointer-coarse:min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link";
 
-export function SignInGate({ returnTo }: { returnTo?: string }) {
+export function SignInGate({
+  returnTo,
+  expectedProfile,
+}: {
+  returnTo?: string;
+  /** Profile that owns the page being resumed (e.g. a stamped /search entry). */
+  expectedProfile?: string;
+}) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const safeReturn = safeReturnPath(returnTo);
@@ -42,9 +50,10 @@ export function SignInGate({ returnTo }: { returnTo?: string }) {
     onSuccess: (sess) => {
       setKey("");
       applyAuthSession(qc, sess, true);
-      if (safeReturn) {
+      const target = resumeTarget(safeReturn, sess.profileId, expectedProfile);
+      if (target) {
         // Use a full navigation so server-side custom bangs resolve for this profile.
-        window.location.replace(safeReturn);
+        window.location.replace(target);
         return;
       }
       void navigate({ to: "/", replace: true });

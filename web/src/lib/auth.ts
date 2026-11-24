@@ -344,6 +344,23 @@ export function safeReturnPath(raw: string | undefined | null): string | null {
 }
 
 /**
+ * Where to go after signing in. A resumed search is bound to the profile that
+ * just signed in with `_p`, so the server refuses it if another tab switches the
+ * cookie first; a page owned by a different profile is never resumed.
+ */
+export function resumeTarget(
+  safeReturn: string | null,
+  profileId: string | undefined,
+  expectedProfile: string | undefined,
+): string | null {
+  if (!safeReturn) return null;
+  if (expectedProfile && profileId !== expectedProfile) return null;
+  const url = new URL(safeReturn, window.location.origin);
+  if (url.pathname === "/search" && profileId) url.searchParams.set("_p", profileId);
+  return url.pathname + url.search;
+}
+
+/**
  * Parses `/access#k=<account-key>[&q=<query>]` preserving Unicode, literal `+`
  * (`%2B`), `&` (`%26`) and bangs (`!`).
  */

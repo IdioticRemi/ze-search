@@ -108,6 +108,12 @@ export function SearchPage() {
   }
   const sessionProfile = session?.profileId;
   useEffect(() => {
+    if (keyMode && owner && sessionProfile && owner !== sessionProfile) {
+      // This entry's boot prefetch is bound to the other profile; drop it so a
+      // later search for the same query isn't refused as a profile mismatch.
+      window.__zeBoot = undefined;
+      return;
+    }
     if (
       !keyMode ||
       !authenticated ||
@@ -125,7 +131,12 @@ export function SearchPage() {
     return <div className="min-h-dvh" />;
   }
   if (keyMode && !authenticated) {
-    return <SignInGate returnTo={`${window.location.pathname}${window.location.search}`} />;
+    return (
+      <SignInGate
+        returnTo={`${window.location.pathname}${window.location.search}`}
+        expectedProfile={owner ?? undefined}
+      />
+    );
   }
   if (owner && keyMode && session?.profileId !== owner) {
     return (

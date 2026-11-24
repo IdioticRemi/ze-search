@@ -63,6 +63,9 @@ const COPY: Record<
   },
 };
 
+/** Base back-off between failed session checks after a redemption. */
+export const CLAIM_RETRY_MS = 400;
+
 export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const qc = useQueryClient();
   const copy = COPY[kind];
@@ -76,7 +79,12 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const [confirmedForProfile, setConfirmedForProfile] = useState<string | null>(null);
   const [issued, setIssued] = useState<IssuedKeyResponse | null>(null);
   const [sessionChanged, setSessionChanged] = useState(false);
-  const [keyHidden, setKeyHidden] = useState(false);
+  // Set when a redeemed key had to stay hidden: "switched" when the live session
+  // is another profile or signed out, "unconfirmed" when it couldn't be checked.
+  const [keyHidden, setKeyHidden] = useState<{
+    reason: "switched" | "unconfirmed";
+    profileId: string;
+  } | null>(null);
   const selfResetting = useRef(false);
   const hasIssued = useRef(false);
   const { session } = useAuthSession();
@@ -152,11 +160,11 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
     },
     onSuccess: async (res) => {
       clearCapturedClaim();
-      const hideKey = () => {
+      const hideKey = (reason: "switched" | "unconfirmed") => {
         hasIssued.current = false;
         setIssued(null);
         setPreview(null);
-        setKeyHidden(true);
+        setKeyHidden({ reason, profileId: res.profileId });
         setSessionChanged(true);
       };
       // An epoch bump alone is not proof of a cross-tab switch: our own session
@@ -169,12 +177,13 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
           sess = await getAuthSession();
         } catch {
           // Never assume the session: another tab may have switched the shared
-          // cookie before this tab heard about it. Retry, then fail closed.
+          // cookie before this tab heard about it. Back off, retry, then fail closed.
+          if (attempt < 2) await new Promise((r) => setTimeout(r, CLAIM_RETRY_MS * (attempt + 1)));
           continue;
         }
         if (getAuthEpoch() !== checkEpoch) continue;
         if (!sess.authenticated || sess.profileId !== res.profileId) {
-          hideKey();
+          hideKey("switched");
           return;
         }
         // Suppress our own callback strictly around the synchronous reset calls
@@ -191,7 +200,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
         setIssued(res);
         return;
       }
-      hideKey();
+      hideKey("unconfirmed");
     },
   });
 
@@ -204,14 +213,30 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
 
         {showSessionChanged ? (
           <div className="space-y-4 rounded-2xl border border-line bg-surface p-5 sm:p-6">
-            <h1 className="text-base font-semibold text-fg">Session changed</h1>
-            <p className="text-sm text-muted">
-              This browser&apos;s session was signed out or switched in another tab.
-            </p>
-            {keyHidden && (
+            <h1 className="text-base font-semibold text-fg">
+              {keyHidden?.reason === "unconfirmed"
+                ? "Couldn't confirm your session"
+                : "Session changed"}
+            </h1>
+            {keyHidden?.reason !== "unconfirmed" && (
+              <p className="text-sm text-muted">
+                This browser&apos;s session was signed out or switched in another tab.
+              </p>
+            )}
+            {keyHidden?.reason === "switched" && (
               <p role="alert" className="text-sm text-danger">
                 This link was used, but its account key could not be shown safely. Ask the server
-                operator for a recovery link.
+                operator for a recovery link for{" "}
+                <code className="font-mono text-xs">{keyHidden.profileId}</code>.
+              </p>
+            )}
+            {keyHidden?.reason === "unconfirmed" && (
+              <p role="alert" className="text-sm text-danger">
+                This link was used, but this tab couldn&apos;t reach the server to confirm which
+                profile it&apos;s signed in to, so the account key stays hidden. If this browser is
+                still signed in to <code className="font-mono text-xs">{keyHidden.profileId}</code>,
+                replace its key in Settings → Account. Otherwise ask the server operator for a
+                recovery link.
               </p>
             )}
             <Link

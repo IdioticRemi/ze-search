@@ -17,6 +17,7 @@ import {
   onAuthReset,
   parseAccessFragment,
   parsePastedClaimInput,
+  resumeTarget,
   safeReturnPath,
   setPendingRotatedKey,
   setRotatedKeyLost,
@@ -43,7 +44,7 @@ import {
 import { RootLayout } from "../components/root-layout";
 import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
 import { AccessPage } from "./access";
-import { ClaimPage } from "./claim";
+import { CLAIM_RETRY_MS, ClaimPage } from "./claim";
 import { ManagePage } from "./manage";
 import { SettingsPage } from "./settings";
 
@@ -138,6 +139,11 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
+/** Waits out the claim page's back-off between failed session checks. */
+async function waitClaimRetries() {
+  await act(() => new Promise((r) => setTimeout(r, CLAIM_RETRY_MS * 3 + 100)));
+  await flush();
+}
 async function flush() {
   await act(async () => {
     await new Promise((r) => setTimeout(r, 0));
@@ -159,6 +165,20 @@ describe("auth URL and fragment helpers", () => {
     expect(safeReturnPath("/manage")).toBeNull();
     expect(safeReturnPath("/search?q=hello+world")).toBe("/search?q=hello+world");
     expect(safeReturnPath("/settings")).toBe("/settings");
+  });
+
+  test("resumeTarget binds a resumed search to the signed-in profile and never resumes another profile's page", () => {
+    const A = "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B = "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    expect(resumeTarget(null, A, undefined)).toBeNull();
+    // Unowned entry: bound to whoever signed in, so a cookie switch before arrival is refused.
+    expect(resumeTarget("/search?q=caf%C3%A9+%26", B, undefined)).toBe(
+      `/search?q=caf%C3%A9+%26&_p=${B}`,
+    );
+    // Entry stamped for A: resumed for A, never for B.
+    expect(resumeTarget("/search?q=cats", A, A)).toBe(`/search?q=cats&_p=${A}`);
+    expect(resumeTarget("/search?q=cats", B, A)).toBeNull();
+    expect(resumeTarget("/settings", B, undefined)).toBe("/settings");
   });
 
   test("parsePastedClaimInput extracts invite, owner_claim and recovery links", () => {
@@ -651,7 +671,7 @@ describe("Personal Settings vs /manage boundary", () => {
     await act(async () => {
       rejectSession(new ApiError(0, "network_error", "offline"));
     });
-    await flush();
+    await waitClaimRetries();
     expect(container.textContent).not.toContain("Session changed");
     expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
       issuedKey,
@@ -877,11 +897,14 @@ describe("Personal Settings vs /manage boundary", () => {
         .find((b) => b.textContent?.includes("Claim profile"))!
         .click();
     });
-    await flush();
+    await waitClaimRetries();
 
     expect(container.textContent).not.toContain(issuedKey);
     expect(container.querySelector("#ze-issued-key")).toBeNull();
-    expect(container.textContent).toContain("Ask the server operator for a recovery link");
+    // The browser may still be signed in to the claimed profile: offer self-service first.
+    expect(container.textContent).toContain("Couldn't confirm your session");
+    expect(container.textContent).toContain("replace its key in Settings → Account");
+    expect(container.textContent).toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
   });
 
   test("ClaimPage refuses to synthesize Profile A key when another tab switches during failed follow-up session check", async () => {
@@ -930,11 +953,11 @@ describe("Personal Settings vs /manage boundary", () => {
       setActiveProfileHeader("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
       rejectSession(new ApiError(0, "network_error", "aborted"));
     });
-    await flush();
+    await waitClaimRetries();
 
-    expect(container.textContent).toContain("Session changed");
     expect(container.textContent).not.toContain(issuedKey);
-    expect(container.textContent).toContain("Ask the server operator for a recovery link");
+    expect(container.querySelector("#ze-issued-key")).toBeNull();
+    expect(container.textContent).toContain("ask the server operator for a recovery link");
   });
 
   test("key rotation preserves one-time replacement key even if concurrent session refresh observes revoked session and unmounts Settings", async () => {

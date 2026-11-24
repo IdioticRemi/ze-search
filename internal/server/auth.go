@@ -205,19 +205,6 @@ func (s *Server) setManageCookie(w http.ResponseWriter, token string, expires ti
 	})
 }
 
-func (s *Server) clearManageCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     s.manageCookieName(),
-		Value:    "",
-		Path:     "/manage",
-		HttpOnly: true,
-		Secure:   s.isHTTPS(),
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   -1,
-		Expires:  time.Unix(0, 0).UTC(),
-	})
-}
-
 func (s *Server) readProfileSession(r *http.Request) (store.ProfileSession, string, bool) {
 	c, err := r.Cookie(s.profileCookieName())
 	if err != nil || c.Value == "" {
@@ -681,8 +668,9 @@ func (s *Server) handleManageLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// POST /manage/api/logout — revokes only the current management session and
-// clears the management cookie (including already-expired cookies).
+// POST /manage/api/logout — revokes only the current management session. Like
+// profile logout it never deletes the cookie: a delayed response could erase
+// the cookie a newer sign-in in another tab just set.
 func (s *Server) handleManageLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.keyMode() {
@@ -698,6 +686,5 @@ func (s *Server) handleManageLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not revoke management session")
 		return
 	}
-	s.clearManageCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
