@@ -122,7 +122,7 @@ beforeEach(() => {
   clearCapturedAccess();
   clearCapturedClaim();
   setPendingRotatedKey(null);
-  setRotatedKeyLost(false);
+  setRotatedKeyLost(null);
   setActiveProfileHeader(null);
   window.__zeBoot = undefined;
   localStorage.clear();
@@ -593,7 +593,7 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(container.textContent).toContain("Session changed");
   });
 
-  test("ClaimPage never flashes 'Session changed' while redeeming and preserves key if follow-up session fetch fails", async () => {
+  test("ClaimPage never flashes 'Session changed' while redeeming and retries a failed follow-up session check", async () => {
     const issuedKey = "K".repeat(43);
     window.history.replaceState(null, "", "/claim#t=claimtok-noflash");
     vi.mocked(getAuthSession).mockResolvedValueOnce({ authMode: "key", authenticated: false });
@@ -625,14 +625,20 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(container.textContent).toContain("Claim profile");
 
     // Defer follow-up getAuthSession() to prove "Session changed" never flashes mid-redemption,
-    // then reject it to prove IssuedKeyCard still displays the one-time account key.
+    // then reject it: the retry confirms the claimed profile before the key is shown.
     let rejectSession!: (err: unknown) => void;
-    vi.mocked(getAuthSession).mockImplementationOnce(
-      () =>
-        new Promise((_res, rej) => {
-          rejectSession = rej;
-        }),
-    );
+    vi.mocked(getAuthSession)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            rejectSession = rej;
+          }),
+      )
+      .mockResolvedValue({
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      });
     const btn = [...container.querySelectorAll("button")].find((b) =>
       b.textContent?.includes("Claim profile"),
     )!;
@@ -843,6 +849,41 @@ describe("Personal Settings vs /manage boundary", () => {
     );
   });
 
+  test("ClaimPage never assumes the session when every follow-up check fails, even with no observed epoch change", async () => {
+    const issuedKey = "F".repeat(43);
+    window.history.replaceState(null, "", "/claim#t=claimtok-all-fail");
+    vi.mocked(getAuthSession).mockResolvedValueOnce({ authMode: "key", authenticated: false });
+    vi.mocked(previewClaim).mockResolvedValueOnce({
+      kind: "owner_claim",
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      expiresAt: "2026-11-24T00:00:00Z",
+    });
+    vi.mocked(redeemClaim).mockResolvedValueOnce({
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      accountKey: issuedKey,
+    });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ClaimPage kind="owner_claim" />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    // Another tab may have switched the shared cookie without this tab hearing yet.
+    vi.mocked(getAuthSession).mockRejectedValue(new ApiError(0, "network_error", "offline"));
+    await act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Claim profile"))!
+        .click();
+    });
+    await flush();
+
+    expect(container.textContent).not.toContain(issuedKey);
+    expect(container.querySelector("#ze-issued-key")).toBeNull();
+    expect(container.textContent).toContain("Ask the server operator for a recovery link");
+  });
+
   test("ClaimPage refuses to synthesize Profile A key when another tab switches during failed follow-up session check", async () => {
     const issuedKey = "S".repeat(43);
     window.history.replaceState(null, "", "/claim#t=claimtok-race-fail");
@@ -867,12 +908,14 @@ describe("Personal Settings vs /manage boundary", () => {
     await flush();
 
     let rejectSession!: (err: unknown) => void;
-    vi.mocked(getAuthSession).mockImplementationOnce(
-      () =>
-        new Promise((_res, rej) => {
-          rejectSession = rej;
-        }),
-    );
+    vi.mocked(getAuthSession)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            rejectSession = rej;
+          }),
+      )
+      .mockRejectedValue(new ApiError(0, "network_error", "offline"));
     const btn = [...container.querySelectorAll("button")].find((b) =>
       b.textContent?.includes("Claim profile"),
     )!;
@@ -1013,8 +1056,9 @@ describe("Personal Settings vs /manage boundary", () => {
     // Profile A's rotated key MUST NEVER appear, and Profile B's session is applied!
     expect(container.textContent).not.toContain(rotatedKey);
     expect(getActiveProfileHeader()).toBe("prf_bbbbbbbbbbbbbbbbbbbbbbbbbb");
-    // ...but the user is told the key was hidden and how to recover.
+    // ...but the user is told which profile's key was hidden and how to recover.
     expect(container.textContent).toContain("so the new key was not shown");
+    expect(container.textContent).toContain("prf_aaaaaaaaaaaaaaaaaaaaaaaaaa");
   });
 
   test("hidden rotation key still shows the recovery notice after Settings unmounted to the sign-in gate", async () => {

@@ -43,9 +43,15 @@
         e.dataset.density = d;
         var l = location;
         if (l.pathname === "/search" && /[?&]q=[^&]/.test(l.search)) {
-          var p = fetch("/api/search" + l.search, { headers: { Accept: "application/json" } });
+          // A reloaded or restored entry keeps the profile that created it, so
+          // the server refuses (409) instead of running it under another profile.
+          var s = l.search,
+            h = history.state,
+            o = h && h.zeProfile;
+          if (typeof o === "string" && o && !/[?&]_p=/.test(s)) s += "&_p=" + encodeURIComponent(o);
+          var p = fetch("/api/search" + s, { headers: { Accept: "application/json" } });
           p.catch(function () {});
-          window.__zeBoot = { search: l.search, res: p };
+          window.__zeBoot = { search: s, res: p };
         }
       })();
     </script>

@@ -74,7 +74,7 @@ export function AccountSection() {
           sess = await getAuthSession();
         } catch {
           setConfirmRotate(false);
-          setRotatedKeyLost(true);
+          setRotatedKeyLost(issued.profileId);
           return;
         }
         if (getAuthEpoch() !== checkEpoch) {
@@ -82,12 +82,12 @@ export function AccountSection() {
         }
         if (sess.authenticated && sess.profileId && sess.profileId !== issued.profileId) {
           applyAuthSession(qc, sess, false);
-          setRotatedKeyLost(true);
+          setRotatedKeyLost(issued.profileId);
           return;
         }
         const active = getActiveProfileHeader();
         if (active && active !== issued.profileId) {
-          setRotatedKeyLost(true);
+          setRotatedKeyLost(issued.profileId);
           return;
         }
         setConfirmRotate(false);
@@ -99,7 +99,7 @@ export function AccountSection() {
       // Still unable to confirm after 3 checks: fail closed (never risk leaking
       // the key into another profile) and tell the user recovery is needed.
       setConfirmRotate(false);
-      setRotatedKeyLost(true);
+      setRotatedKeyLost(issued.profileId);
     },
   });
 
@@ -337,13 +337,13 @@ export function RotatedKeyLostNotice() {
       >
         <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
         <p className="min-w-0 flex-1">
-          An account key was replaced, but this tab switched profiles or could not confirm the
-          session, so the new key was not shown. Ask the server operator for a recovery link for
-          that profile.
+          The account key for <code className="font-mono text-xs">{lost}</code> was replaced, but
+          this tab switched profiles or could not confirm the session, so the new key was not shown.
+          Ask the server operator for a recovery link for that Profile ID.
         </p>
         <button
           type="button"
-          onClick={() => setRotatedKeyLost(false)}
+          onClick={() => setRotatedKeyLost(null)}
           className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-muted hover:bg-raised hover:text-fg pointer-coarse:min-h-11"
         >
           Dismiss

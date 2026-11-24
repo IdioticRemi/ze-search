@@ -141,11 +141,8 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   }, [kind, token]);
 
   const redeem = useMutation({
-    mutationFn: (vars: {
-      confirmSwitch: boolean;
-      expectedProfileId?: string;
-      startEpoch: number;
-    }) => redeemClaim(kind, token, vars.confirmSwitch, vars.expectedProfileId),
+    mutationFn: (vars: { confirmSwitch: boolean; expectedProfileId?: string }) =>
+      redeemClaim(kind, token, vars.confirmSwitch, vars.expectedProfileId),
     onError: (err) => {
       if (err instanceof ApiError && err.code === "confirm_switch_required") {
         // Refresh session so the confirmation checkbox updates to the newly signed-in profile.
@@ -153,7 +150,7 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
         void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
       }
     },
-    onSuccess: async (res, vars) => {
+    onSuccess: async (res) => {
       clearCapturedClaim();
       const hideKey = () => {
         hasIssued.current = false;
@@ -171,14 +168,9 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
         try {
           sess = await getAuthSession();
         } catch {
-          // Offline and auth changed meanwhile: nothing proves this tab is still ours.
-          if (getAuthEpoch() !== vars.startEpoch) {
-            hideKey();
-            return;
-          }
-          // Transient network error with no concurrent auth change: keep the key
-          // visible for the user to save.
-          sess = { authMode: "key", authenticated: true, profileId: res.profileId };
+          // Never assume the session: another tab may have switched the shared
+          // cookie before this tab heard about it. Retry, then fail closed.
+          continue;
         }
         if (getAuthEpoch() !== checkEpoch) continue;
         if (!sess.authenticated || sess.profileId !== res.profileId) {
@@ -310,7 +302,6 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
                         redeem.mutate({
                           confirmSwitch,
                           expectedProfileId: activeProfileId || undefined,
-                          startEpoch: getAuthEpoch(),
                         })
                       }
                       className="inline-flex h-10 items-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
