@@ -15,16 +15,18 @@ export function Select<V extends string>({
   label,
   id,
   icon,
+  valueLabel,
   triggerClassName = "",
   align = "start",
 }: {
   value: V;
   onChange: (v: V) => void;
-  items: SelectItem<V>[];
+  items: readonly SelectItem<V>[];
   /** Accessible name when there's no visible <label for>. */
   label?: string;
   id?: string;
   icon?: ReactNode;
+  valueLabel?: ReactNode;
   triggerClassName?: string;
   align?: "start" | "end";
 }) {
@@ -47,7 +49,11 @@ export function Select<V extends string>({
         ].join(" ")}
       >
         {icon}
-        <S.Value className="truncate" />
+        {valueLabel !== undefined ? (
+          <S.Value className="truncate">{() => valueLabel}</S.Value>
+        ) : (
+          <S.Value className="truncate" />
+        )}
         <S.Icon className="ml-auto text-muted">
           <ChevronDown aria-hidden className="size-3.5" />
         </S.Icon>
@@ -56,17 +62,18 @@ export function Select<V extends string>({
         <S.Positioner
           alignItemWithTrigger={false}
           sideOffset={6}
+          collisionPadding={12}
           align={align}
           className="z-50 outline-none"
         >
           <S.Popup
             className={[
-              "min-w-[var(--anchor-width)] origin-[var(--transform-origin)] overflow-hidden rounded-xl border border-line-strong bg-surface p-1 text-fg",
+              "min-w-[var(--anchor-width)] max-w-[calc(100vw-1.5rem)] origin-[var(--transform-origin)] overflow-hidden rounded-xl border border-line-strong bg-surface p-1 text-fg",
               "shadow-[var(--ze-shadow-lg)] outline-none transition-[scale,opacity] duration-100",
               "data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0",
             ].join(" ")}
           >
-            <S.List className="max-h-[min(20rem,var(--available-height))] overflow-y-auto outline-none">
+            <S.List className="max-h-[min(26rem,var(--available-height))] overflow-y-auto outline-none pointer-coarse:max-h-[min(32rem,var(--available-height))]">
               {items.map((it) => (
                 <S.Item
                   key={it.value}
@@ -79,7 +86,7 @@ export function Select<V extends string>({
                   <S.ItemIndicator className="col-start-1">
                     <Check aria-hidden className="size-3.5 text-link" />
                   </S.ItemIndicator>
-                  <S.ItemText className="col-start-2 whitespace-nowrap">{it.label}</S.ItemText>
+                  <S.ItemText className="col-start-2 min-w-0 truncate">{it.label}</S.ItemText>
                 </S.Item>
               ))}
             </S.List>

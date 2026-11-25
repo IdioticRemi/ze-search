@@ -507,6 +507,8 @@ type AIFollowUpRequest struct {
 	Time TimeRange `json:"time"`
 	// Lens is the original search's lens id, if any, so the sources match.
 	Lens string `json:"lens,omitempty"`
+	// Lang is the original search's language override, if any, so the sources match.
+	Lang string `json:"lang,omitempty"`
 	// Messages alternate, start with the first assistant answer and end
 	// with the new user question.
 	Messages []AITurn `json:"messages"`

@@ -55,21 +55,23 @@ test.each([
 );
 
 test.each([
-  { state: null, want: "/api/search?q=cats" },
+  { state: null, search: "?q=cats", want: "/api/search?q=cats" },
+  { state: null, search: "?q=cats&lang=nl", want: "/api/search?q=cats&lang=nl" },
   {
     state: { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" },
-    want: "/api/search?q=cats&_p=prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    search: "?q=cats&lang=nl",
+    want: "/api/search?q=cats&lang=nl&_p=prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   },
 ])(
   "boot search prefetch binds a restored entry to its owning profile ($want)",
-  ({ state, want }) => {
+  ({ state, search, want }) => {
     const fetch = vi.fn(() => Promise.resolve(new Response("{}")));
     const win: { __zeBoot?: { search: string } } = {};
     runInNewContext(boot, {
       localStorage,
       matchMedia: () => media,
       document,
-      location: { pathname: "/search", search: "?q=cats" },
+      location: { pathname: "/search", search },
       history: { state },
       fetch,
       window: win,

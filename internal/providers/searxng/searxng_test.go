@@ -431,3 +431,65 @@ func TestSuggestFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchLanguageParam(t *testing.T) {
+	var gotHas bool
+	var gotLang string
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotHas = r.URL.Query().Has("language")
+		gotLang = r.URL.Query().Get("language")
+		if r.URL.Path == "/autocompleter" {
+			_, _ = w.Write([]byte(`["koffie", ["koffie"]]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+
+	c, err := New(Config{URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		vertical provider.Vertical
+		lang     string
+		wantHas  bool
+		wantLang string
+	}{
+		{"explicit nl on web", provider.VerticalWeb, "nl", true, "nl"},
+		{"explicit nl on news", provider.VerticalNews, "nl", true, "nl"},
+		{"explicit nl on images", provider.VerticalImages, "nl", true, "nl"},
+		{"explicit nl on videos", provider.VerticalVideos, "nl", true, "nl"},
+		{"explicit nl on maps", provider.VerticalMaps, "nl", true, "nl"},
+		{"explicit all", provider.VerticalWeb, "all", true, "all"},
+		{"auto omits language", provider.VerticalWeb, "auto", false, ""},
+		{"empty omits language", provider.VerticalWeb, "", false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotHas, gotLang, gotPath = false, "", ""
+			if _, err := c.Search(context.Background(), provider.Query{
+				Text:     "koffie",
+				Vertical: tc.vertical,
+				Language: tc.lang,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if gotPath != "/search" || gotHas != tc.wantHas || gotLang != tc.wantLang {
+				t.Fatalf("path=%q hasLanguage=%v lang=%q, want /search has=%v lang=%q", gotPath, gotHas, gotLang, tc.wantHas, tc.wantLang)
+			}
+		})
+	}
+
+	gotHas, gotLang, gotPath = false, "", ""
+	if _, err := c.Suggest(context.Background(), "koffie"); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/autocompleter" || gotHas {
+		t.Fatalf("suggest sent language=%q (has=%v)", gotLang, gotHas)
+	}
+}

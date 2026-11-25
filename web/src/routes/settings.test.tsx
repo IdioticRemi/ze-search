@@ -1161,3 +1161,46 @@ test("back-to-back unrelated saves and overlapping failed opt-out preserve serve
   expect(container.textContent).toContain("Couldn't save article paywall checks.");
   expect(container.textContent).toContain("Saved");
 });
+
+test("results language shares the expected option order and preserves legacy saved values", async () => {
+  const langTrigger = () => {
+    const label = [...container.querySelectorAll("label")].find(
+      (el) => el.textContent === "Results language",
+    )!;
+    return container.querySelector<HTMLButtonElement>(`#${CSS.escape(label.htmlFor)}`)!;
+  };
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SettingsPage />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => langTrigger().click());
+  const labels = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map(
+    (o) => o.textContent,
+  );
+  expect(labels).toEqual([
+    "Automatic",
+    "All languages",
+    "English",
+    "Français",
+    "Nederlands",
+    "Deutsch",
+    "Español",
+    "Italiano",
+    "Português",
+    "日本語",
+  ]);
+  await act(async () => langTrigger().click());
+
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, language: "nl-BE" });
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SettingsPage />
+      </QueryClientProvider>,
+    ),
+  );
+  expect(langTrigger().textContent).toContain("nl-BE");
+});

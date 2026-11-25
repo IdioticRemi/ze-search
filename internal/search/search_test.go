@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,13 +23,18 @@ type stubProvider struct {
 	calls   atomic.Int32
 	started chan struct{} // closed on first call, if set
 	gate    chan struct{} // if set, Search blocks until closed
+	mu      sync.Mutex
+	seen    []provider.Query
 }
 
 func (s *stubProvider) Verticals() []provider.Vertical {
 	return []provider.Vertical{provider.VerticalWeb, provider.VerticalNews}
 }
 
-func (s *stubProvider) Search(context.Context, provider.Query) (*provider.Response, error) {
+func (s *stubProvider) Search(_ context.Context, q provider.Query) (*provider.Response, error) {
+	s.mu.Lock()
+	s.seen = append(s.seen, q)
+	s.mu.Unlock()
 	if s.calls.Add(1) == 1 && s.started != nil {
 		close(s.started)
 	}
@@ -589,5 +595,56 @@ func TestCursorsRoundTripPerProvider(t *testing.T) {
 	bad.Cursor = "%%%"
 	if _, err := s.Search(context.Background(), bad); !errors.Is(err, ErrBadCursor) {
 		t.Errorf("bad cursor err = %v", err)
+	}
+}
+
+func TestLanguageCacheAndSingleflightIsolation(t *testing.T) {
+	p := &stubProvider{results: []api.Result{res("1", "a.com", "x")}}
+	s := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
+	ctx := context.Background()
+
+	for _, lang := range []string{"fr", "fr", "nl", "auto", "nl"} {
+		req := web("q")
+		req.Language = lang
+		if _, err := s.Search(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.mu.Lock()
+	gotLangs := make([]string, len(p.seen))
+	for i, q := range p.seen {
+		gotLangs[i] = q.Language
+	}
+	p.mu.Unlock()
+	if want := []string{"fr", "nl", "auto"}; !slices.Equal(gotLangs, want) {
+		t.Fatalf("provider languages = %v, want %v", gotLangs, want)
+	}
+
+	// Concurrent in-flight searches with distinct languages must not coalesce together.
+	concurrent := &stubProvider{
+		results: []api.Result{res("1", "a.com", "x")},
+		gate:    make(chan struct{}),
+	}
+	s2 := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: concurrent}})
+	errs := make(chan error, 4)
+	for _, lang := range []string{"fr", "fr", "nl", "nl"} {
+		go func() {
+			req := web("inflight")
+			req.Language = lang
+			_, err := s2.Search(ctx, req)
+			errs <- err
+		}()
+	}
+	for concurrent.calls.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	close(concurrent.gate)
+	for range 4 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := concurrent.calls.Load(); n != 2 {
+		t.Fatalf("expected 2 upstream calls (one per language), got %d", n)
 	}
 }

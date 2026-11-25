@@ -5,8 +5,9 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import type { Result } from "../gen/api";
 import { ApiError } from "../lib/api";
 import { flattenImages, tileRatio, type ImageItem } from "../lib/images";
+import type { SearchLanguage } from "../lib/languages";
 import { linkProps } from "../lib/links";
-import { imageSearchQuery, searchQuery } from "../lib/queries";
+import { imageSearchQuery, sameResultScope, searchQuery } from "../lib/queries";
 import { DegradedNote, ErrorState, HiddenResultsNote, SourcesFailure } from "./results";
 import { LensEmpty } from "./lens-state";
 
@@ -15,17 +16,18 @@ type Props = {
   time?: string;
   lens?: string;
   lensName?: string;
+  lang?: SearchLanguage;
   img?: string;
   ip?: string;
   newTab: boolean;
 };
 
-export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props) {
+export function ImageResults({ q, time, lens, lensName, lang, img, ip, newTab }: Props) {
   const navigate = useNavigate();
   const query = useInfiniteQuery({
-    ...imageSearchQuery({ q, time, lens }),
+    ...imageSearchQuery({ q, time, lens, lang }),
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey.at(-1) === (lens ?? "") ? keepPreviousData(previous) : undefined,
+      sameResultScope(previousQuery?.queryKey, lens, lang) ? keepPreviousData(previous) : undefined,
   });
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } = query;
   const items = useMemo(() => (data ? flattenImages(data.pages, data.pageParams) : []), [data]);
@@ -37,7 +39,7 @@ export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props
   const index = img && !isPlaceholderData ? items.findIndex((it) => it.result.id === img) : -1;
   const needPage = !!img && !!ip && index < 0 && !isPlaceholderData;
   const pageQ = useQuery({
-    ...searchQuery({ q, time, lens, type: "images", page: ip }),
+    ...searchQuery({ q, time, lens, lang, type: "images", page: ip }),
     enabled: needPage,
   });
   const invalidLens = [error, pageQ.error].find(
@@ -51,7 +53,7 @@ export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props
   const viewerList = index >= 0 ? items : pageItems;
   const viewerIndex = index >= 0 ? index : pageIndex;
 
-  const base = { q, time, lens, type: "images" as const };
+  const base = { q, time, lens, lang, type: "images" as const };
   // Whether this history entry is a viewer we pushed from the grid. Kept in
   // history state (not memory) so it survives Back/Forward: closing such a
   // viewer goes back; a direct entry (new tab, reload) is replaced instead so
@@ -79,12 +81,12 @@ export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props
     if (img && viewerIndex < 0 && settled) {
       void navigate({
         to: "/search",
-        search: { q, time, lens, type: "images" },
+        search: { q, time, lens, lang, type: "images" },
         replace: true,
         resetScroll: false,
       });
     }
-  }, [img, viewerIndex, settled, navigate, q, time, lens]);
+  }, [img, viewerIndex, settled, navigate, q, time, lens, lang]);
 
   const close = () => {
     if (pushed) {
@@ -155,7 +157,7 @@ export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props
                 Did you mean{" "}
                 <Link
                   to="/search"
-                  search={{ q: first.corrections[0], time, lens, type: "images" }}
+                  search={{ q: first.corrections[0], time, lens, lang, type: "images" }}
                   className="font-medium text-link italic hover:underline"
                 >
                   {first.corrections[0]}
@@ -175,7 +177,7 @@ export function ImageResults({ q, time, lens, lensName, img, ip, newTab }: Props
               ) : lens ? (
                 <LensEmpty {...base} name={lensName ?? "this lens"} />
               ) : (
-                <ImagesEmpty q={q} time={time} />
+                <ImagesEmpty q={q} time={time} lang={lang} />
               )
             ) : (
               <ImageGrid
@@ -220,6 +222,7 @@ type LinkSearch = {
   q: string;
   time?: string;
   lens?: string;
+  lang?: SearchLanguage;
   type: "images";
   img: string;
   ip?: string;
@@ -345,7 +348,7 @@ function ShowMore({
   );
 }
 
-function ImagesEmpty({ q, time }: { q: string; time?: string }) {
+function ImagesEmpty({ q, time, lang }: { q: string; time?: string; lang?: SearchLanguage }) {
   return (
     <div className="py-6">
       <p className="text-fg">
@@ -354,14 +357,30 @@ function ImagesEmpty({ q, time }: { q: string; time?: string }) {
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
         {time && (
           <li>
-            <Link to="/search" search={{ q, type: "images" }} className="text-link hover:underline">
+            <Link
+              to="/search"
+              search={{ q, lang, type: "images" }}
+              className="text-link hover:underline"
+            >
               Search any time
             </Link>{" "}
             instead of the selected range.
           </li>
         )}
+        {lang && (
+          <li>
+            <Link
+              to="/search"
+              search={{ q, time, type: "images" }}
+              className="text-link hover:underline"
+            >
+              Use my default language
+            </Link>{" "}
+            instead of the selected language.
+          </li>
+        )}
         <li>
-          <Link to="/search" search={{ q, time }} className="text-link hover:underline">
+          <Link to="/search" search={{ q, time, lang }} className="text-link hover:underline">
             Search the web
           </Link>{" "}
           instead.

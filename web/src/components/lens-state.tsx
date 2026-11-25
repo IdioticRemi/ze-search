@@ -1,11 +1,11 @@
 import { Link } from "@tanstack/react-router";
 import type { SearchParams } from "../lib/api";
 
-export function SearchAllSites({ q, time, type }: SearchParams) {
+export function SearchAllSites({ q, time, type, lang }: SearchParams) {
   return (
     <Link
       to="/search"
-      search={{ q, time, type }}
+      search={{ q, time, type, lang }}
       className="inline-flex min-h-11 items-center text-sm text-link hover:underline"
     >
       Search all sites
@@ -19,7 +19,18 @@ export function LensEmpty({ name, ...params }: SearchParams & { name: string }) 
       <p className="text-fg">
         No results for “{params.q}” in {name}.
       </p>
-      <SearchAllSites {...params} />
+      <div className="flex flex-wrap gap-x-4">
+        <SearchAllSites {...params} />
+        {params.lang && (
+          <Link
+            to="/search"
+            search={{ q: params.q, time: params.time, type: params.type, lens: params.lens }}
+            className="inline-flex min-h-11 items-center text-sm text-link hover:underline"
+          >
+            Use my default language
+          </Link>
+        )}
+      </div>
     </div>
   );
 }

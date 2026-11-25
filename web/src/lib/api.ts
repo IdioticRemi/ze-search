@@ -1,3 +1,4 @@
+import type { SearchLanguage } from "./languages";
 import type { VerticalId } from "./verticals";
 import type {
   AccessResponse,
@@ -275,6 +276,7 @@ export type SearchParams = {
   time?: string;
   type?: VerticalId;
   lens?: string;
+  lang?: SearchLanguage;
 };
 
 declare global {
@@ -292,12 +294,15 @@ function takeBootRequest(
   if (!boot) return undefined;
   window.__zeBoot = undefined;
   const b = new URLSearchParams(boot.search);
+  const langs = b.getAll("lang");
+  const langMatch = p.lang ? langs.length === 1 && langs[0] === p.lang : !b.has("lang");
   const same =
     b.get("q") === p.q &&
     (b.get("page") ?? "") === (p.page ?? "") &&
     (b.get("time") ?? "") === (p.time ?? "") &&
     (b.get("type") ?? "") === (p.type ?? "") &&
-    (b.get("lens") ?? "") === (p.lens ?? "");
+    (b.get("lens") ?? "") === (p.lens ?? "") &&
+    langMatch;
   return same ? { res: boot.res, wantProfile: b.get("_p")?.trim() || null } : undefined;
 }
 
@@ -307,6 +312,7 @@ export function searchQueryString(p: SearchParams): string {
   if (p.time) qs.set("time", p.time);
   if (p.type) qs.set("type", p.type);
   if (p.lens) qs.set("lens", p.lens);
+  if (p.lang) qs.set("lang", p.lang);
   return qs.toString();
 }
 

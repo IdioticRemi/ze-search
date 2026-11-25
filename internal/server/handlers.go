@@ -71,6 +71,9 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 			if lens := r.URL.Query().Get("lens"); lens != "" {
 				params.Set("lens", lens)
 			}
+			if langs := r.URL.Query()["lang"]; len(langs) == 1 && validSearchLanguage(langs[0]) {
+				params.Set("lang", langs[0])
+			}
 			if wantProfile := strings.TrimSpace(r.URL.Query().Get("_p")); s.keyMode() && wantProfile != "" {
 				params.Set("_p", wantProfile)
 			}
@@ -98,8 +101,28 @@ type searchInput struct {
 	text     string
 	cursor   string
 	time     api.TimeRange
+	lang     string
 	vertical provider.Vertical
 	lens     *api.Lens
+}
+
+func validSearchLanguage(lang string) bool {
+	switch lang {
+	case "auto", "all", "en", "fr", "nl", "de", "es", "it", "pt", "ja":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveSearchLanguage(override, saved string) string {
+	if override != "" {
+		return override
+	}
+	if saved != "" {
+		return saved
+	}
+	return "auto"
 }
 
 // loadLens resolves a lens id from a query or an AI follow-up body; on
@@ -122,7 +145,7 @@ func (s *Server) loadLens(w http.ResponseWriter, r *http.Request, raw string) (*
 	return &lens, true
 }
 
-// parseSearchInput validates q, page, time, type and lens before either endpoint runs.
+// parseSearchInput validates q, page, time, lang, type and lens before either endpoint runs.
 func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
 	qs := r.URL.Query()
 	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time")), vertical: provider.VerticalWeb}
@@ -132,6 +155,14 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 			return in, false
 		}
 		in.lens = lens
+	}
+	if qs.Has("lang") {
+		langs := qs["lang"]
+		if len(langs) != 1 || !validSearchLanguage(langs[0]) {
+			writeError(w, http.StatusBadRequest, "invalid_lang", "unsupported language override")
+			return in, false
+		}
+		in.lang = langs[0]
 	}
 	if t := qs.Get("type"); t != "" {
 		known := make([]string, 0)
@@ -155,7 +186,7 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 	return in, true
 }
 
-// checkSearchText validates q and time; it returns an error code and message,
+// checkSearchText validates q, time and lang; it returns an error code and message,
 // or "" when valid. Shared with the AI follow-up body.
 func checkSearchText(in searchInput) (code, msg string) {
 	if in.text == "" {
@@ -168,6 +199,9 @@ func checkSearchText(in searchInput) (code, msg string) {
 	case api.TimeRangeAny, api.TimeRangeDay, api.TimeRangeWeek, api.TimeRangeMonth, api.TimeRangeYear:
 	default:
 		return "invalid_time", "time must be day, week, month or year"
+	}
+	if in.lang != "" && !validSearchLanguage(in.lang) {
+		return "invalid_lang", "unsupported language override"
 	}
 	return "", ""
 }
@@ -232,7 +266,7 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		Text:        text,
 		Vertical:    in.vertical,
 		Cursor:      in.cursor,
-		Language:    prefs.Language,
+		Language:    resolveSearchLanguage(in.lang, prefs.Language),
 		SafeSearch:  prefs.SafeSearch,
 		TimeRange:   in.time,
 		Rules:       rules,

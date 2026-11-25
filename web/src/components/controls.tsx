@@ -126,7 +126,7 @@ export function SelectRow({
   onChange: (v: string) => void;
   label: string;
   description?: string;
-  options: { value: string; label: string }[];
+  options: readonly { value: string; label: string }[];
 }) {
   const id = useId();
   return (

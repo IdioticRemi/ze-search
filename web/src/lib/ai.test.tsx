@@ -4,6 +4,7 @@ import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { AIFollowUpRequest, Result } from "../gen/api";
+import type { SearchLanguage } from "./languages";
 import { aiEvidence, invalidateResults, useAIAnswer, useAIFollowUps, type AnswerState } from "./ai";
 
 const result: Result = {
@@ -122,9 +123,9 @@ type Call = {
 let calls: Call[];
 let thread: ReturnType<typeof useAIFollowUps>;
 let firstAnswer: ReturnType<typeof useAIAnswer>;
-function ThreadHarness({ ready = true }: { ready?: boolean }) {
-  const a = useAIAnswer({ q: "A question?", time: "week" }, ready, "test", "ev");
-  const t = useAIFollowUps({ q: "A question?", time: "week" }, "test", "ev", a.state);
+function ThreadHarness({ ready = true, lang }: { ready?: boolean; lang?: SearchLanguage }) {
+  const a = useAIAnswer({ q: "A question?", time: "week", lang }, ready, "test", "ev");
+  const t = useAIFollowUps({ q: "A question?", time: "week", lang }, "test", "ev", a.state);
   useEffect(() => {
     state = a.state;
     firstAnswer = a;
@@ -153,11 +154,11 @@ function stubFetch() {
     }),
   );
 }
-async function renderThread(key = "a", ready = true) {
+async function renderThread(key = "a", ready = true, lang?: SearchLanguage) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={qc}>
-        <ThreadHarness key={key} ready={ready} />
+        <ThreadHarness key={key} ready={ready} lang={lang} />
       </QueryClientProvider>,
     ),
   );
@@ -552,4 +553,34 @@ test("Stop before a pending Go deeper starts keeps the snippet answer", async ()
   await renderDeep("a", true);
   expect(Stream.instances).toHaveLength(1);
   expect(state).toEqual({ status: "done", meta: snippet, text: "Snippet answer" });
+});
+
+test("language override scopes AI answer streams and follow-up requests independently", async () => {
+  stubFetch();
+  await renderThread("nl", true, "nl");
+  expect(new URL(Stream.instances[0].url, "http://localhost").searchParams.get("lang")).toBe("nl");
+  await act(async () => {
+    Stream.instances[0].send("meta", { model: "test", sources: [], cached: false });
+    Stream.instances[0].send("delta", { text: "Dutch sources answer" });
+    Stream.instances[0].send("done", {});
+  });
+
+  await act(async () => thread.ask("Follow-up?"));
+  expect(calls).toHaveLength(1);
+  expect(calls[0].body).toEqual({
+    q: "A question?",
+    time: "week",
+    lang: "nl",
+    messages: [
+      { role: "assistant", content: "Dutch sources answer" },
+      { role: "user", content: "Follow-up?" },
+    ],
+  });
+  await answerFollowUp(calls[0], "Follow-up reply");
+
+  // Switching to another language clears the active follow-up thread and uses a new stream.
+  await renderThread("fr", true, "fr");
+  expect(Stream.instances).toHaveLength(2);
+  expect(new URL(Stream.instances[1].url, "http://localhost").searchParams.get("lang")).toBe("fr");
+  expect(thread.turns).toEqual([]);
 });

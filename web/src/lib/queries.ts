@@ -9,6 +9,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { ArticlePaywallCheck, Prefs, SearchResponse } from "../gen/api";
+import type { SearchLanguage } from "./languages";
 import type { VerticalId } from "./verticals";
 import {
   ApiError,
@@ -44,9 +45,21 @@ export const DEFAULT_PREFS: Prefs = {
   placesInWeb: true,
 };
 
+export function sameResultScope(
+  previousKey: readonly unknown[] | undefined,
+  lens?: string,
+  lang?: SearchLanguage,
+): boolean {
+  return (
+    previousKey !== undefined &&
+    previousKey.at(-2) === (lens ?? "") &&
+    previousKey.at(-1) === (lang ?? "")
+  );
+}
+
 export const searchQuery = (p: SearchParams) =>
   queryOptions({
-    queryKey: ["search", p.q, p.page ?? "", p.time ?? "", p.type ?? "", p.lens ?? ""],
+    queryKey: ["search", p.q, p.page ?? "", p.time ?? "", p.type ?? "", p.lens ?? "", p.lang ?? ""],
     queryFn: ({ signal }) => fetchSearch(p, signal),
     staleTime: 5 * 60_000,
     gcTime: 30 * 60_000,
@@ -58,13 +71,25 @@ export const searchQuery = (p: SearchParams) =>
   });
 
 /** Image results accumulate pages ("Show more") instead of paginating. */
-export const imageSearchQuery = (p: { q: string; time?: string; lens?: string }) =>
+export const imageSearchQuery = (p: {
+  q: string;
+  time?: string;
+  lens?: string;
+  lang?: SearchLanguage;
+}) =>
   infiniteQueryOptions({
     // Under "search" so invalidateResults drops it with web results.
-    queryKey: ["search", "@images", p.q, p.time ?? "", p.lens ?? ""],
+    queryKey: ["search", "@images", p.q, p.time ?? "", p.lens ?? "", p.lang ?? ""],
     queryFn: ({ pageParam, signal }) =>
       fetchSearch(
-        { q: p.q, time: p.time, lens: p.lens, type: "images", page: pageParam || undefined },
+        {
+          q: p.q,
+          time: p.time,
+          lens: p.lens,
+          lang: p.lang,
+          type: "images",
+          page: pageParam || undefined,
+        },
         signal,
       ),
     initialPageParam: "",
@@ -98,9 +123,9 @@ export function nextImagePage(
 }
 
 /** Video pages share the image cursor guards; rows are revealed in local batches. */
-export const videoSearchQuery = (p: { q: string; time?: string }) =>
+export const videoSearchQuery = (p: { q: string; time?: string; lang?: SearchLanguage }) =>
   infiniteQueryOptions({
-    queryKey: ["search", "@videos", p.q, p.time ?? ""],
+    queryKey: ["search", "@videos", p.q, p.time ?? "", p.lang ?? ""],
     queryFn: async ({ pageParam, signal }) => {
       const page = await fetchSearch(
         { ...p, type: "videos", page: pageParam || undefined },
@@ -273,9 +298,9 @@ export function paywallCheckAllows(
  * Non-abort failures resolve cleanly to an empty verdict list so toggling
  * `enabled` during a failed background refresh cannot replay a failed POST.
  */
-export const paywallChecksQuery = (handles: string[]) =>
+export const paywallChecksQuery = (handles: string[], scope = "") =>
   queryOptions({
-    queryKey: ["paywall-checks", ...handles],
+    queryKey: scope ? ["paywall-checks", scope, ...handles] : ["paywall-checks", ...handles],
     queryFn: async ({ signal }) => {
       try {
         return await checkPaywalls(handles, signal);

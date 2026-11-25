@@ -550,6 +550,10 @@ export interface AIFollowUpRequest {
    */
   lens?: string;
   /**
+   * Lang is the original search's language override, if any, so the sources match.
+   */
+  lang?: string;
+  /**
    * Messages alternate, start with the first assistant answer and end
    * with the new user question.
    */
