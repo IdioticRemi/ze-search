@@ -384,14 +384,22 @@ func (s *Store) DeleteProviderInstance(ctx context.Context, id int64) error {
 	if s.keyring != nil {
 		table = "enc_provider_instances"
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE id = ?`, id)
+	tx, err := s.beginImmediate(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_usage_daily WHERE instance_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ReorderProviderInstances sets positions to the order of ids.

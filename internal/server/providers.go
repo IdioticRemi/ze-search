@@ -150,6 +150,10 @@ func (s *Server) providersResponse(ctx context.Context) (*api.ProvidersResponse,
 		Instances:           []api.ProviderInstance{},
 		EncryptionAvailable: keyMode || s.box != nil,
 	}
+	usageByID, usageErr := s.search.UsageStats(ctx)
+	if usageErr != nil {
+		slog.Warn("could not load provider usage stats", "err", usageErr)
+	}
 	for _, r := range rows {
 		cfg := map[string]any{}
 		_ = json.Unmarshal(r.Config, &cfg)
@@ -159,6 +163,9 @@ func (s *Server) providersResponse(ctx context.Context) (*api.ProvidersResponse,
 			Config:     cfg,
 			HasSecrets: hasSecrets,
 			Status:     s.search.Status(r.ID),
+		}
+		if u, ok := usageByID[r.ID]; ok {
+			inst.Usage = &u
 		}
 		if secErr != nil {
 			inst.SecretError = secErr.Error()
@@ -354,7 +361,21 @@ func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_id", "invalid id")
 		return
 	}
-	s.afterProviderChange(w, r, s.store.DeleteProviderInstance(r.Context(), id))
+	if err := s.store.DeleteProviderInstance(r.Context(), id); err != nil {
+		s.afterProviderChange(w, r, err)
+		return
+	}
+	// Reload runtime providers before clearing buffered usage so no new or
+	// late in-flight searches can re-record deltas for the deleted ID.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if err := s.reloadProviders(cleanupCtx); err != nil {
+		slog.Error("reload providers failed", "err", err)
+	}
+	if ferr := s.search.ForgetInstanceUsage(cleanupCtx, id); ferr != nil {
+		slog.Warn("could not clear deleted provider usage stats", "provider_id", id, "err", ferr)
+	}
+	s.handleListProviders(w, r)
 }
 
 // PUT /api/providers/order

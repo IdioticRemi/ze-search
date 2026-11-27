@@ -1134,6 +1134,62 @@ func TestAIAnswerExcludesNoAIProviders(t *testing.T) {
 	}
 }
 
+func TestProviderUsageAPIAndDeleteCleanup(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.CreateProviderInstance(ctx, store.ProviderInstance{
+		Type: "searxng", Name: "Primary", Config: json.RawMessage(`{"url":"http://127.0.0.1:1"}`), Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Auth: config.AuthNone, PublicURL: &url.URL{Scheme: "http", Host: "localhost:8080"}}
+	sr := search.NewService([]provider.Instance{
+		{ID: id, Name: "Primary", Type: "searxng", Provider: &fakeProvider{}},
+	})
+	sr.AttachUsageStore(st)
+	aiSvc, err := ai.NewService(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(cfg, st, nil, sr, favicon.NewService(st), aiSvc, imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{}), rates.New(st, &fakeRates{}, time.Now), pages.New(fakePages{}), paywall.New(&fakePaywallFetcher{}, time.Now), fstest.MapFS{"index.html": {Data: []byte("<html/>")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	if w := do(h, "GET", "/api/search?q=usage+check", "", nil); w.Code != 200 {
+		t.Fatalf("search = %d %s", w.Code, w.Body)
+	}
+	w := do(h, "GET", "/api/providers", "", nil)
+	if w.Code != 200 {
+		t.Fatalf("providers = %d %s", w.Code, w.Body)
+	}
+	var list api.ProvidersResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Instances) != 1 || list.Instances[0].Usage == nil || list.Instances[0].Usage.Today.Requests != 1 || list.Instances[0].Usage.Days30.Requests != 1 {
+		t.Fatalf("usage missing or wrong: %+v", list.Instances)
+	}
+
+	// Delete provider clears both buffered and persisted usage counters.
+	if err := sr.FlushUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(h, "DELETE", "/api/providers/"+strconv.FormatInt(id, 10), "", nil); w.Code != 200 {
+		t.Fatalf("delete = %d %s", w.Code, w.Body)
+	}
+	rows, err := st.ProviderUsageSince(ctx, "2000-01-01")
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("expected 0 usage rows after delete, got %+v err=%v", rows, err)
+	}
+}
+
 func TestBangLookup(t *testing.T) {
 	h, _, _ := newTestServer(t)
 	w := do(h, "GET", "/api/bangs/lookup?t=yt", "", nil)

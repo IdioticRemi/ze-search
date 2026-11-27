@@ -258,3 +258,116 @@ func TestUpdatePrefsPreservesOmittedFieldsAtomically(t *testing.T) {
 		t.Fatalf("stored prefs = %+v err=%v", got, err)
 	}
 }
+
+func TestProviderUsageStatsLifecycle(t *testing.T) {
+	ctx := context.Background()
+
+	checkMode := func(t *testing.T, s *Store) {
+		t.Helper()
+		id1, err := s.CreateProviderInstance(ctx, ProviderInstance{Type: "searxng", Name: "P1", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id2, err := s.CreateProviderInstance(ctx, ProviderInstance{Type: "brave", Name: "P2", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Accumulate across two flushes on the same day plus an older >90d row.
+		if err := s.FlushProviderUsage(ctx, []ProviderUsageDelta{
+			{InstanceID: id1, Day: "2026-08-01", Requests: 5},
+			{InstanceID: id1, Day: "2026-11-27", Requests: 10, Errors: 1, LatencySumMs: 1000, LatencyCount: 9},
+			{InstanceID: id2, Day: "2026-11-27", Requests: 2, FallbackUsed: 2, RateLimited: 1, AuthErrors: 1, Errors: 2},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FlushProviderUsage(ctx, []ProviderUsageDelta{
+			{InstanceID: id1, Day: "2026-11-27", Requests: 5, LatencySumMs: 500, LatencyCount: 5},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Prune rows older than 90 days (cutoff 2026-08-29).
+		if err := s.PruneProviderUsage(ctx, "2026-08-29"); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.ProviderUsageSince(ctx, "2026-01-01")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("rows after prune = %+v, want 2", rows)
+		}
+		for _, r := range rows {
+			if r.InstanceID == id1 && (r.Requests != 15 || r.LatencySumMs != 1500 || r.LatencyCount != 14) {
+				t.Fatalf("p1 accumulated row = %+v", r)
+			}
+		}
+
+		// Deleting provider instance removes its usage rows without touching others.
+		if err := s.DeleteProviderInstance(ctx, id1); err != nil {
+			t.Fatal(err)
+		}
+		// Late flush for the deleted instance ID must be ignored (no orphan row).
+		if err := s.FlushProviderUsage(ctx, []ProviderUsageDelta{
+			{InstanceID: id1, Day: "2026-11-27", Requests: 99},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = s.ProviderUsageSince(ctx, "2026-01-01")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].InstanceID != id2 {
+			t.Fatalf("rows after delete + late flush = %+v, want only id2", rows)
+		}
+	}
+
+	t.Run("none mode", func(t *testing.T) {
+		s := open(t, t.TempDir())
+		defer s.Close()
+		checkMode(t, s)
+	})
+
+	t.Run("key mode", func(t *testing.T) {
+		s, _, err := OpenKeyMode(ctx, KeyModeOptions{
+			DataDir:   t.TempDir(),
+			SecretKey: "usage-test-secret-key-at-least-32-bytes",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		checkMode(t, s)
+	})
+
+	t.Run("none to key cutover preserves provider usage history", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		id, err := legacy.CreateProviderInstance(ctx, ProviderInstance{
+			Type: "searxng", Name: "Primary", Config: json.RawMessage(`{"url":"http://127.0.0.1:1"}`), Enabled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.FlushProviderUsage(ctx, []ProviderUsageDelta{
+			{InstanceID: id, Day: "2026-11-27", Requests: 42, Errors: 1, LatencySumMs: 4100, LatencyCount: 41},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Close()
+
+		km, _, err := OpenKeyMode(ctx, KeyModeOptions{
+			DataDir:   dir,
+			SecretKey: "cutover-usage-test-secret-key-32-bytes!",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer km.Close()
+		rows, err := km.ProviderUsageSince(ctx, "2026-01-01")
+		if err != nil || len(rows) != 1 || rows[0].InstanceID != id || rows[0].Requests != 42 || rows[0].LatencySumMs != 4100 {
+			t.Fatalf("cutover usage rows = %+v err=%v", rows, err)
+		}
+	})
+}

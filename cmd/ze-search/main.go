@@ -120,7 +120,15 @@ func run() error {
 		return err
 	}
 
-	srv, err := server.New(cfg, st, box, search.NewService(instances), favicon.NewService(st), aiSvc, images, rates.NewService(st), pages.NewDefault(), paywall.NewDefault(), webui.FS())
+	searchSvc := search.NewService(instances)
+	searchSvc.AttachUsageStore(st)
+	flusherDone := searchSvc.StartUsageFlusher(ctx)
+	defer func() {
+		stop()
+		<-flusherDone
+	}()
+
+	srv, err := server.New(cfg, st, box, searchSvc, favicon.NewService(st), aiSvc, images, rates.NewService(st), pages.NewDefault(), paywall.NewDefault(), webui.FS())
 	if err != nil {
 		return err
 	}
@@ -152,6 +160,13 @@ func run() error {
 	}()
 	select {
 	case err := <-errc:
+		stop()
+		<-flusherDone
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if ferr := searchSvc.FlushUsage(flushCtx); ferr != nil {
+			slog.Warn("could not flush provider usage stats", "err", ferr)
+		}
 		if !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
@@ -159,7 +174,14 @@ func run() error {
 		slog.Info("shutting down")
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return httpSrv.Shutdown(shutCtx)
+		shutErr := httpSrv.Shutdown(shutCtx)
+		<-flusherDone
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer flushCancel()
+		if ferr := searchSvc.FlushUsage(flushCtx); ferr != nil {
+			slog.Warn("could not flush provider usage stats", "err", ferr)
+		}
+		return shutErr
 	}
 	return nil
 }

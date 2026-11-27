@@ -428,6 +428,26 @@ export type ProviderUseMode = string;
 export const ProviderUseAlways: ProviderUseMode = "always";
 export const ProviderUseFallback: ProviderUseMode = "fallback";
 /**
+ * ProviderUsageWindow aggregates daily provider counters over a UTC window.
+ */
+export interface ProviderUsageWindow {
+  requests: number /* int64 */;
+  errors: number /* int64 */;
+  rateLimited: number /* int64 */;
+  authErrors: number /* int64 */;
+  fallbackUsed: number /* int64 */;
+  avgLatencyMs?: number /* int64 */;
+}
+/**
+ * ProviderUsageStats holds aggregate usage counters for one provider instance.
+ * Only numeric counters are stored; never queries, URLs, or results.
+ */
+export interface ProviderUsageStats {
+  today: ProviderUsageWindow;
+  days7: ProviderUsageWindow;
+  days30: ProviderUsageWindow;
+}
+/**
  * ProviderInstance is a configured provider. Secrets are never returned.
  */
 export interface ProviderInstance {
@@ -445,6 +465,7 @@ export interface ProviderInstance {
    */
   secretError?: string;
   status: ProviderStatus;
+  usage?: ProviderUsageStats;
 }
 /**
  * ProviderInput creates or updates an instance. Omit Secrets to keep the
