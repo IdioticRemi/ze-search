@@ -2,6 +2,10 @@ import type { PlaceInfo } from "../gen/api";
 export const categoryLabel = (category = "") =>
   category.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 
+/** Zero is a real latitude/longitude; only NaN, infinite or out-of-range values are invalid. */
+export const hasCoordinates = ({ lat, lon }: PlaceInfo) =>
+  Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+
 export function mapLinks(name: string, place: PlaceInfo) {
   const lat = place.lat.toFixed(7),
     lon = place.lon.toFixed(7);
