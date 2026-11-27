@@ -24,6 +24,7 @@ import { Select } from "../components/select";
 import { Logo, SettingsLink } from "../components/chrome";
 import {
   AnswerCard,
+  AttributionNote,
   DegradedNote,
   ErrorState,
   HiddenResultsNote,
@@ -790,6 +791,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                       <DegradedNote items={data.degraded} />
                     )}
                     <HiddenResultsNote hidden={data.hidden} />
+                    {web && <AttributionNote results={data.results} />}
                   </div>
                 )}
               </main>

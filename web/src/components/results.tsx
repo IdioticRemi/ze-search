@@ -10,9 +10,47 @@ import type { SearchLanguage } from "../lib/languages";
 import { linkProps } from "../lib/links";
 import type { VerticalId } from "../lib/verticals";
 
-/** Upstream engines that returned this result, across all providers. */
-function engines(r: Result): string[] {
-  return [...new Set(r.sources.flatMap((s) => (s.engines?.length ? s.engines : [s.provider])))];
+// Matches built-in provider display names; Degraded.provider may also be a custom instance name in none mode.
+const PROVIDER_LABELS = new Map<string, string>([
+  ["searxng", "SearXNG"],
+  ["mojeek", "Mojeek"],
+  ["brave", "Brave Search"],
+  ["marginalia", "Marginalia"],
+]);
+
+function providerLabel(id: string): string {
+  return PROVIDER_LABELS.get(id.toLowerCase()) ?? id;
+}
+
+/** Summarizes contributing providers/engines; returns null for single-source results. */
+function sourceSummary(r: Result): { count: number; text: string } | null {
+  const groups = new Map<string, string[]>();
+  for (const s of r.sources) {
+    const key = s.provider;
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    for (const e of s.engines ?? []) {
+      if (!list.includes(e)) list.push(e);
+    }
+  }
+  let count = 0;
+  for (const list of groups.values()) {
+    count += Math.max(1, list.length);
+  }
+  if (count <= 1) return null;
+  if (groups.size === 1) {
+    const [engines] = groups.values();
+    return { count, text: engines.join(" · ") };
+  }
+  const parts: string[] = [];
+  for (const [provider, engines] of groups) {
+    const label = providerLabel(provider);
+    parts.push(engines.length > 0 ? `${label} (${engines.join(", ")})` : label);
+  }
+  return { count, text: parts.join(" · ") };
 }
 
 export function ResultItem({
@@ -36,7 +74,7 @@ export function ResultItem({
   const path = result.displayUrl.startsWith(result.host)
     ? result.displayUrl.slice(result.host.length)
     : "";
-  const src = engines(result);
+  const sources = sourceSummary(result);
 
   return (
     <article
@@ -71,7 +109,7 @@ export function ResultItem({
                   )
             }
             actions={
-              src.length > 1 && (
+              sources && (
                 <button
                   type="button"
                   aria-expanded={showSources}
@@ -79,7 +117,7 @@ export function ResultItem({
                   onClick={() => setShowSources((v) => !v)}
                   className="relative z-10 min-h-6 shrink-0 rounded-md px-1.5 py-0.5 text-[0.75rem] text-muted hover:bg-raised hover:text-fg max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 >
-                  {`${src.length} sources`}
+                  {`${sources.count} sources`}
                 </button>
               )
             }
@@ -96,9 +134,9 @@ export function ResultItem({
           </a>
         </h2>
       </div>
-      {showSources && (
+      {showSources && sources && (
         <p id={sourcesId} className="mt-1 font-mono text-[0.75rem] text-muted">
-          via {src.join(" · ")}
+          via {sources.text}
         </p>
       )}
       {(result.snippet || (!news && published)) && (
@@ -398,9 +436,38 @@ export function HiddenResultsNote({ hidden }: { hidden: number }) {
   );
 }
 
+export function AttributionNote({ results }: { results: Result[] }) {
+  let hasBrave = false;
+  let hasMarginalia = false;
+  for (const r of results) {
+    for (const s of r.sources) {
+      if (s.provider === "brave") hasBrave = true;
+      if (s.provider === "marginalia") hasMarginalia = true;
+    }
+  }
+  const names = [hasBrave && "Brave Search", hasMarginalia && "Marginalia"].filter(
+    Boolean,
+  ) as string[];
+  if (names.length === 0) return null;
+  return <p className="text-[0.8rem] text-muted">Web results include {names.join(" and ")}.</p>;
+}
+
 function degradedNames(items: Degraded[]) {
+  const providers = new Set(items.map((d) => d.provider.toLowerCase()));
   return items
-    .map((d) => `${d.engine ?? d.provider}${d.reason ? ` (${d.reason.toLowerCase()})` : ""}`)
+    .map((d) => {
+      let label: string;
+      if (d.engine) {
+        const collidesWithProvider = PROVIDER_LABELS.has(d.engine.toLowerCase());
+        label =
+          providers.size > 1 || collidesWithProvider
+            ? `${providerLabel(d.provider)} › ${d.engine}`
+            : d.engine;
+      } else {
+        label = providerLabel(d.provider);
+      }
+      return `${label}${d.reason ? ` (${d.reason.toLowerCase()})` : ""}`;
+    })
     .join(", ");
 }
 

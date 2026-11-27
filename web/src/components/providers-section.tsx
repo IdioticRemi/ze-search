@@ -1,16 +1,19 @@
-import { invalidateResults } from "../lib/ai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   CheckCircle2,
   ChevronDown,
+  ExternalLink,
+  KeyRound,
   Loader2,
   Plus,
   PlugZap,
+  TriangleAlert,
   XCircle,
 } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type {
   ProviderInput,
   ProviderInstance,
@@ -18,7 +21,9 @@ import type {
   ProviderState,
   ProviderTestResult,
   ProviderType,
+  ProviderUseMode,
 } from "../gen/api";
+import { invalidateResults } from "../lib/ai";
 import {
   ApiError,
   createProvider,
@@ -30,7 +35,6 @@ import {
 } from "../lib/api";
 import { formatPublished } from "../lib/format";
 import { Switch, SwitchButton } from "./controls";
-import { Select } from "./select";
 import { Section } from "./settings-section";
 
 export type ProvidersApi = {
@@ -61,9 +65,149 @@ const STATE_STYLE: Record<ProviderState, { dot: string; label: string }> = {
   disabled: { dot: "border border-line-strong bg-transparent", label: "Disabled" },
 };
 
+type AdvancedBounds = {
+  timeoutMin: number;
+  timeoutMax: number;
+  timeoutDefault: number;
+  maxConcMin: number;
+  maxConcMax: number;
+  maxConcDefault: number;
+};
+
+// Matches the server adapter validation bounds in internal/providers/*/*.go.
+const ADVANCED_BOUNDS = new Map<string, AdvancedBounds>([
+  [
+    "searxng",
+    {
+      timeoutMin: 1000,
+      timeoutMax: 30000,
+      timeoutDefault: 8000,
+      maxConcMin: 1,
+      maxConcMax: 16,
+      maxConcDefault: 4,
+    },
+  ],
+  [
+    "brave",
+    {
+      timeoutMin: 1000,
+      timeoutMax: 7000,
+      timeoutDefault: 6000,
+      maxConcMin: 1,
+      maxConcMax: 8,
+      maxConcDefault: 2,
+    },
+  ],
+  [
+    "mojeek",
+    {
+      timeoutMin: 1000,
+      timeoutMax: 7000,
+      timeoutDefault: 6000,
+      maxConcMin: 1,
+      maxConcMax: 5,
+      maxConcDefault: 2,
+    },
+  ],
+  [
+    "marginalia",
+    {
+      timeoutMin: 1000,
+      timeoutMax: 7000,
+      timeoutDefault: 6000,
+      maxConcMin: 1,
+      maxConcMax: 4,
+      maxConcDefault: 2,
+    },
+  ],
+]);
+
+type SecretKind = "none" | "required" | "optional";
+
+function secretKind(type: string): SecretKind {
+  if (type === "mojeek" || type === "brave") return "required";
+  if (type === "marginalia") return "optional";
+  return "none";
+}
+
+function isKnownType(type: string): boolean {
+  return ADVANCED_BOUNDS.has(type);
+}
+
+function supportsWeb(instance: ProviderInstance, types: ProviderType[]): boolean {
+  const info = types.find((t) => t.type === instance.type);
+  return !info || info.verticals.includes("web");
+}
+
+function isFallback(mode?: ProviderUseMode): boolean {
+  return mode === "fallback";
+}
+
+function defaultUseModeForNew(
+  type: string,
+  instances: ProviderInstance[],
+  types: ProviderType[],
+): ProviderUseMode {
+  const paid = type === "brave" || type === "mojeek";
+  if (paid && instances.some((p) => p.enabled && !isFallback(p.useMode) && supportsWeb(p, types))) {
+    return "fallback";
+  }
+  return "always";
+}
+
+type WebImpact = { kind: "none_left" } | { kind: "fallback_only"; names: string[] };
+
+/** Checks whether disabling or deleting `target` removes all web providers or leaves only fallbacks. */
+function webRemovalImpact(
+  target: ProviderInstance,
+  instances: ProviderInstance[],
+  types: ProviderType[],
+): WebImpact | null {
+  if (!target.enabled || target.secretError || !supportsWeb(target, types)) return null;
+  const remaining = instances.filter(
+    (p) => p.id !== target.id && p.enabled && !p.secretError && supportsWeb(p, types),
+  );
+  if (remaining.length === 0) return { kind: "none_left" };
+  if (!isFallback(target.useMode) && remaining.every((p) => isFallback(p.useMode))) {
+    return { kind: "fallback_only", names: remaining.map((p) => p.name) };
+  }
+  return null;
+}
+
+function formatList(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+function impactMessage(action: "Disabling" | "Deleting", name: string, impact: WebImpact): string {
+  if (impact.kind === "none_left") {
+    return `${action} ${name} leaves no enabled web provider — searches won't return web results.`;
+  }
+  return `${action} ${name} leaves only fallback providers enabled — every web search will go to ${formatList(impact.names)}.`;
+}
+
+function formatVerticals(verticals: string[]): string {
+  if (verticals.length === 1 && verticals[0] === "web") return "Web only";
+  return verticals.map((v) => v[0].toUpperCase() + v.slice(1)).join(", ");
+}
+
+function privacyLine(info: ProviderType): string {
+  if (info.privacyNote) {
+    const note = info.privacyNote.trim();
+    if (/^(queries|your server)/i.test(note)) return note;
+    return `Your server sends searches to ${info.name}. ${note}`;
+  }
+  if (info.type === "searxng") {
+    return "Queries go only to your configured SearXNG instance.";
+  }
+  return `Your server sends searches to ${info.name}.`;
+}
+
 function useProviderMutation<T>(
   queryKey: readonly string[],
   fn: (v: T) => Promise<ProvidersResponse>,
+  onDone?: () => void,
 ) {
   const qc = useQueryClient();
   return useMutation({
@@ -73,6 +217,7 @@ function useProviderMutation<T>(
       // Provider changes invalidate cached result pages.
       invalidateResults(qc);
       void qc.invalidateQueries({ queryKey: ["verticals"] });
+      onDone?.();
     },
   });
 }
@@ -84,36 +229,108 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
     refetchInterval: 30_000,
   });
   const [editing, setEditing] = useState<number | "new" | null>(null);
+  const [confirmDisable, setConfirmDisable] = useState<{
+    id: number;
+    impact: WebImpact;
+  } | null>(null);
+  const [statusNote, setStatusNote] = useState<{ label: "Saved" | "Deleted"; at: number } | null>(
+    null,
+  );
+  const [hiddenAt, setHiddenAt] = useState(0);
+  const switchRefs = useRef(new Map<number, HTMLButtonElement | null>());
+  const addBtnRef = useRef<HTMLButtonElement | null>(null);
+  const disableCancelRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusRef = useRef<{ kind: "switch"; id: number } | { kind: "add" } | null>(null);
+
+  useEffect(() => {
+    if (!statusNote) return;
+    const t = setTimeout(() => setHiddenAt(statusNote.at), 1800);
+    return () => clearTimeout(t);
+  }, [statusNote]);
+
+  useEffect(() => {
+    if (confirmDisable) {
+      disableCancelRef.current?.focus();
+    }
+  }, [confirmDisable]);
+
+  const markSaved = () => setStatusNote({ label: "Saved", at: Date.now() });
+  const markDeleted = () => setStatusNote({ label: "Deleted", at: Date.now() });
   const reorder = useProviderMutation(api.queryKey, api.reorder);
   const toggle = useProviderMutation(
     api.queryKey,
     ({ p, enabled }: { p: ProviderInstance; enabled: boolean }) =>
-      api.update(p.id, { type: p.type, name: p.name, config: p.config, enabled }),
+      api.update(p.id, {
+        type: p.type,
+        name: p.name,
+        useMode: p.useMode,
+        config: p.config,
+        enabled,
+      }),
   );
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    if (target.kind === "add" && editing !== "new") {
+      pendingFocusRef.current = null;
+      addBtnRef.current?.focus();
+    } else if (target.kind === "switch" && !toggle.isPending) {
+      pendingFocusRef.current = null;
+      switchRefs.current.get(target.id)?.focus();
+    }
+  }, [editing, toggle.isPending]);
 
   const instances = data?.instances ?? [];
   const types = data?.types ?? [];
+  const encryptionAvailable = data?.encryptionAvailable !== false;
 
   function move(i: number, dir: -1 | 1) {
     const ids = instances.map((p) => p.id);
     [ids[i], ids[i + dir]] = [ids[i + dir], ids[i]];
-    reorder.mutate(ids);
+    reorder.mutate(ids, { onSuccess: markSaved });
   }
 
+  function handleToggle(p: ProviderInstance, nextEnabled: boolean) {
+    if (toggle.isPending) return;
+    if (!nextEnabled) {
+      const impact = webRemovalImpact(p, instances, types);
+      if (impact) {
+        setConfirmDisable({ id: p.id, impact });
+        return;
+      }
+    }
+    setConfirmDisable(null);
+    toggle.mutate({ p, enabled: nextEnabled }, { onSuccess: markSaved });
+  }
+
+  function cancelDisable(id: number) {
+    setConfirmDisable(null);
+    switchRefs.current.get(id)?.focus();
+  }
+
+  const showStatusNote = statusNote !== null && hiddenAt !== statusNote.at;
+  const rowError = reorder.error ?? toggle.error;
   const status =
     reorder.isPending || toggle.isPending ? (
       <span className="inline-flex items-center gap-1 text-muted">
         <Loader2 aria-hidden className="size-3.5 animate-spin" /> Saving…
       </span>
-    ) : reorder.isError || toggle.isError ? (
-      <span className="text-danger">Couldn't save.</span>
+    ) : rowError ? (
+      <span className="text-danger">
+        {rowError instanceof ApiError ? rowError.message : "Couldn't save."}
+      </span>
+    ) : showStatusNote ? (
+      <span className="inline-flex items-center gap-1 text-ok">
+        <Check aria-hidden className="size-3.5" /> {statusNote.label}
+      </span>
     ) : null;
 
   return (
     <Section
       id="providers"
       title="Providers"
-      description="Where results come from. Results are merged in this order."
+      description="Where results come from, merged in this order. Fallback providers are only asked when the others come up empty."
       status={status}
     >
       {isPending && <p className="py-4 text-sm text-muted">Loading…</p>}
@@ -121,95 +338,205 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
       {data && instances.length === 0 && editing !== "new" && (
         <p className="py-4 text-sm text-muted">No providers yet. Add one to start searching.</p>
       )}
-      {instances.map((p, i) => (
-        <div key={p.id} className="py-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <StatusDot state={p.status.state} />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-baseline gap-2">
-                <span className="min-w-0 truncate font-medium text-fg">{p.name}</span>
-                {/* The name matters more than the type on a narrow row. */}
-                <span className="hidden shrink-0 text-[0.75rem] text-muted sm:inline">
-                  {types.find((t) => t.type === p.type)?.name ?? p.type}
-                </span>
-              </div>
-              <div className="truncate font-mono text-[0.75rem] text-muted">
-                {typeof p.config.url === "string" ? p.config.url : ""}
-              </div>
-            </div>
-            <div
-              className={
-                instances.length > 1
-                  ? "order-last flex w-full items-center justify-end sm:order-none sm:w-auto"
-                  : "flex items-center"
-              }
-            >
-              {instances.length > 1 && (
-                <>
-                  <IconButton
-                    label={`Move ${p.name} up`}
-                    disabled={i === 0}
-                    onClick={() => move(i, -1)}
+      {instances.map((p, i) => {
+        const typeInfo = types.find((t) => t.type === p.type);
+        const typeName = typeInfo?.name ?? p.type;
+        const showTypeName = typeName.toLowerCase() !== p.name.trim().toLowerCase();
+        const fallback = isFallback(p.useMode);
+        const subtitle = rowSubtitle(p);
+        const statusTone =
+          p.status.state === "error"
+            ? "text-danger"
+            : p.status.state === "degraded"
+              ? "text-warn"
+              : "text-muted";
+        const statusParts = [
+          p.status.latencyMs ? `${p.status.latencyMs} ms` : "",
+          p.status.checkedAt ? `Checked ${formatPublished(p.status.checkedAt)}` : "",
+          p.status.message,
+        ].filter(Boolean);
+        const statusLine =
+          statusParts.length > 0
+            ? statusParts.join(" · ")
+            : fallback && p.enabled && p.status.state === "unknown"
+              ? "Not needed yet"
+              : "";
+        const pendingDisable = confirmDisable?.id === p.id ? confirmDisable.impact : null;
+
+        return (
+          <div key={p.id} className="py-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <StatusDot state={p.status.state} fallback={fallback} />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="min-w-0 truncate font-medium text-fg">{p.name}</span>
+                  {showTypeName && (
+                    <span className="shrink-0 text-[0.75rem] text-muted">{typeName}</span>
+                  )}
+                  {fallback && (
+                    <span className="shrink-0 rounded-md border border-line bg-raised px-1.5 py-0.5 text-[0.72rem] leading-none font-medium text-muted">
+                      Fallback
+                    </span>
+                  )}
+                </div>
+                {subtitle && (
+                  <div
+                    className={`truncate text-[0.75rem] ${
+                      subtitle.tone === "warn"
+                        ? "text-warn"
+                        : subtitle.mono
+                          ? "font-mono text-muted"
+                          : "text-muted"
+                    }`}
                   >
-                    <ArrowUp aria-hidden className="size-4" />
-                  </IconButton>
-                  <IconButton
-                    label={`Move ${p.name} down`}
-                    disabled={i === instances.length - 1}
-                    onClick={() => move(i, 1)}
-                  >
-                    <ArrowDown aria-hidden className="size-4" />
-                  </IconButton>
-                </>
-              )}
-              <IconButton
-                label={editing === p.id ? `Close ${p.name} settings` : `Edit ${p.name}`}
-                expanded={editing === p.id}
-                onClick={() => setEditing(editing === p.id ? null : p.id)}
+                    {subtitle.text}
+                  </div>
+                )}
+              </div>
+              <div
+                className={
+                  instances.length > 1
+                    ? "order-last flex w-full items-center justify-end sm:order-none sm:w-auto"
+                    : "flex items-center"
+                }
               >
-                <ChevronDown
-                  aria-hidden
-                  className={`size-4 transition-transform ${editing === p.id ? "rotate-180" : ""}`}
-                />
-              </IconButton>
+                {instances.length > 1 && (
+                  <>
+                    <IconButton
+                      label={`Move ${p.name} up`}
+                      disabled={i === 0 || reorder.isPending}
+                      onClick={() => move(i, -1)}
+                    >
+                      <ArrowUp aria-hidden className="size-4" />
+                    </IconButton>
+                    <IconButton
+                      label={`Move ${p.name} down`}
+                      disabled={i === instances.length - 1 || reorder.isPending}
+                      onClick={() => move(i, 1)}
+                    >
+                      <ArrowDown aria-hidden className="size-4" />
+                    </IconButton>
+                  </>
+                )}
+                <IconButton
+                  label={editing === p.id ? `Close ${p.name} settings` : `Edit ${p.name}`}
+                  expanded={editing === p.id}
+                  onClick={() => {
+                    setConfirmDisable(null);
+                    setEditing(editing === p.id ? null : p.id);
+                  }}
+                >
+                  <ChevronDown
+                    aria-hidden
+                    className={`size-4 transition-transform ${editing === p.id ? "rotate-180" : ""}`}
+                  />
+                </IconButton>
+              </div>
+              <SwitchButton
+                ref={(el) => {
+                  if (el) switchRefs.current.set(p.id, el);
+                  else switchRefs.current.delete(p.id);
+                }}
+                label={`Enable ${p.name}`}
+                checked={p.enabled}
+                disabled={toggle.isPending}
+                onChange={(enabled) => handleToggle(p, enabled)}
+              />
             </div>
-            <SwitchButton
-              label={`Enable ${p.name}`}
-              checked={p.enabled}
-              onChange={(enabled) => toggle.mutate({ p, enabled })}
-            />
+
+            {statusLine && (
+              <p className={`mt-1 pl-8 text-[0.75rem] break-words ${statusTone}`}>{statusLine}</p>
+            )}
+
+            {pendingDisable && (
+              <div
+                role="alert"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    cancelDisable(p.id);
+                  }
+                }}
+                className="mt-2.5 space-y-2.5 rounded-lg border border-warn/40 bg-warn/8 px-3 py-2.5 text-[0.84rem] text-fg-soft"
+              >
+                <div className="flex items-start gap-2">
+                  <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+                  <span className="min-w-0 flex-1 break-words">
+                    {impactMessage("Disabling", p.name, pendingDisable)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    disabled={toggle.isPending}
+                    onClick={() => {
+                      setConfirmDisable(null);
+                      pendingFocusRef.current = { kind: "switch", id: p.id };
+                      toggle.mutate({ p, enabled: false }, { onSuccess: markSaved });
+                    }}
+                    className="inline-flex h-8 pointer-coarse:min-h-11 items-center rounded-lg border border-line-strong bg-surface px-2.5 text-xs font-medium text-fg hover:bg-raised disabled:opacity-60"
+                  >
+                    Disable anyway
+                  </button>
+                  <button
+                    ref={disableCancelRef}
+                    type="button"
+                    onClick={() => cancelDisable(p.id)}
+                    className="h-8 pointer-coarse:min-h-11 rounded-lg px-2.5 text-xs font-medium text-muted hover:bg-raised hover:text-fg"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {editing === p.id && (
+              <ProviderEditor
+                key={p.id}
+                api={api}
+                types={types}
+                instances={instances}
+                encryptionAvailable={encryptionAvailable}
+                instance={p}
+                onSaved={() => {
+                  markSaved();
+                  setEditing(null);
+                }}
+                onDeleted={() => {
+                  markDeleted();
+                  pendingFocusRef.current = { kind: "add" };
+                  setEditing(null);
+                }}
+                onCancel={() => setEditing(null)}
+              />
+            )}
           </div>
-          {(p.status.latencyMs || p.status.checkedAt || p.status.message) && (
-            <p className="mt-1 pl-8 text-[0.75rem] break-words text-muted">
-              {[
-                p.status.latencyMs ? `${p.status.latencyMs} ms` : "",
-                p.status.checkedAt ? `Checked ${formatPublished(p.status.checkedAt)}` : "",
-                p.status.message,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          )}
-          {editing === p.id && (
-            <ProviderEditor
-              key={p.id}
-              api={api}
-              types={types}
-              instance={p}
-              onDone={() => setEditing(null)}
-            />
-          )}
-        </div>
-      ))}
+        );
+      })}
       {editing === "new" ? (
         <div className="py-3">
-          <ProviderEditor api={api} types={types} onDone={() => setEditing(null)} />
+          <ProviderEditor
+            api={api}
+            types={types}
+            instances={instances}
+            encryptionAvailable={encryptionAvailable}
+            onSaved={() => {
+              markSaved();
+              setEditing(null);
+            }}
+            onDeleted={() => setEditing(null)}
+            onCancel={() => setEditing(null)}
+          />
         </div>
       ) : (
         <div className="py-3">
           <button
+            ref={addBtnRef}
             type="button"
-            onClick={() => setEditing("new")}
+            onClick={() => {
+              setConfirmDisable(null);
+              setEditing("new");
+            }}
             className="inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium text-fg-soft hover:bg-raised hover:text-fg"
           >
             <Plus aria-hidden className="size-4" /> Add provider
@@ -220,12 +547,29 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
   );
 }
 
-function StatusDot({ state }: { state: ProviderState }) {
-  const s = STATE_STYLE[state] ?? STATE_STYLE.unknown;
+function rowSubtitle(p: ProviderInstance): { text: string; mono?: boolean; tone?: "warn" } | null {
+  if (p.secretError) {
+    return { text: "Key unreadable — enter it again", tone: "warn" };
+  }
+  if (p.type === "searxng" && typeof p.config.url === "string" && p.config.url) {
+    return { text: p.config.url, mono: true };
+  }
+  if (secretKind(p.type) === "required" && !p.hasSecrets) {
+    return { text: "API key missing", tone: "warn" };
+  }
+  if (p.type === "marginalia" && !p.hasSecrets) {
+    return { text: "Shared public key (1 req / 5 s)" };
+  }
+  return null;
+}
+
+function StatusDot({ state, fallback }: { state: ProviderState; fallback: boolean }) {
+  const base = STATE_STYLE[state] ?? STATE_STYLE.unknown;
+  const label = state === "unknown" && fallback ? "Not needed yet" : base.label;
   return (
-    <span title={s.label} className="grid size-5 shrink-0 place-items-center">
-      <span aria-hidden className={`size-2.5 rounded-full ${s.dot}`} />
-      <span className="sr-only">{s.label}</span>
+    <span title={label} className="grid size-5 shrink-0 place-items-center">
+      <span aria-hidden className={`size-2.5 rounded-full ${base.dot}`} />
+      <span className="sr-only">{label}</span>
     </span>
   );
 }
@@ -254,75 +598,263 @@ function IconButton(props: {
 
 // ---- editor ----
 
-type Draft = { type: string; name: string; enabled: boolean; config: Record<string, unknown> };
+type KeyDraft = { mode: "keep" } | { mode: "replace"; value: string } | { mode: "clear" };
 
-function toInput(d: Draft): ProviderInput {
-  return { type: d.type, name: d.name.trim(), enabled: d.enabled, config: d.config };
+type Draft = {
+  type: string;
+  name: string;
+  enabled: boolean;
+  useMode: ProviderUseMode;
+  config: Record<string, unknown>;
+  key: KeyDraft;
+};
+
+function toInput(d: Draft, enabled: boolean): ProviderInput {
+  const input: ProviderInput = {
+    type: d.type,
+    name: d.name.trim(),
+    enabled,
+    useMode: d.useMode,
+    config: d.config,
+  };
+  if (d.key.mode === "clear") {
+    input.secrets = {};
+  } else if (d.key.mode === "replace") {
+    const trimmed = d.key.value.trim();
+    if (trimmed) {
+      input.secrets = { apiKey: trimmed };
+    }
+  }
+  return input;
 }
 
 function ProviderEditor({
   api,
   types,
+  instances,
+  encryptionAvailable,
   instance,
-  onDone,
+  onSaved,
+  onDeleted,
+  onCancel,
 }: {
   api: ProvidersApi;
   types: ProviderType[];
+  instances: ProviderInstance[];
+  encryptionAvailable: boolean;
   instance?: ProviderInstance;
-  onDone: () => void;
+  onSaved: () => void;
+  onDeleted: () => void;
+  onCancel: () => void;
 }) {
-  const [draft, setDraft] = useState<Draft>(() =>
-    instance
-      ? {
-          type: instance.type,
-          name: instance.name,
-          enabled: instance.enabled,
-          config: { ...instance.config },
-        }
-      : {
-          type: types[0]?.type ?? "searxng",
-          name: types[0]?.name ?? "",
-          enabled: true,
-          config: {},
-        },
-  );
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const save = useProviderMutation(api.queryKey, (d: Draft) =>
-    instance ? api.update(instance.id, toInput(d)) : api.create(toInput(d)),
-  );
-  const remove = useProviderMutation(api.queryKey, () => api.remove(instance!.id));
-  const test = useMutation<ProviderTestResult, Error, Draft>({
-    mutationFn: (d) => api.test({ ...toInput(d), id: instance?.id }),
+  const typeGroupName = useId();
+  const [draft, setDraft] = useState<Draft>(() => {
+    if (instance) {
+      return {
+        type: instance.type,
+        name: instance.name,
+        enabled: instance.enabled,
+        useMode: instance.useMode || "always",
+        config: { ...instance.config },
+        key: { mode: "keep" },
+      };
+    }
+    const preferred = instances.length === 0 ? types.find((t) => t.type === "searxng") : undefined;
+    const first = preferred ?? types[0];
+    const type = first?.type ?? "searxng";
+    return {
+      type,
+      name: first?.name ?? "",
+      enabled: true,
+      useMode: defaultUseModeForNew(type, instances, types),
+      config: {},
+      key: { mode: "keep" },
+    };
   });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const deleteCancelRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDeleteFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (confirmDelete) {
+      deleteCancelRef.current?.focus();
+    } else if (restoreDeleteFocusRef.current) {
+      restoreDeleteFocusRef.current = false;
+      deleteTriggerRef.current?.focus();
+    }
+  }, [confirmDelete]);
+
+  const effectiveEnabled = instance ? instance.enabled : draft.enabled;
+  const save = useProviderMutation(
+    api.queryKey,
+    (d: Draft) =>
+      instance
+        ? api.update(instance.id, toInput(d, instance.enabled))
+        : api.create(toInput(d, d.enabled)),
+    onSaved,
+  );
+  const remove = useProviderMutation(api.queryKey, () => api.remove(instance!.id), onDeleted);
+  const test = useMutation<ProviderTestResult, Error, Draft>({
+    mutationFn: (d) => api.test({ ...toInput(d, effectiveEnabled), id: instance?.id }),
+  });
+
   const typeInfo = types.find((t) => t.type === draft.type);
+  const secrets = secretKind(draft.type);
+  const hasStoredKey = !!instance?.hasSecrets || !!instance?.secretError;
+  const hasUsableStoredKey = !!instance?.hasSecrets && !instance?.secretError;
+  const canStoreSecret = encryptionAvailable || secrets === "none";
+  const wantsToSaveSecret = draft.key.mode === "replace" && draft.key.value.trim().length > 0;
+  const saveBlockedByEncryption =
+    !encryptionAvailable &&
+    (secrets === "required" || (secrets === "optional" && wantsToSaveSecret));
+  const testBlockedByEncryption =
+    !encryptionAvailable && secrets === "required" && !hasUsableStoredKey;
+
   const setConfig = (k: string, v: unknown) => {
     test.reset();
-    setDraft((d) => ({ ...d, config: { ...d.config, [k]: v } }));
+    save.reset();
+    setDraft((d) => {
+      const next = { ...d.config };
+      if (v === undefined) delete next[k];
+      else next[k] = v;
+      return { ...d, config: next };
+    });
   };
+
+  function selectType(nextType: string) {
+    test.reset();
+    save.reset();
+    const prevTypeInfo = types.find((t) => t.type === draft.type);
+    const nextTypeInfo = types.find((t) => t.type === nextType);
+    const keepName = draft.name.trim() !== "" && draft.name.trim() !== prevTypeInfo?.name;
+    setDraft({
+      ...draft,
+      type: nextType,
+      name: keepName ? draft.name : (nextTypeInfo?.name ?? nextType),
+      useMode: defaultUseModeForNew(nextType, instances, types),
+      config: {},
+      key: { mode: "keep" },
+    });
+  }
+
+  const otherEnabledWeb = instances.filter(
+    (p) => p.id !== instance?.id && p.enabled && !p.secretError && supportsWeb(p, types),
+  );
+  const otherAlwaysWeb = otherEnabledWeb.some((p) => !isFallback(p.useMode));
+  const activeFallbackNames = [
+    ...(effectiveEnabled ? [draft.name.trim() || typeInfo?.name || "this provider"] : []),
+    ...otherEnabledWeb.filter((p) => isFallback(p.useMode)).map((p) => p.name),
+  ];
+  const fallbackDirectNote =
+    isFallback(draft.useMode) && !otherAlwaysWeb && activeFallbackNames.length > 0
+      ? ` No always-on web provider will remain enabled, so every web search will go to ${formatList(activeFallbackNames)}.`
+      : "";
+
+  const usingMarginaliaPublic =
+    draft.type === "marginalia" &&
+    (draft.key.mode === "clear" ||
+      (!hasStoredKey && !(draft.key.mode === "replace" && draft.key.value.trim())));
+
+  const testCostHint =
+    draft.type === "brave" || draft.type === "mojeek"
+      ? "Testing uses one API request."
+      : usingMarginaliaPublic
+        ? "Testing uses the shared public key's 1 req / 5 s limit."
+        : null;
+
+  const deleteImpact = instance ? webRemovalImpact(instance, instances, types) : null;
   const error = save.error ?? remove.error;
+
+  function cancelDelete() {
+    restoreDeleteFocusRef.current = true;
+    setConfirmDelete(false);
+  }
 
   return (
     <form
-      className="mt-3 space-y-4 rounded-xl border border-line bg-bg p-4"
+      className="-mx-4 mt-3 space-y-4 bg-raised/60 px-4 py-4 sm:mx-0 sm:rounded-xl sm:border sm:border-line sm:bg-bg sm:p-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(draft, { onSuccess: onDone });
+        save.mutate(draft);
       }}
     >
       {!instance && types.length > 1 && (
-        <Field label="Type">
-          {(id) => (
-            <Select
-              id={id}
-              value={draft.type}
-              onChange={(value) => setDraft({ ...draft, type: value, config: {} })}
-              items={types.map((t) => ({ value: t.type, label: t.name }))}
-              triggerClassName="w-full"
-            />
-          )}
-        </Field>
+        <fieldset>
+          <legend className="mb-2 block text-sm text-fg-soft">Provider</legend>
+          <div className="grid gap-1.5 sm:grid-cols-2">
+            {types.map((t) => {
+              const selected = draft.type === t.type;
+              return (
+                <label
+                  key={t.type}
+                  className={[
+                    "flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors pointer-coarse:min-h-11",
+                    "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-link",
+                    selected
+                      ? "border-fg bg-surface text-fg"
+                      : "border-line bg-surface/60 text-fg-soft hover:border-line-strong hover:text-fg",
+                  ].join(" ")}
+                >
+                  <input
+                    type="radio"
+                    name={typeGroupName}
+                    value={t.type}
+                    checked={selected}
+                    onChange={() => selectType(t.type)}
+                    className="mt-1 shrink-0 accent-fg"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-fg">{t.name}</span>
+                    <span className="block text-[0.78rem] leading-snug text-muted">
+                      {t.description}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
       )}
-      {typeInfo && <p className="text-[0.82rem] text-muted">{typeInfo.description}</p>}
+
+      {typeInfo && (
+        <div className="space-y-1.5 border-y border-line py-2.5 text-[0.8rem]">
+          {instance && <p className="pb-1 text-fg-soft">{typeInfo.description}</p>}
+          <dl className="grid grid-cols-[4.5rem_1fr] gap-x-3 gap-y-1.5">
+            <dt className="font-medium text-fg-soft">Verticals</dt>
+            <dd className="min-w-0 text-muted">{formatVerticals(typeInfo.verticals)}</dd>
+            {typeInfo.pricingNote && (
+              <>
+                <dt className="font-medium text-fg-soft">Cost</dt>
+                <dd className="min-w-0 text-muted">{typeInfo.pricingNote}</dd>
+              </>
+            )}
+            <dt className="font-medium text-fg-soft">Privacy</dt>
+            <dd className="min-w-0 text-muted">{privacyLine(typeInfo)}</dd>
+          </dl>
+        </div>
+      )}
+
+      {!encryptionAvailable && secrets === "required" && (
+        <Notice>
+          <code className="font-mono">ZE_SECRET_KEY</code> isn't set on the server, so API keys
+          can't be stored. Set it (e.g. <code className="font-mono">openssl rand -base64 32</code>)
+          and restart.
+        </Notice>
+      )}
+      {!encryptionAvailable && secrets === "optional" && (
+        <Notice>
+          <code className="font-mono">ZE_SECRET_KEY</code> isn't set on the server, so dedicated API
+          keys can't be stored. Marginalia still works with the shared public key.
+        </Notice>
+      )}
+      {instance?.secretError && (
+        <Notice>
+          The stored API key can't be decrypted (did{" "}
+          <code className="font-mono">ZE_SECRET_KEY</code> change?). Enter it again.
+        </Notice>
+      )}
+
       <Field label="Name">
         {(id) => (
           <input
@@ -330,26 +862,89 @@ function ProviderEditor({
             required
             maxLength={64}
             value={draft.name}
-            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+            onChange={(e) => {
+              save.reset();
+              setDraft({ ...draft, name: e.target.value });
+            }}
             className={inputCls}
           />
         )}
       </Field>
 
-      {draft.type === "searxng" ? (
-        <SearxngFields config={draft.config} set={setConfig} />
-      ) : (
-        <JsonConfigField
-          config={draft.config}
-          onChange={(c) => setDraft({ ...draft, config: c })}
+      {draft.type === "searxng" && (
+        <Field
+          label="Instance URL"
+          hint="Use the internal address if both run on the same Docker network."
+        >
+          {(id) => (
+            <input
+              id={id}
+              required
+              type="url"
+              inputMode="url"
+              placeholder="https://searx.example.com"
+              value={typeof draft.config.url === "string" ? draft.config.url : ""}
+              onChange={(e) => setConfig("url", e.target.value)}
+              className={`${inputCls} font-mono`}
+            />
+          )}
+        </Field>
+      )}
+
+      {secrets !== "none" && (
+        <ApiKeyField
+          kind={secrets}
+          hasStored={hasStoredKey}
+          hasUsableStored={hasUsableStoredKey}
+          keyDraft={draft.key}
+          disabled={!canStoreSecret}
+          keyUrl={typeInfo?.keyUrl}
+          onChange={(nextKey) => {
+            test.reset();
+            save.reset();
+            setDraft((d) => ({ ...d, key: nextKey }));
+          }}
         />
       )}
 
-      {!instance && (
+      {!isKnownType(draft.type) && (
+        <JsonConfigField
+          config={draft.config}
+          onChange={(c) => {
+            test.reset();
+            save.reset();
+            setDraft({ ...draft, config: c });
+          }}
+        />
+      )}
+
+      <div className="border-t border-line">
         <Switch
-          label="Enabled"
-          checked={draft.enabled}
-          onChange={(v) => setDraft({ ...draft, enabled: v })}
+          label="Fallback only"
+          description={`Asked only when your other providers fail or find nothing. Useful for paid APIs.${fallbackDirectNote}`}
+          checked={isFallback(draft.useMode)}
+          onChange={(v) => {
+            test.reset();
+            save.reset();
+            setDraft((d) => ({ ...d, useMode: v ? "fallback" : "always" }));
+          }}
+        />
+        {!instance && (
+          <Switch
+            label="Enabled"
+            checked={draft.enabled}
+            onChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
+          />
+        )}
+      </div>
+
+      {isKnownType(draft.type) && (
+        <AdvancedFields
+          key={draft.type}
+          type={draft.type}
+          config={draft.config}
+          publicKeyMode={usingMarginaliaPublic}
+          set={setConfig}
         />
       )}
 
@@ -385,85 +980,224 @@ function ProviderEditor({
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <button type="submit" disabled={save.isPending} className={primaryBtn}>
-          {save.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
-          {instance ? "Save" : "Add provider"}
-        </button>
-        <button
-          type="button"
-          onClick={() => test.mutate(draft)}
-          disabled={test.isPending}
-          className={secondaryBtn}
-        >
-          {test.isPending ? (
-            <Loader2 aria-hidden className="size-4 animate-spin" />
-          ) : (
-            <PlugZap aria-hidden className="size-4" />
-          )}
-          Test connection
-        </button>
-        <button type="button" onClick={onDone} className={ghostBtn}>
-          Cancel
-        </button>
-        {instance && (
+      <div className="space-y-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="submit"
+            disabled={save.isPending || saveBlockedByEncryption}
+            className={primaryBtn}
+          >
+            {save.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
+            {instance ? "Save" : "Add provider"}
+          </button>
           <button
             type="button"
-            onClick={() =>
-              confirmDelete
-                ? remove.mutate(undefined, { onSuccess: onDone })
-                : setConfirmDelete(true)
-            }
-            onBlur={() => setConfirmDelete(false)}
-            disabled={remove.isPending}
-            className="ml-auto h-9 pointer-coarse:min-h-11 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger/10"
+            onClick={() => test.mutate(draft)}
+            disabled={test.isPending || testBlockedByEncryption}
+            className={secondaryBtn}
           >
-            {confirmDelete ? "Click again to delete" : "Delete"}
+            {test.isPending ? (
+              <Loader2 aria-hidden className="size-4 animate-spin" />
+            ) : (
+              <PlugZap aria-hidden className="size-4" />
+            )}
+            Test connection
           </button>
-        )}
+          <button type="button" onClick={onCancel} className={ghostBtn}>
+            Cancel
+          </button>
+          {instance && (
+            <button
+              ref={deleteTriggerRef}
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              disabled={remove.isPending || confirmDelete}
+              className="ml-auto h-9 pointer-coarse:min-h-11 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger/10 disabled:opacity-40"
+            >
+              Delete
+            </button>
+          )}
+        </div>
+        {testCostHint && <p className="text-[0.76rem] text-muted">{testCostHint}</p>}
       </div>
+
+      {instance && confirmDelete && (
+        <div
+          role="alert"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              cancelDelete();
+            }
+          }}
+          className="space-y-2.5 rounded-lg border border-danger/40 bg-danger/8 px-3 py-2.5 text-[0.84rem] text-fg-soft"
+        >
+          <div className="flex items-start gap-2">
+            <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
+            <span className="min-w-0 flex-1 break-words">
+              {deleteImpact
+                ? impactMessage("Deleting", instance.name, deleteImpact)
+                : `Delete ${instance.name}? This removes its configuration and stored key.`}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pl-6">
+            <button
+              type="button"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate(undefined)}
+              className="inline-flex h-8 pointer-coarse:min-h-11 items-center gap-1.5 rounded-lg border border-danger/50 bg-surface px-2.5 text-xs font-medium text-danger hover:bg-danger/10 disabled:opacity-60"
+            >
+              {remove.isPending && <Loader2 aria-hidden className="size-3.5 animate-spin" />}
+              Delete {instance.name}
+            </button>
+            <button
+              ref={deleteCancelRef}
+              type="button"
+              onClick={cancelDelete}
+              className="h-8 pointer-coarse:min-h-11 rounded-lg px-2.5 text-xs font-medium text-muted hover:bg-raised hover:text-fg"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }
 
-function SearxngFields({
+function ApiKeyField({
+  kind,
+  hasStored,
+  hasUsableStored,
+  keyDraft,
+  disabled,
+  keyUrl,
+  onChange,
+}: {
+  kind: Exclude<SecretKind, "none">;
+  hasStored: boolean;
+  hasUsableStored: boolean;
+  keyDraft: KeyDraft;
+  disabled: boolean;
+  keyUrl?: string;
+  onChange: (next: KeyDraft) => void;
+}) {
+  const id = useId();
+  const clearing = keyDraft.mode === "clear" && hasStored && kind === "optional";
+  const inputValue = keyDraft.mode === "replace" ? keyDraft.value : "";
+  const placeholder =
+    hasUsableStored && keyDraft.mode === "keep"
+      ? "Stored. Type to replace"
+      : kind === "optional"
+        ? "Optional (uses shared public key)"
+        : "Enter API key";
+
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 flex items-center gap-1.5 text-sm text-fg-soft">
+        <KeyRound aria-hidden className="size-3.5" />
+        {kind === "optional" ? "API key (optional)" : "API key"}
+      </label>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <input
+          id={id}
+          type="password"
+          autoComplete="off"
+          required={kind === "required" && !hasUsableStored}
+          disabled={disabled}
+          placeholder={placeholder}
+          value={inputValue}
+          onChange={(e) => {
+            const v = e.target.value;
+            // Empty input always reverts to keeping any stored key; clearing requires the explicit button.
+            onChange(v === "" ? { mode: "keep" } : { mode: "replace", value: v });
+          }}
+          className={`${inputCls} min-w-0 font-mono disabled:opacity-60`}
+        />
+        {kind === "optional" && hasStored && !clearing && (
+          <button
+            type="button"
+            onClick={() => onChange({ mode: "clear" })}
+            className="h-10 pointer-coarse:min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium text-danger hover:bg-danger/10"
+          >
+            Use public key
+          </button>
+        )}
+        {clearing && (
+          <button
+            type="button"
+            onClick={() => onChange({ mode: "keep" })}
+            className="h-10 pointer-coarse:min-h-11 shrink-0 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised"
+          >
+            Keep stored key
+          </button>
+        )}
+      </div>
+      <p className="mt-1 text-[0.78rem] text-muted">
+        {clearing
+          ? "The stored key will be removed when you save; searches will use the shared public key."
+          : kind === "optional"
+            ? "Leave empty for the shared public key (1 req / 5 s). Encrypted on the server; never sent back to the browser."
+            : "Encrypted on the server; never sent back to the browser."}
+        {keyUrl && (
+          <>
+            {" "}
+            <a
+              href={keyUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-0.5 text-link hover:underline"
+            >
+              Get a key
+              <ExternalLink aria-hidden className="size-3" />
+            </a>
+          </>
+        )}
+      </p>
+    </div>
+  );
+}
+
+function AdvancedFields({
+  type,
   config,
+  publicKeyMode,
   set,
 }: {
+  type: string;
   config: Record<string, unknown>;
+  publicKeyMode: boolean;
   set: (k: string, v: unknown) => void;
 }) {
+  const bounds = ADVANCED_BOUNDS.get(type) ?? ADVANCED_BOUNDS.get("searxng")!;
+  const [open, setOpen] = useState(
+    () => typeof config.timeoutMs === "number" || typeof config.maxConcurrent === "number",
+  );
   const num = (k: string) => (typeof config[k] === "number" ? String(config[k]) : "");
   const setNum = (k: string, v: string) => set(k, v === "" ? undefined : Number(v));
+
   return (
-    <>
-      <Field
-        label="Instance URL"
-        hint="Use the internal address if both run on the same Docker network."
-      >
-        {(id) => (
-          <input
-            id={id}
-            required
-            type="url"
-            inputMode="url"
-            placeholder="https://searx.example.com"
-            value={typeof config.url === "string" ? config.url : ""}
-            onChange={(e) => set("url", e.target.value)}
-            className={`${inputCls} font-mono`}
-          />
-        )}
-      </Field>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Timeout (ms)" hint="1000–30000, default 8000">
+    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="group">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm text-fg-soft hover:text-fg pointer-coarse:min-h-11">
+        <ChevronDown
+          aria-hidden
+          className="size-4 text-muted transition-transform group-open:rotate-180"
+        />
+        Advanced
+      </summary>
+      <div className="mt-3 grid gap-4 sm:grid-cols-2">
+        <Field
+          label="Timeout (ms)"
+          hint={`${bounds.timeoutMin}–${bounds.timeoutMax}, default ${bounds.timeoutDefault}`}
+        >
           {(id) => (
             <input
               id={id}
               type="number"
-              min={1000}
-              max={30000}
+              min={bounds.timeoutMin}
+              max={bounds.timeoutMax}
               step={500}
-              placeholder="8000"
+              placeholder={String(bounds.timeoutDefault)}
               value={num("timeoutMs")}
               onChange={(e) => setNum("timeoutMs", e.target.value)}
               className={inputCls}
@@ -472,23 +1206,37 @@ function SearxngFields({
         </Field>
         <Field
           label="Max concurrent requests"
-          hint="1–16, default 4. Keep it low to be kind to the instance."
+          hint={
+            publicKeyMode
+              ? "Capped at 1 while using the shared public key."
+              : `${bounds.maxConcMin}–${bounds.maxConcMax}, default ${bounds.maxConcDefault}. Keep it low to respect rate limits.`
+          }
         >
           {(id) => (
             <input
               id={id}
               type="number"
-              min={1}
-              max={16}
-              placeholder="4"
-              value={num("maxConcurrent")}
+              min={bounds.maxConcMin}
+              max={bounds.maxConcMax}
+              disabled={publicKeyMode}
+              placeholder={publicKeyMode ? "1" : String(bounds.maxConcDefault)}
+              value={publicKeyMode ? "" : num("maxConcurrent")}
               onChange={(e) => setNum("maxConcurrent", e.target.value)}
-              className={inputCls}
+              className={`${inputCls} disabled:opacity-60`}
             />
           )}
         </Field>
       </div>
-    </>
+    </details>
+  );
+}
+
+function Notice({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/8 px-3 py-2.5 text-[0.84rem] text-fg-soft">
+      <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+      <span className="min-w-0 break-words">{children}</span>
+    </p>
   );
 }
 

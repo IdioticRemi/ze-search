@@ -85,7 +85,9 @@ vi.mock("../lib/api", async (importOriginal) => {
     putPrefs: vi.fn(),
     getManageSession: vi.fn(),
     loginManage: vi.fn(),
-    manageListProviders: vi.fn(() => Promise.resolve({ types: [], instances: [] })),
+    manageListProviders: vi.fn(() =>
+      Promise.resolve({ types: [], instances: [], encryptionAvailable: true }),
+    ),
     manageGetAIConfig: vi.fn(() =>
       Promise.resolve({
         enabled: false,
@@ -109,7 +111,9 @@ vi.mock("../lib/api", async (importOriginal) => {
         readPages: false,
       }),
     ),
-    listProviders: vi.fn(() => Promise.resolve({ types: [], instances: [] })),
+    listProviders: vi.fn(() =>
+      Promise.resolve({ types: [], instances: [], encryptionAvailable: true }),
+    ),
     getPrefs: vi.fn(() => Promise.resolve(DEFAULT_PREFS)),
     getVerticals: vi.fn(() => Promise.resolve({ verticals: ["web"] })),
     listDomainRules: vi.fn(() => Promise.resolve([])),

@@ -471,3 +471,13 @@ AI answers so follow-up AI requests do not re-query them. AI grounding skips
 Brave without making a second Brave request or promoting fallback providers.
 When Brave is not queried (for example, configured as an unused fallback),
 other providers keep full caching and AI grounding unchanged.
+
+## 2026-11-28: Multi-provider source disclosure and quiet attribution footer
+
+Extends the 2026-11-14 "2+ engines only" source disclosure rule for
+multi-provider results: single-provider, single-engine results stay unchanged
+(no "1 source" button, no per-result badges), single-provider multi-engine
+results keep `via google · duckduckgo`, and multi-provider results group
+engines under provider display names (`via SearXNG (google, bing) · Mojeek`).
+When visible web results include Brave Search or Marginalia, a single quiet
+footer line renders beneath the results next to `DegradedNote`.

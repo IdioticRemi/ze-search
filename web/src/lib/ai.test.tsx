@@ -96,6 +96,37 @@ test.each(["title", "url", "snippet"] as const)(
   },
 );
 
+test("AI evidence skips Brave-sourced results (including Brave-first merges) and keeps SearXNG-first merges", () => {
+  const braveOnly: Result = {
+    ...result,
+    id: "brave-1",
+    url: "https://brave-only.example/",
+    title: "Brave Title",
+    snippet: "Brave Snippet",
+    sources: [{ provider: "brave" }],
+  };
+  const braveFirstMerged: Result = {
+    ...result,
+    id: "brave-first",
+    url: "https://brave-first.example/",
+    title: "Brave First Title",
+    snippet: "Brave First Snippet",
+    sources: [{ provider: "brave" }, { provider: "searxng", engines: ["google"] }],
+  };
+  const searxFirstMerged: Result = {
+    ...result,
+    id: "merged-1",
+    url: "https://merged.example/",
+    title: "Merged Title",
+    snippet: "Merged Snippet",
+    sources: [{ provider: "searxng", engines: ["google"] }, { provider: "brave" }],
+  };
+  const ev = aiEvidence([braveOnly, braveFirstMerged, searxFirstMerged]);
+  expect(ev).not.toContain("Brave Title");
+  expect(ev).not.toContain("Brave First Title");
+  expect(ev).toContain("Merged Title");
+});
+
 test("AI evidence skips unreliable results before taking eight sources", () => {
   const results = Array.from({ length: 10 }, (_, i) => ({
     ...result,

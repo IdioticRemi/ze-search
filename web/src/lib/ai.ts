@@ -63,12 +63,13 @@ export type AnswerState =
 
 type DoneState = Extract<AnswerState, { status: "done" }>;
 
-// Match the server's first eight sources, including evidence that can change
-// without changing the result URLs. This stays only in the in-memory cache.
+// Fingerprint the top eight AI-eligible results so cached answers stay fresh
+// without keeping Brave-sourced titles/snippets in client cache keys. Matches
+// server Service.AIAllowed (which inspects Sources[0], the snippet owner).
 export const aiEvidence = (results: Result[]) =>
   JSON.stringify(
     results
-      .filter((r) => !r.tags?.includes("unreliable"))
+      .filter((r) => !r.tags?.includes("unreliable") && r.sources[0]?.provider !== "brave")
       .slice(0, 8)
       .map(({ url, title, snippet }) => [url, title, snippet]),
   );
