@@ -1,0 +1,21 @@
+{
+  "query": "linear b",
+  "license": "CC-BY-NC-SA 4.0",
+  "results": [
+    {
+      "url": "https://indie.example.org/linear-b/?utm_medium=rss",
+      "title": "  Linear B Script Notes  ",
+      "description": "A small-web essay on Mycenaean Greek tablets."
+    },
+    {
+      "url": "https://archive.example.net/scripts",
+      "title": "Ancient Writing Systems",
+      "description": "Hand-written HTML archive of scripts."
+    },
+    {
+      "url": "mailto:test@example.com",
+      "title": "Non-HTTP skipped",
+      "description": "Ignored"
+    }
+  ]
+}

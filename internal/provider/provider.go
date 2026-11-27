@@ -65,6 +65,30 @@ type Suggester interface {
 	Suggest(ctx context.Context, text string) ([]string, error)
 }
 
+// Policy is optionally implemented by providers whose upstream terms restrict
+// caching search results or sending them to AI models. Providers that do not
+// implement Policy are both cacheable and eligible for AI grounding.
+type Policy interface {
+	Cacheable() bool
+	AllowAI() bool
+}
+
+// CanCache reports whether results from p may be stored in the result cache.
+func CanCache(p Provider) bool {
+	if pol, ok := p.(Policy); ok {
+		return pol.Cacheable()
+	}
+	return true
+}
+
+// CanUseForAI reports whether results from p may ground AI answers.
+func CanUseForAI(p Provider) bool {
+	if pol, ok := p.(Policy); ok {
+		return pol.AllowAI()
+	}
+	return true
+}
+
 // RateLimitedError reports an upstream quota or rate limit. Callers must not
 // retry before RetryAfter.
 type RateLimitedError struct {

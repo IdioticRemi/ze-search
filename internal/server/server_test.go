@@ -1037,6 +1037,103 @@ func TestProviderSecretsSealingAndUseMode(t *testing.T) {
 	}
 }
 
+type noAIProvider struct {
+	calls atomic.Int32
+}
+
+func (p *noAIProvider) Verticals() []provider.Vertical {
+	return []provider.Vertical{provider.VerticalWeb}
+}
+func (p *noAIProvider) Cacheable() bool { return false }
+func (p *noAIProvider) AllowAI() bool   { return false }
+func (p *noAIProvider) Search(_ context.Context, _ provider.Query) (*provider.Response, error) {
+	p.calls.Add(1)
+	return &provider.Response{Results: []api.Result{
+		{ID: "b1", Kind: api.ResultKindWeb, Title: "Brave Result", URL: "https://brave-only.example/", Host: "brave-only.example", Sources: []api.Source{{Provider: "brave"}}},
+	}}, nil
+}
+
+func TestAIAnswerExcludesNoAIProviders(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	pub, _ := url.Parse("https://search.test")
+	cfg := &config.Config{PublicURL: pub, Auth: config.AuthNone}
+	aiSvc, err := ai.NewService(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("LLM should not be called when only non-AI provider results exist")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer llm.Close()
+	if _, err := aiSvc.Update(ctx, api.AIConfigInput{Enabled: true, BaseURL: llm.URL, Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	bp := &noAIProvider{}
+	sr := search.NewService([]provider.Instance{{ID: 1, Name: "Brave", Type: "brave", Provider: bp}})
+	srv, err := New(cfg, st, nil, sr, favicon.NewService(st), aiSvc, imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{}), rates.New(st, &fakeRates{}, time.Now), pages.New(fakePages{}), paywall.New(&fakePaywallFetcher{}, time.Now), fstest.MapFS{"index.html": {Data: []byte("<html/>")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	// Normal search returns Brave results.
+	if w := do(h, "GET", "/api/search?q=hello%3F", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Brave Result") {
+		t.Fatalf("search = %d %s", w.Code, w.Body)
+	}
+	if bp.calls.Load() != 1 {
+		t.Fatalf("search calls = %d, want 1", bp.calls.Load())
+	}
+
+	// AI answer must neither query Brave again nor send Brave results to the LLM.
+	w := do(h, "GET", "/api/ai/answer?q=hello%3F", "", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"no_results"`) {
+		t.Fatalf("ai answer = %d %s", w.Code, w.Body)
+	}
+	if bp.calls.Load() != 1 {
+		t.Fatalf("AI answer triggered a second Brave query: calls=%d", bp.calls.Load())
+	}
+
+	// Mixed always Brave + cacheable SearXNG: AI answer uses only SearXNG results
+	// from the AI-safe cache without re-querying either provider.
+	var llmPrompt atomic.Value
+	llm2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		llmPrompt.Store(string(b))
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Answer [1]\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer llm2.Close()
+	if _, err := aiSvc.Update(ctx, api.AIConfigInput{Enabled: true, BaseURL: llm2.URL, Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	fp := &fakeProvider{}
+	bp2 := &noAIProvider{}
+	sr.SetInstances([]provider.Instance{
+		{ID: 1, Name: "Fake", Type: "fake", UseMode: api.ProviderUseAlways, Provider: fp},
+		{ID: 2, Name: "Brave", Type: "brave", UseMode: api.ProviderUseAlways, Provider: bp2},
+	})
+	if w := do(h, "GET", "/api/search?q=mixed%3F", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Brave Result") {
+		t.Fatalf("mixed search = %d %s", w.Code, w.Body)
+	}
+	w = do(h, "GET", "/api/ai/answer?q=mixed%3F", "", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Answer [1]") {
+		t.Fatalf("mixed ai answer = %d %s", w.Code, w.Body)
+	}
+	prompt, _ := llmPrompt.Load().(string)
+	if strings.Contains(prompt, "Brave Result") || strings.Contains(prompt, "brave-only.example") {
+		t.Fatalf("Brave result leaked into LLM prompt: %s", prompt)
+	}
+	if fp.calls != 1 || bp2.calls.Load() != 1 {
+		t.Fatalf("mixed calls fake=%d brave=%d, want 1/1", fp.calls, bp2.calls.Load())
+	}
+}
+
 func TestBangLookup(t *testing.T) {
 	h, _, _ := newTestServer(t)
 	w := do(h, "GET", "/api/bangs/lookup?t=yt", "", nil)

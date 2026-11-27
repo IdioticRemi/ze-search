@@ -170,6 +170,9 @@ type Request struct {
 	// HideInstanceNames reports failures by provider type: instance names are
 	// installation configuration that personal profiles must not see.
 	HideInstanceNames bool
+	// ForAI skips providers whose Policy disallows AI grounding (e.g. Brave),
+	// avoiding an unnecessary upstream query when their results would be dropped.
+	ForAI bool
 }
 
 func (s *Service) acquireScope(ctx context.Context, scope string) (func(), error) {
@@ -212,13 +215,31 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 		key = r.Scope + "\x00" + key
 	}
 
+	hasNoAI := s.hasDisallowedAI(r.Vertical)
+	cacheKey := key
 	resp, ok := s.results.Get(key)
+	if !ok && r.ForAI && hasNoAI {
+		resp, ok = s.results.Get("ai\x00" + key)
+		if ok {
+			cacheKey = "ai\x00" + key
+		}
+	}
 	if !ok {
-		v, err, _ := s.sf.Do("s\x00"+key, func() (any, error) {
+		sfKey := "s\x00" + key
+		if r.ForAI && hasNoAI {
+			sfKey = "ai\x00" + key
+			cacheKey = sfKey
+		}
+		v, err, _ := s.sf.Do(sfKey, func() (any, error) {
 			// A caller can miss the cache just before a previous flight fills
 			// it. Recheck here, and publish before releasing this flight.
 			if cached, ok := s.results.Get(key); ok {
 				return cached, nil
+			}
+			if r.ForAI && hasNoAI {
+				if cached, ok := s.results.Get("ai\x00" + key); ok {
+					return cached, nil
+				}
 			}
 			release, err := s.acquireScope(ctx, r.Scope)
 			if err != nil {
@@ -228,13 +249,22 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 			// Detach from the first caller's cancellation so a closed tab
 			// doesn't fail the shared request for everyone else.
 			ctx := context.WithoutCancel(ctx)
-			resp, err := s.fanOut(ctx, r)
+			resp, cacheable, aiSafe, err := s.fanOut(ctx, r)
 			if err != nil {
 				return nil, err
 			}
-			ttl := responseTTL(applyLens(resp, r.LensDomains))
-			if ttl > 0 {
-				s.results.Set(key, resp, ttl)
+			if cacheable {
+				ttl := responseTTL(applyLens(resp, r.LensDomains))
+				if ttl > 0 {
+					s.results.Set(key, resp, ttl)
+				}
+			} else if aiSafe != nil {
+				// Cache the AI-safe subset from cacheable providers so a follow-up
+				// AI answer reuses them without re-querying SearXNG/Mojeek/Marginalia.
+				ttl := responseTTL(applyLens(aiSafe, r.LensDomains))
+				if ttl > 0 {
+					s.results.Set("ai\x00"+key, aiSafe, ttl)
+				}
 			}
 			return resp, nil
 		})
@@ -247,7 +277,7 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 	if len(r.LensDomains) > 0 && len(resp.Results) == 0 {
 		// Existing site: queries can reuse a cache entry populated without a
 		// lens. Shorten its lifetime too, without extending it on each hit.
-		s.results.LimitTTL(key, responseTTL(resp))
+		s.results.LimitTTL(cacheKey, responseTTL(resp))
 	}
 	return applyPlaceRules(applyOmitDomains(applyDomainRules(resp, r), r), r.HomeArea, r.NearMe), nil
 }
@@ -372,27 +402,62 @@ func (s *Service) runWave(ctx context.Context, instances []provider.Instance, cu
 	return outcomes
 }
 
-func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, error) {
-	start := s.now()
-	instances := s.instancesFor(r.Vertical)
-	if len(instances) == 0 {
-		return nil, ErrNoProviders
+func (s *Service) hasDisallowedAI(v provider.Vertical) bool {
+	for _, in := range s.instancesFor(v) {
+		if !provider.CanUseForAI(in.Provider) {
+			return true
+		}
 	}
-	cursors, err := decodeCursor(r.Cursor)
-	if err != nil {
-		return nil, err
-	}
+	return false
+}
 
-	out := &api.SearchResponse{
-		Query:       r.Text,
+// AIAllowed reports whether r may be used to ground AI answers based on the
+// policy of the active provider type that supplied its title and snippet.
+func (s *Service) AIAllowed(r api.Result) bool {
+	if len(r.Sources) == 0 {
+		return true
+	}
+	primary := r.Sources[0].Provider
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, in := range s.instances {
+		if in.Type == primary && !provider.CanUseForAI(in.Provider) {
+			return false
+		}
+	}
+	return true
+}
+
+func emptySearchResponse(q string) *api.SearchResponse {
+	return &api.SearchResponse{
+		Query:       q,
 		Results:     []api.Result{},
 		Answers:     []api.Answer{},
 		Suggestions: []string{},
 		Corrections: []string{},
 		Degraded:    []api.Degraded{},
 	}
+}
+
+func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, bool, *api.SearchResponse, error) {
+	start := s.now()
+	instances := s.instancesFor(r.Vertical)
+	if len(instances) == 0 {
+		return nil, false, nil, ErrNoProviders
+	}
+	cursors, err := decodeCursor(r.Cursor)
+	if err != nil {
+		return nil, false, nil, err
+	}
+
+	cacheable := true
+	out := emptySearchResponse(r.Text)
 	next, prev := map[string]string{}, map[string]string{}
 	var lists [][]api.Result
+	var aiLists [][]api.Result
+	var aiDegraded []api.Degraded
+	aiCacheable := true
+	aiAnswered := 0
 	answered := 0
 	var lastErr error
 
@@ -411,10 +476,24 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, e
 					name = in.Type
 					reason = "unavailable"
 				}
-				out.Degraded = append(out.Degraded, api.Degraded{Provider: name, Reason: reason})
+				d := api.Degraded{Provider: name, Reason: reason}
+				out.Degraded = append(out.Degraded, d)
+				if provider.CanUseForAI(in.Provider) {
+					aiDegraded = append(aiDegraded, d)
+				}
 				continue
 			}
 			answered++
+			if !provider.CanCache(in.Provider) {
+				cacheable = false
+				if provider.CanUseForAI(in.Provider) {
+					aiCacheable = false
+				}
+			} else if provider.CanUseForAI(in.Provider) {
+				aiAnswered++
+				aiLists = append(aiLists, o.resp.Results)
+				aiDegraded = append(aiDegraded, o.resp.Degraded...)
+			}
 			lists = append(lists, o.resp.Results)
 			out.Answers = append(out.Answers, o.resp.Answers...)
 			if out.Infobox == nil {
@@ -439,20 +518,41 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, e
 		var selected []provider.Instance
 		for _, in := range instances {
 			if cur := cursors[strconv.FormatInt(in.ID, 10)]; cur != "" {
+				if r.ForAI && !provider.CanUseForAI(in.Provider) {
+					cacheable = false
+					continue
+				}
 				selected = append(selected, in)
 			}
 		}
 		if len(selected) > 0 {
 			collect(selected, s.runWave(ctx, selected, cursors, r, providerDeadline))
+		} else if r.ForAI {
+			return emptySearchResponse(r.Text), false, nil, nil
 		}
 	} else {
 		var primary, fallback []provider.Instance
+		hadPrimary := false
 		for _, in := range instances {
 			if isFallback(in.UseMode) {
+				if r.ForAI && !provider.CanUseForAI(in.Provider) {
+					cacheable = false
+					continue
+				}
 				fallback = append(fallback, in)
 			} else {
+				hadPrimary = true
+				if r.ForAI && !provider.CanUseForAI(in.Provider) {
+					cacheable = false
+					continue
+				}
 				primary = append(primary, in)
 			}
+		}
+		// If every primary ("always") instance was excluded by AI policy, return
+		// empty rather than promoting a fallback (possibly paid) provider for AI.
+		if r.ForAI && hadPrimary && len(primary) == 0 {
+			return emptySearchResponse(r.Text), false, nil, nil
 		}
 		if len(primary) > 0 {
 			collect(primary, s.runWave(ctx, primary, cursors, r, providerDeadline))
@@ -464,21 +564,34 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, e
 			}
 		} else if len(fallback) > 0 {
 			collect(fallback, s.runWave(ctx, fallback, cursors, r, providerDeadline))
+		} else if r.ForAI {
+			return emptySearchResponse(r.Text), false, nil, nil
 		}
 	}
 
 	if answered == 0 {
 		if lastErr != nil {
-			return nil, fmt.Errorf("%w: %w", ErrAllFailed, lastErr)
+			return nil, false, nil, fmt.Errorf("%w: %w", ErrAllFailed, lastErr)
 		}
-		return nil, ErrAllFailed
+		return nil, false, nil, ErrAllFailed
 	}
 
 	out.Results = merge(lists)
 	out.Next = encodeCursor(next)
 	out.Prev = encodeCursor(prev)
 	out.TookMs = s.now().Sub(start).Milliseconds()
-	return out, nil
+
+	var aiSafe *api.SearchResponse
+	if !cacheable && aiCacheable && aiAnswered > 0 {
+		if r.ForAI {
+			aiSafe = out
+		} else if hasResults(aiLists) {
+			aiSafe = emptySearchResponse(r.Text)
+			aiSafe.Results = merge(aiLists)
+			aiSafe.Degraded = aiDegraded
+		}
+	}
+	return out, cacheable, aiSafe, nil
 }
 
 // merge interleaves provider lists in configured order and collapses
