@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
     lens?: string;
     lang?: SearchLanguage;
     omit?: string;
+    openAt?: string;
   },
   navigate: vi.fn(),
   searchBoxFocus: vi.fn(),
@@ -2255,6 +2256,146 @@ test.each([undefined, "maps"] as const)(
     expect(fetchSearch).not.toHaveBeenCalled();
   },
 );
+
+function placeRow(id: string, openingHours?: string) {
+  return {
+    ...placeResponse.results[0],
+    id,
+    title: id,
+    place: { lat: 51, lon: 3, address: "Main Street 9", openingHours },
+  };
+}
+const pharmacies: SearchResponse = {
+  ...placeResponse,
+  query: "pharmacy brussels",
+  results: [
+    placeRow("Holiday", "Mo-Fr 08:00-20:00; PH off"),
+    placeRow("Late", "Mo-Fr 08:00-20:00"),
+    placeRow("Early", "Mo-Fr 08:00-19:30"),
+    placeRow("Unlisted"),
+    placeRow("Night", "Su-Th 18:00-02:00"),
+  ],
+};
+const sectionRows = (title: string) =>
+  [...container.querySelectorAll("section")]
+    .find((s) => s.querySelector("h2")?.textContent?.startsWith(title))
+    ?.querySelectorAll("[data-result-link]");
+const names = (rows?: NodeListOf<Element>) => [...(rows ?? [])].map((r) => r.textContent);
+
+test("Open at groups loaded places by venue wall-clock time without another Maps request", async () => {
+  // The device is nine hours ahead of the Brussels venue; only the URL's wall clock counts.
+  vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-540);
+  const q = "pharmacy brussels";
+  mocks.params = { q, type: "maps" };
+  qc.setQueryData(searchQuery({ q, type: "maps" }).queryKey, pharmacies);
+  await render();
+  expect(container.textContent).toContain("Open at…");
+  expect(container.querySelectorAll("section")).toHaveLength(0);
+
+  mocks.params = { q, type: "maps", openAt: "2026-11-16T19:30" };
+  await render();
+  const heading = container.querySelector("section h2")!;
+  expect(heading.textContent).toBe("Open at 19:30 2");
+  expect(names(sectionRows("Open at 19:30"))).toEqual(["Late", "Night"]);
+  expect(names(sectionRows("Hours unknown"))).toEqual(["Holiday", "Unlisted"]);
+  expect(container.textContent).toContain("Mon 08:00–20:00");
+  expect(container.textContent).toContain("Mon 00:00–02:00, 18:00–02:00");
+  expect(container.textContent).not.toMatch(/Open · closes|Closed · opens/);
+  expect(container.textContent).toContain("1 closed place hidden.");
+  expect(container.textContent).toContain("Open Mon 16 Nov");
+  const unknown = sectionRows("Hours unknown")![1].closest("article")!;
+  expect([...unknown.querySelectorAll("a")].some((a) => a.textContent === "Directions")).toBe(true);
+
+  // Tuesday 01:00 is still Monday night's shift; the 08:00 openings are closed.
+  mocks.params = { q, type: "maps", openAt: "2026-11-17T01:00" };
+  await render();
+  expect(names(sectionRows("Open at 01:00"))).toEqual(["Night"]);
+  expect(container.textContent).toContain("2 closed places hidden.");
+
+  const clear = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Clear time filter",
+  )!;
+  await act(async () => clear.click());
+  expect(document.activeElement?.textContent).toContain("Open Tue 17 Nov");
+  expect(mocks.navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: { q, type: "maps", lang: undefined, openAt: undefined },
+  });
+  mocks.params = { q, type: "maps" };
+  await render();
+  expect(container.querySelectorAll("section")).toHaveLength(0);
+  expect(names(container.querySelectorAll("[data-result-link]"))).toEqual(
+    pharmacies.results.map((r) => r.title),
+  );
+  expect(fetchSearch).not.toHaveBeenCalled();
+});
+
+test.each([
+  {
+    name: "all closed",
+    results: [placeRow("A", "Mo-Fr 08:00-12:00"), placeRow("B", "Sa off")],
+    text: "No listed places are open at this time",
+    rows: [] as string[],
+  },
+  {
+    name: "all unknown",
+    results: [placeRow("A"), placeRow("B", "Mo-Fr 08:00-20:00; PH off")],
+    text: "Hours unknown 2",
+    rows: ["A", "B"],
+  },
+])("Open at with $name places", async ({ results, text, rows }) => {
+  const q = "pharmacy brussels";
+  mocks.params = { q, type: "maps", openAt: "2026-11-16T19:30" };
+  qc.setQueryData(searchQuery({ q, type: "maps" }).queryKey, { ...pharmacies, results });
+  await render();
+  expect(container.textContent).toContain(text);
+  expect(names(container.querySelectorAll("[data-result-link]"))).toEqual(rows);
+  expect(container.textContent.includes("2 closed places hidden.")).toBe(rows.length === 0);
+  expect(
+    [...container.querySelectorAll("button")].some((b) => b.textContent === "Clear time filter"),
+  ).toBe(rows.length === 0);
+});
+
+test("Open at never groups another vertical's placeholder rows while Maps loads", async () => {
+  const q = "pharmacy brussels";
+  mocks.params = { q };
+  qc.setQueryData(searchQuery({ q }).queryKey, {
+    ...emptyResponse,
+    results: [{ ...placeResponse.results[0], kind: "web", place: undefined, title: "Web row" }],
+  });
+  await render();
+  vi.mocked(fetchSearch).mockReturnValue(new Promise(() => {}));
+  mocks.params = { q, type: "maps", openAt: "2026-11-16T19:30" };
+  await render();
+  expect(container.querySelectorAll("main section")).toHaveLength(0);
+  expect(container.textContent).not.toContain("Hours unknown");
+  expect(container.textContent).toContain("Open Mon 16 Nov");
+  mocks.params = { q, type: "maps" };
+  await render();
+  expect(container.textContent).not.toContain("Open at…");
+});
+
+test.each([
+  { name: "no places", response: emptyResponse, text: "No places found" },
+  {
+    name: "home area required",
+    response: { ...emptyResponse, hint: "home_area_required" },
+    text: "Set a home area",
+  },
+  {
+    name: "provider failure",
+    response: { ...emptyResponse, degraded: [{ provider: "searxng", reason: "timeout" }] },
+    text: "Sources didn't respond",
+  },
+])("Open at keeps the ordinary Maps $name state", async ({ response, text }) => {
+  const q = "pharmacy near me";
+  mocks.params = { q, type: "maps", openAt: "2026-11-16T19:30" };
+  qc.setQueryData(searchQuery({ q, type: "maps" }).queryKey, response as SearchResponse);
+  await render();
+  expect(container.textContent).toContain(text);
+  expect(container.textContent).not.toContain("No listed places are open");
+  expect(container.textContent).toContain("Open Mon 16 Nov");
+});
 
 test.each([1, 3])("distance metadata appears in the %s-place card", async (count) => {
   mocks.params = { q: "bakery ghent" };
