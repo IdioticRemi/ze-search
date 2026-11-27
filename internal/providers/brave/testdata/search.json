@@ -1,0 +1,28 @@
+{
+  "type": "search",
+  "query": {
+    "original": "rust async",
+    "more_results_available": true
+  },
+  "web": {
+    "results": [
+      {
+        "title": "Asynchronous Programming in &amp; Rust",
+        "url": "https://rust-lang.github.io/async-book/?utm_campaign=ref",
+        "description": "Learn <strong>async</strong> programming &amp; futures in Rust.",
+        "page_age": "2026-10-15T08:30:00"
+      },
+      {
+        "title": "Tokio Runtime",
+        "url": "https://tokio.rs/",
+        "description": "A runtime for writing reliable asynchronous applications.",
+        "page_age": "3 days ago"
+      },
+      {
+        "title": "Bad URL skipped",
+        "url": "ftp://example.com/file",
+        "description": "Should be ignored"
+      }
+    ]
+  }
+}

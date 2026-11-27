@@ -25,13 +25,14 @@ type stubProvider struct {
 	gate    chan struct{} // if set, Search blocks until closed
 	mu      sync.Mutex
 	seen    []provider.Query
+	fn      func(context.Context, provider.Query) (*provider.Response, error)
 }
 
 func (s *stubProvider) Verticals() []provider.Vertical {
 	return []provider.Vertical{provider.VerticalWeb, provider.VerticalNews}
 }
 
-func (s *stubProvider) Search(_ context.Context, q provider.Query) (*provider.Response, error) {
+func (s *stubProvider) Search(ctx context.Context, q provider.Query) (*provider.Response, error) {
 	s.mu.Lock()
 	s.seen = append(s.seen, q)
 	s.mu.Unlock()
@@ -40,6 +41,9 @@ func (s *stubProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 	}
 	if s.gate != nil {
 		<-s.gate
+	}
+	if s.fn != nil {
+		return s.fn(ctx, q)
 	}
 	if s.err != nil {
 		return nil, s.err
@@ -792,6 +796,186 @@ func (h *hookProvider) Verticals() []provider.Vertical {
 
 func (h *hookProvider) Search(ctx context.Context, q provider.Query) (*provider.Response, error) {
 	return h.fn(ctx, q)
+}
+
+type policyStub struct {
+	*stubProvider
+	cacheable bool
+	allowAI   bool
+}
+
+func (p *policyStub) Cacheable() bool { return p.cacheable }
+func (p *policyStub) AllowAI() bool   { return p.allowAI }
+
+func TestProviderPolicyCachingAndAI(t *testing.T) {
+	t.Run("non-cacheable provider bypasses search cache", func(t *testing.T) {
+		noCache := &policyStub{
+			stubProvider: &stubProvider{results: []api.Result{{ID: "b1", Host: "b.com", URL: "https://b.com/1", Title: "B1", Sources: []api.Source{{Provider: "brave"}}}}},
+			cacheable:    false,
+			allowAI:      false,
+		}
+		s := NewService([]provider.Instance{{ID: 1, Name: "Brave", Type: "brave", Provider: noCache}})
+		for range 2 {
+			resp, err := s.Search(context.Background(), web("q"))
+			if err != nil || len(resp.Results) != 1 {
+				t.Fatalf("resp=%+v err=%v", resp, err)
+			}
+		}
+		if noCache.calls.Load() != 2 {
+			t.Fatalf("non-cacheable provider was cached: calls=%d, want 2", noCache.calls.Load())
+		}
+		// AI search skips the disallowed provider without making an upstream call.
+		aiReq := web("q")
+		aiReq.ForAI = true
+		aiResp, err := s.Search(context.Background(), aiReq)
+		if err != nil || len(aiResp.Results) != 0 {
+			t.Fatalf("ForAI resp=%+v err=%v, want empty", aiResp, err)
+		}
+		if noCache.calls.Load() != 2 {
+			t.Fatalf("ForAI queried disallowed provider: calls=%d, want 2", noCache.calls.Load())
+		}
+		if s.AIAllowed(api.Result{Sources: []api.Source{{Provider: "brave"}}}) {
+			t.Fatal("AIAllowed must return false for disallowed provider")
+		}
+	})
+
+	t.Run("cacheable primary still caches when non-cacheable fallback is unused", func(t *testing.T) {
+		primary := &stubProvider{results: []api.Result{{ID: "s1", Host: "s.com", URL: "https://s.com/1", Title: "S1", Sources: []api.Source{{Provider: "searxng"}}}}}
+		fb := &policyStub{
+			stubProvider: &stubProvider{results: []api.Result{{ID: "b1", Host: "b.com", URL: "https://b.com/1", Title: "B1", Sources: []api.Source{{Provider: "brave"}}}}},
+			cacheable:    false,
+			allowAI:      false,
+		}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "SearX", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primary},
+			{ID: 2, Name: "Brave", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		for range 2 {
+			if _, err := s.Search(context.Background(), web("q")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if primary.calls.Load() != 1 || fb.calls.Load() != 0 {
+			t.Fatalf("calls primary=%d fb=%d, want 1/0", primary.calls.Load(), fb.calls.Load())
+		}
+		// ForAI reuses the cached SearXNG search with zero upstream calls.
+		aiReq := web("q")
+		aiReq.ForAI = true
+		aiResp, err := s.Search(context.Background(), aiReq)
+		if err != nil || len(aiResp.Results) != 1 || !s.AIAllowed(aiResp.Results[0]) {
+			t.Fatalf("ForAI resp=%+v err=%v", aiResp, err)
+		}
+		if primary.calls.Load() != 1 || fb.calls.Load() != 0 {
+			t.Fatalf("ForAI missed primary cache: primary=%d fb=%d", primary.calls.Load(), fb.calls.Load())
+		}
+	})
+
+	t.Run("mixed always brave + cacheable primary caches AI-safe subset without re-querying", func(t *testing.T) {
+		searx := &stubProvider{results: []api.Result{{ID: "s1", Host: "s.com", URL: "https://s.com/1", Title: "S1", Sources: []api.Source{{Provider: "searxng"}}}}}
+		brave := &policyStub{
+			stubProvider: &stubProvider{results: []api.Result{{ID: "b1", Host: "b.com", URL: "https://b.com/1", Title: "B1", Sources: []api.Source{{Provider: "brave"}}}}},
+			cacheable:    false,
+			allowAI:      false,
+		}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "SearX", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: searx},
+			{ID: 2, Name: "Brave", Type: "brave", UseMode: api.ProviderUseAlways, Provider: brave},
+		})
+		resp, err := s.Search(context.Background(), web("q"))
+		if err != nil || ids(resp.Results) != "s1,b1" {
+			t.Fatalf("resp=%+v err=%v", resp, err)
+		}
+		// AI request must reuse the cached SearXNG-only subset with ZERO additional upstream calls.
+		aiReq := web("q")
+		aiReq.ForAI = true
+		aiResp, err := s.Search(context.Background(), aiReq)
+		if err != nil || ids(aiResp.Results) != "s1" {
+			t.Fatalf("ForAI resp=%+v err=%v, want only s1", aiResp, err)
+		}
+		if searx.calls.Load() != 1 || brave.calls.Load() != 1 {
+			t.Fatalf("calls searx=%d brave=%d, want 1/1", searx.calls.Load(), brave.calls.Load())
+		}
+	})
+
+	t.Run("ForAI never promotes paid fallback when always provider is Brave", func(t *testing.T) {
+		brave := &policyStub{
+			stubProvider: &stubProvider{results: []api.Result{{ID: "b1", Host: "b.com", URL: "https://b.com/1", Title: "B1", Sources: []api.Source{{Provider: "brave"}}}}},
+			cacheable:    false,
+			allowAI:      false,
+		}
+		mojeek := &stubProvider{results: []api.Result{{ID: "m1", Host: "m.com", URL: "https://m.com/1", Title: "M1", Sources: []api.Source{{Provider: "mojeek"}}}}}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Brave", Type: "brave", UseMode: api.ProviderUseAlways, Provider: brave},
+			{ID: 2, Name: "Mojeek", Type: "mojeek", UseMode: api.ProviderUseFallback, Provider: mojeek},
+		})
+		if _, err := s.Search(context.Background(), web("q")); err != nil {
+			t.Fatal(err)
+		}
+		aiReq := web("q")
+		aiReq.ForAI = true
+		aiResp, err := s.Search(context.Background(), aiReq)
+		if err != nil || len(aiResp.Results) != 0 {
+			t.Fatalf("ForAI resp=%+v err=%v, want empty", aiResp, err)
+		}
+		if brave.calls.Load() != 1 || mojeek.calls.Load() != 0 {
+			t.Fatalf("calls brave=%d mojeek=%d, want 1/0", brave.calls.Load(), mojeek.calls.Load())
+		}
+	})
+
+	t.Run("degraded empty AI-safe subset is never cached as empty", func(t *testing.T) {
+		var searxCalls atomic.Int32
+		searx := &stubProvider{fn: func(_ context.Context, _ provider.Query) (*provider.Response, error) {
+			if searxCalls.Add(1) == 1 {
+				return &provider.Response{Degraded: []api.Degraded{{Provider: "google", Reason: "timeout"}}}, nil
+			}
+			return &provider.Response{Results: []api.Result{{ID: "s1", Host: "s.com", URL: "https://s.com/1", Title: "S1", Sources: []api.Source{{Provider: "searxng"}}}}}, nil
+		}}
+		brave := &policyStub{
+			stubProvider: &stubProvider{results: []api.Result{{ID: "b1", Host: "b.com", URL: "https://b.com/1", Title: "B1", Sources: []api.Source{{Provider: "brave"}}}}},
+			cacheable:    false,
+			allowAI:      false,
+		}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "SearX", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: searx},
+			{ID: 2, Name: "Brave", Type: "brave", UseMode: api.ProviderUseAlways, Provider: brave},
+		})
+		if _, err := s.Search(context.Background(), web("q")); err != nil {
+			t.Fatal(err)
+		}
+		aiReq := web("q")
+		aiReq.ForAI = true
+		aiResp, err := s.Search(context.Background(), aiReq)
+		if err != nil || ids(aiResp.Results) != "s1" {
+			t.Fatalf("ForAI resp=%+v err=%v, want fresh s1", aiResp, err)
+		}
+		if searxCalls.Load() != 2 || brave.calls.Load() != 1 {
+			t.Fatalf("calls searx=%d brave=%d, want 2/1", searxCalls.Load(), brave.calls.Load())
+		}
+	})
+
+	t.Run("ForAI cache miss populates AI cache so follow-ups make zero upstream calls", func(t *testing.T) {
+		searx := &stubProvider{results: []api.Result{{ID: "s1", Host: "s.com", URL: "https://s.com/1", Title: "S1", Sources: []api.Source{{Provider: "searxng"}}}}}
+		brave := &policyStub{
+			stubProvider: &stubProvider{results: []api.Result{{ID: "b1", Host: "b.com", URL: "https://b.com/1", Title: "B1", Sources: []api.Source{{Provider: "brave"}}}}},
+			cacheable:    false,
+			allowAI:      false,
+		}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "SearX", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: searx},
+			{ID: 2, Name: "Brave", Type: "brave", UseMode: api.ProviderUseAlways, Provider: brave},
+		})
+		aiReq := web("q")
+		aiReq.ForAI = true
+		for range 2 {
+			aiResp, err := s.Search(context.Background(), aiReq)
+			if err != nil || ids(aiResp.Results) != "s1" {
+				t.Fatalf("ForAI resp=%+v err=%v, want s1", aiResp, err)
+			}
+		}
+		if searx.calls.Load() != 1 || brave.calls.Load() != 0 {
+			t.Fatalf("calls searx=%d brave=%d, want 1/0", searx.calls.Load(), brave.calls.Load())
+		}
+	})
 }
 
 func TestErrAuthAndKeyModeRedaction(t *testing.T) {

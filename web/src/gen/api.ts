@@ -401,6 +401,9 @@ export interface ProviderType {
   name: string;
   description: string;
   verticals: string[];
+  privacyNote?: string;
+  pricingNote?: string;
+  keyUrl?: string;
 }
 export type ProviderState = string;
 export const ProviderStateUnknown: ProviderState = "unknown";

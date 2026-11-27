@@ -322,13 +322,13 @@ func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput)
 		model = ""
 	}
 	meta := api.AIAnswerMeta{Model: model, Sources: []api.AISource{}}
-	resp, err := s.runSearch(ctx, r, in)
+	resp, err := s.runSearch(ctx, r, in, true)
 	if err != nil {
 		return nil, meta, err
 	}
 	var sources []ai.Source
 	for _, res := range resp.Results {
-		if slices.Contains(res.Tags, api.DomainTagUnreliable) {
+		if slices.Contains(res.Tags, api.DomainTagUnreliable) || !s.search.AIAllowed(res) {
 			continue
 		}
 		if len(sources) == ai.MaxSources {

@@ -1,0 +1,35 @@
+{
+  "response": {
+    "status": "OK",
+    "head": {
+      "query": "golang",
+      "start": 0,
+      "return": 10,
+      "results": 25
+    },
+    "results": [
+      {
+        "url": "https://go.dev/doc/?utm_source=test",
+        "title": "  Documentation - The Go Programming Language  ",
+        "desc": "The Go programming language is an open source project.",
+        "pdate": 1735689600
+      },
+      {
+        "url": "https://pkg.go.dev/",
+        "title": "Go Packages",
+        "desc": "Find Go packages and modules.",
+        "timestamp": 1738368000
+      },
+      {
+        "url": "javascript:alert(1)",
+        "title": "Invalid URL skipped",
+        "desc": "Should be ignored"
+      },
+      {
+        "url": "https://example.org/empty-title",
+        "title": "   ",
+        "desc": "Missing title should be skipped"
+      }
+    ]
+  }
+}

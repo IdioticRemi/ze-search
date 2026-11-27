@@ -365,6 +365,9 @@ type ProviderType struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Verticals   []string `json:"verticals"`
+	PrivacyNote string   `json:"privacyNote,omitempty"`
+	PricingNote string   `json:"pricingNote,omitempty"`
+	KeyURL      string   `json:"keyUrl,omitempty"`
 }
 
 type ProviderState string

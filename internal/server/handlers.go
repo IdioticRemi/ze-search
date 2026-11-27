@@ -237,12 +237,12 @@ func checkSearchText(in searchInput) (code, msg string) {
 
 // runSearch applies the user's prefs and domain rules. Responses are cached
 // by the search service, so the AI answer reuses the results the page shows.
-func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput) (*api.SearchResponse, error) {
-	resp, _, err := s.runSearchWithPolicy(ctx, r, in)
+func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput, forAI bool) (*api.SearchResponse, error) {
+	resp, _, err := s.runSearchWithPolicy(ctx, r, in, forAI)
 	return resp, err
 }
 
-func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in searchInput) (*api.SearchResponse, paywall.Policy, error) {
+func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in searchInput, forAI bool) (*api.SearchResponse, paywall.Policy, error) {
 	p := s.principal(r)
 	uid := p.userID
 	prefs, err := s.store.Prefs(ctx, uid)
@@ -312,6 +312,7 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		OmitDomains: omitDomains,
 
 		HideInstanceNames: s.keyMode(),
+		ForAI:             forAI,
 	})
 	if err != nil {
 		return nil, policy, err
@@ -363,7 +364,7 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resp, policy, err := s.runSearchWithPolicy(r.Context(), r, in)
+	resp, policy, err := s.runSearchWithPolicy(r.Context(), r, in, false)
 	if err != nil {
 		writeSearchError(w, err)
 		return

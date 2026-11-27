@@ -445,3 +445,29 @@ eligibility) solely to power #48 and shareable filtered URLs, without adding
   so headlines containing `!bang` reach News as text on direct open and reload.
   Removing the exclusion turns the URL back into an ordinary News search rather
   than introducing a separate literal-mode query parameter.
+
+## 2026-11-27: Brave Search API results are neither cached nor sent to AI answers
+
+Verified against Brave's Search API Terms of Use (updated 1 Sep 2026,
+`api-dashboard.search.brave.com/terms-of-service`):
+
+- **Caching (`Use Restrictions (i)`):** prohibits storing, caching, or creating
+  a database of Search Results other than transient storage required for
+  operation. A 10-minute server-side result cache goes beyond transient request
+  handling.
+- **AI grounding (`Use Restrictions (xiii)`):** prohibits using Search Results
+  to create, evaluate, train, re-train, fine-tune, benchmark or otherwise
+  improve artificial intelligence models or services offered by customer or
+  third parties. Because ze-search lets operators point AI answers at any
+  OpenAI-compatible third-party endpoint, passing Brave snippets to it is
+  ambiguous under standard terms.
+
+Taking the conservative option, `provider.Policy` (`Cacheable()` / `AllowAI()`)
+lets an adapter opt out of both. `brave.Client` returns `false` for both:
+any combined search response containing Brave results bypasses the 10-minute
+search cache (in-flight singleflight deduplication remains transient), while
+any AI-safe subset from other cacheable providers on that search is cached for
+AI answers so follow-up AI requests do not re-query them. AI grounding skips
+Brave without making a second Brave request or promoting fallback providers.
+When Brave is not queried (for example, configured as an unused fallback),
+other providers keep full caching and AI grounding unchanged.
