@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import type { DomainAction, DomainTags, Result } from "../gen/api";
-import { boundSearchURL } from "../lib/api";
+import { boundSearchURL, searchQueryString, type SearchParams } from "../lib/api";
 import { usePrefs } from "../lib/queries";
 import {
   isRankEffect,
@@ -99,12 +99,16 @@ export function SiteMenuProvider({
   siteRules,
   disabled: editsDisabled,
   findResult,
+  otherCoverage,
+  onNavigateSearch,
 }: {
   children: ReactNode;
   query: string;
   siteRules: SiteRules;
   disabled?: boolean;
   findResult: (id: string) => { result: Result; index?: number } | undefined;
+  otherCoverage?: (result: Result) => SearchParams | null;
+  onNavigateSearch?: (search: SearchParams) => void;
 }) {
   const { rules, sites, pending, saving } = siteRules;
   const disabled = pending || editsDisabled;
@@ -170,6 +174,7 @@ export function SiteMenuProvider({
         {({ payload }) => {
           const row = payload && findResult(payload.id);
           const result = row?.result ?? payload;
+          const coverage = result && otherCoverage ? otherCoverage(result) : null;
           const rule = result && matchingRule(result.host, rules);
           const listedTags = result ? resultTags(result, sites).listTags : [];
           const effect = row?.result.effect;
@@ -328,6 +333,27 @@ export function SiteMenuProvider({
                         >
                           More from this site
                         </Menu.LinkItem>
+                        {coverage && (
+                          <Menu.LinkItem
+                            className={itemClass}
+                            href={`/search?${searchQueryString(coverage)}`}
+                            onClick={(e) => {
+                              if (
+                                !onNavigateSearch ||
+                                e.button !== 0 ||
+                                e.metaKey ||
+                                e.ctrlKey ||
+                                e.shiftKey ||
+                                e.altKey
+                              )
+                                return;
+                              e.preventDefault();
+                              onNavigateSearch(coverage);
+                            }}
+                          >
+                            Find other coverage
+                          </Menu.LinkItem>
+                        )}
                       </>
                     )}
                   </Menu.Popup>

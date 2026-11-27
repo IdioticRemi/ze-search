@@ -124,6 +124,9 @@ type Request struct {
 	HomeArea    *api.HomeArea
 	NearMe      bool
 	LensDomains []string
+	// OmitDomains are search-scoped excluded hosts applied on copies after
+	// permanent site rules on Web and News searches.
+	OmitDomains []string
 	// HideInstanceNames reports failures by provider type: instance names are
 	// installation configuration that personal profiles must not see.
 	HideInstanceNames bool
@@ -206,7 +209,7 @@ func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, e
 		// lens. Shorten its lifetime too, without extending it on each hit.
 		s.results.LimitTTL(key, responseTTL(resp))
 	}
-	return applyPlaceRules(applyDomainRules(resp, r), r.HomeArea, r.NearMe), nil
+	return applyPlaceRules(applyOmitDomains(applyDomainRules(resp, r), r), r.HomeArea, r.NearMe), nil
 }
 
 func responseTTL(resp *api.SearchResponse) time.Duration {
@@ -428,6 +431,48 @@ func applyDomainRules(resp *api.SearchResponse, req Request) *api.SearchResponse
 		cp.Results = append(cp.Results, item.result)
 	}
 	return &cp
+}
+
+// applyOmitDomains removes visible Web/News results matching search-scoped
+// omitted hosts on a copy after permanent site rules. Matching uses
+// urlnorm.HostMatches at DNS label boundaries.
+func applyOmitDomains(resp *api.SearchResponse, req Request) *api.SearchResponse {
+	if len(req.OmitDomains) == 0 || (req.Vertical != provider.VerticalWeb && req.Vertical != provider.VerticalNews) {
+		return resp
+	}
+	domains := make([]string, 0, len(req.OmitDomains))
+	for _, d := range req.OmitDomains {
+		if norm := urlnorm.ASCIIHost(d); norm != "" {
+			domains = append(domains, norm)
+		}
+	}
+	if len(domains) == 0 {
+		return resp
+	}
+	cp := *resp
+	cp.Omitted = 0
+	cp.Results = make([]api.Result, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		if r.Kind != api.ResultKindPlace && hostOmitted(r.Host, domains) {
+			cp.Omitted++
+			continue
+		}
+		cp.Results = append(cp.Results, r)
+	}
+	return &cp
+}
+
+func hostOmitted(host string, domains []string) bool {
+	h := urlnorm.ASCIIHost(host)
+	if h == "" {
+		return false
+	}
+	for _, domain := range domains {
+		if urlnorm.HostMatches(h, domain) {
+			return true
+		}
+	}
+	return false
 }
 
 // Suggest returns autocomplete entries from the first provider that offers them.

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -26,7 +27,10 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
-const maxQueryLen = 512
+const (
+	maxQueryLen    = 512
+	maxOmitDomains = 8
+)
 
 // userID resolves the authenticated user's internal ID (OwnerID in none mode).
 func (s *Server) userID(r *http.Request) int64 { return s.principal(r).userID }
@@ -62,35 +66,46 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query().Get("q")
-	if rest, ok := stripAIBang(q); ok {
-		// `!ai` is handled in-app: search for the rest and ask for an answer.
-		w.Header().Set("Cache-Control", "no-store")
-		target := "/"
-		if rest != "" {
-			params := url.Values{"q": {rest}, "ai": {"1"}}
-			if lens := r.URL.Query().Get("lens"); lens != "" {
-				params.Set("lens", lens)
-			}
-			if langs := r.URL.Query()["lang"]; len(langs) == 1 && validSearchLanguage(langs[0]) {
-				params.Set("lang", langs[0])
-			}
-			if wantProfile := strings.TrimSpace(r.URL.Query().Get("_p")); s.keyMode() && wantProfile != "" {
-				params.Set("_p", wantProfile)
-			}
-			target = "/search?" + params.Encode()
-		}
-		http.Redirect(w, r, target, http.StatusFound)
-		return
+	// Web/News links with a valid search-scoped omit filter (such as "Find other
+	// coverage") carry literal headline text, so keep !bang / !ai tokens as
+	// text on direct open and reload instead of redirecting away.
+	t := r.URL.Query().Get("type")
+	omits := r.URL.Query()["omit"]
+	skipBangs := false
+	if (t == "" || t == string(provider.VerticalWeb) || t == string(provider.VerticalNews)) && len(omits) == 1 {
+		_, skipBangs = parseOmitValue(omits[0])
 	}
-	if strings.Contains(q, "!") {
-		user, err := s.store.Bangs(r.Context(), p.userID)
-		if err != nil {
-			slog.Error("load bangs", "err", err)
-		}
-		if target, ok := s.bangs.Resolve(q, user); ok {
+	if !skipBangs {
+		if rest, ok := stripAIBang(q); ok {
+			// `!ai` is handled in-app: search for the rest and ask for an answer.
 			w.Header().Set("Cache-Control", "no-store")
+			target := "/"
+			if rest != "" {
+				params := url.Values{"q": {rest}, "ai": {"1"}}
+				if lens := r.URL.Query().Get("lens"); lens != "" {
+					params.Set("lens", lens)
+				}
+				if langs := r.URL.Query()["lang"]; len(langs) == 1 && validSearchLanguage(langs[0]) {
+					params.Set("lang", langs[0])
+				}
+				if wantProfile := strings.TrimSpace(r.URL.Query().Get("_p")); s.keyMode() && wantProfile != "" {
+					params.Set("_p", wantProfile)
+				}
+				target = "/search?" + params.Encode()
+			}
 			http.Redirect(w, r, target, http.StatusFound)
 			return
+		}
+		if strings.Contains(q, "!") {
+			user, err := s.store.Bangs(r.Context(), p.userID)
+			if err != nil {
+				slog.Error("load bangs", "err", err)
+			}
+			if target, ok := s.bangs.Resolve(q, user); ok {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, target, http.StatusFound)
+				return
+			}
 		}
 	}
 	s.serveShell(w)
@@ -104,6 +119,7 @@ type searchInput struct {
 	lang     string
 	vertical provider.Vertical
 	lens     *api.Lens
+	omit     []string
 }
 
 func validSearchLanguage(lang string) bool {
@@ -163,6 +179,19 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 			return in, false
 		}
 		in.lang = langs[0]
+	}
+	if qs.Has("omit") {
+		omits := qs["omit"]
+		if len(omits) != 1 {
+			writeError(w, http.StatusBadRequest, "invalid_omit", "invalid excluded site filter")
+			return in, false
+		}
+		parsed, ok := parseOmitValue(omits[0])
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid_omit", "invalid excluded site filter")
+			return in, false
+		}
+		in.omit = parsed
 	}
 	if t := qs.Get("type"); t != "" {
 		known := make([]string, 0)
@@ -261,6 +290,10 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 			return out, policy, nil
 		}
 	}
+	var omitDomains []string
+	if in.vertical == provider.VerticalWeb || in.vertical == provider.VerticalNews {
+		omitDomains = in.omit
+	}
 	resp, err := s.search.Search(ctx, search.Request{
 		Scope:       p.profileID,
 		Text:        text,
@@ -276,6 +309,7 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		HomeArea:    prefs.HomeArea,
 		NearMe:      near,
 		LensDomains: lensDomains,
+		OmitDomains: omitDomains,
 
 		HideInstanceNames: s.keyMode(),
 	})
@@ -710,6 +744,43 @@ func normalizeDomainInput(s string) string {
 		}
 	}
 	return strings.TrimPrefix(favicon.NormalizeHost(urlnorm.ASCIIHost(s)), "www.")
+}
+
+// normalizeOmitHost validates and normalizes a single canonical hostname for
+// the omit filter, preserving any remaining leading labels (matching
+// HostPolicy) and rejecting URLs, ports, paths, percent-escapes and bad hosts.
+func normalizeOmitHost(raw string) string {
+	if raw == "" || raw != strings.TrimSpace(raw) || strings.ContainsAny(raw, " \t\r\n:/?#@\\%") || strings.HasSuffix(raw, "..") {
+		return ""
+	}
+	return favicon.NormalizeHost(urlnorm.ASCIIHost(raw))
+}
+
+// parseOmitValue parses a comma-separated list of omitted hostnames, returning
+// deduplicated canonical hosts in sorted order, capped at maxOmitDomains.
+func parseOmitValue(raw string) ([]string, bool) {
+	if raw == "" || len(raw) > 2048 {
+		return nil, false
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		host := normalizeOmitHost(part)
+		if host == "" {
+			return nil, false
+		}
+		if _, dup := seen[host]; dup {
+			continue
+		}
+		if len(out) >= maxOmitDomains {
+			return nil, false
+		}
+		seen[host] = struct{}{}
+		out = append(out, host)
+	}
+	slices.Sort(out)
+	return out, true
 }
 
 // stripAIBang removes a leading or trailing `!ai` token.

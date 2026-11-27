@@ -428,6 +428,7 @@ export function Pager({
   time,
   lens,
   lang,
+  omit,
   prev,
   next,
   type,
@@ -437,6 +438,7 @@ export function Pager({
   type?: VerticalId;
   lens?: string;
   lang?: SearchLanguage;
+  omit?: string;
   prev?: string;
   next?: string;
 }) {
@@ -448,7 +450,7 @@ export function Pager({
       {prev ? (
         <Link
           to="/search"
-          search={{ q, time, type, lens, lang, page: prev }}
+          search={{ q, time, type, lens, lang, omit, page: prev }}
           className={cls}
           rel="prev"
         >
@@ -460,7 +462,7 @@ export function Pager({
       {next && (
         <Link
           to="/search"
-          search={{ q, time, type, lens, lang, page: next }}
+          search={{ q, time, type, lens, lang, omit, page: next }}
           className={cls}
           rel="next"
         >

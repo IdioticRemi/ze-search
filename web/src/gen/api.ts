@@ -181,6 +181,11 @@ export const TimeRangeYear: TimeRange = "year";
  */
 export interface SearchResponse {
   hidden: number /* int */;
+  /**
+   * Omitted is the number of visible results on this page removed by the
+   * search-scoped omit host filter (separate from permanent site rules).
+   */
+  omitted?: number /* int */;
   query: string;
   results: Result[];
   answers: Answer[];
@@ -553,6 +558,10 @@ export interface AIFollowUpRequest {
    * Lang is the original search's language override, if any, so the sources match.
    */
   lang?: string;
+  /**
+   * Omit is the original search's comma-separated omitted hostnames, if any, so the sources match.
+   */
+  omit?: string;
   /**
    * Messages alternate, start with the first assistant answer and end
    * with the new user question.

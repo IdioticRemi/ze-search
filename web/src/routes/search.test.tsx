@@ -44,8 +44,10 @@ const mocks = vi.hoisted(() => ({
     page?: string;
     lens?: string;
     lang?: SearchLanguage;
+    omit?: string;
   },
   navigate: vi.fn(),
+  searchBoxFocus: vi.fn(),
   historyState: {} as {
     zeViewer?: boolean;
     zeVideoLimit?: { key: string; count: number };
@@ -86,7 +88,14 @@ vi.mock("@tanstack/react-router", () => ({
     </a>
   ),
 }));
-vi.mock("../components/search-box", () => ({ SearchBox: () => null }));
+vi.mock("../components/search-box", () => ({
+  SearchBox: ({ ref }: { ref?: React.Ref<{ focus: () => void; insertBang: () => void }> }) => {
+    if (ref && typeof ref === "object" && "current" in ref) {
+      ref.current = { focus: mocks.searchBoxFocus, insertBang: () => {} };
+    }
+    return null;
+  },
+}));
 vi.mock("../components/ai-answer", () => ({
   AIAnswer: ({ ready, evidence }: { ready: boolean; evidence: string }) => (
     <section aria-label="AI answer" data-ready={ready} data-evidence={evidence} />
@@ -151,6 +160,7 @@ beforeEach(() => {
   localStorage.clear();
   mocks.params = { q: "A question?", ai: undefined };
   mocks.navigate.mockClear();
+  mocks.searchBoxFocus.mockClear();
   vi.mocked(fetchSearch).mockReset();
   vi.mocked(putPrefs).mockReset();
   vi.mocked(getRates)
@@ -3250,4 +3260,381 @@ test("language switch clears stale results immediately, ignores stale place look
   await render();
   expect(container.textContent).toContain("French result");
   expect(fetchSearch).not.toHaveBeenCalled();
+});
+
+test("Find other coverage opens editable News search from Web and News page 2 without prefetching", async () => {
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "images", "news", "videos"]);
+
+  // Web result with punctuation, non-ASCII, active lens/ai/page/omit/time/lang, and paywall tag.
+  mocks.params = {
+    q: "brussels politics",
+    time: "week",
+    lang: "fr",
+    lens: "3",
+    ai: "1",
+    page: "p2",
+    omit: "old.example",
+  };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "brussels politics",
+    results: [
+      {
+        id: "w1",
+        kind: "web",
+        title: "  Bruxelles & Gent:\n  what changed?  ",
+        url: "https://www.paper.be/story",
+        host: "paper.be",
+        displayUrl: "paper.be/story",
+        snippet: "Summary",
+        tags: ["paywall"],
+        sources: [],
+      },
+      {
+        id: "w2",
+        kind: "web",
+        title: "!w Breaking summit update",
+        url: "https://outlet.eu/summit",
+        host: "outlet.eu",
+        displayUrl: "outlet.eu/summit",
+        snippet: "Summary",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 5,
+  });
+
+  await render();
+  expect(fetchSearch).not.toHaveBeenCalled();
+
+  const openMenu = async (host: string) => {
+    const trigger = container.querySelector<HTMLButtonElement>(`[data-site-menu="${host}"]`);
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger!.click());
+  };
+  const findMenuLink = (label: string) =>
+    [...document.body.querySelectorAll<HTMLAnchorElement>('[role="menuitem"]')].find(
+      (el) => el.textContent === label,
+    );
+
+  await openMenu("paper.be");
+  const action = findMenuLink("Find other coverage");
+  expect(action).toBeDefined();
+  // Hovering and opening the menu must make zero News searches.
+  await act(async () => {
+    action!.dispatchEvent(new MouseEvent("pointerenter", { bubbles: true }));
+    action!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  });
+  expect(fetchSearch).not.toHaveBeenCalled();
+
+  const href = new URL(action!.getAttribute("href")!, "http://localhost");
+  expect(href.pathname).toBe("/search");
+  expect(href.searchParams.get("q")).toBe("Bruxelles & Gent: what changed?");
+  expect(href.searchParams.get("type")).toBe("news");
+  expect(href.searchParams.get("omit")).toBe("paper.be");
+  expect(href.searchParams.get("time")).toBe("week");
+  expect(href.searchParams.get("lang")).toBe("fr");
+  expect(href.searchParams.has("lens")).toBe(false);
+  expect(href.searchParams.has("page")).toBe(false);
+  expect(href.searchParams.has("ai")).toBe(false);
+
+  await act(async () => {
+    action!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  });
+  expect(mocks.navigate).toHaveBeenCalledWith({
+    to: "/search",
+    search: {
+      q: "Bruxelles & Gent: what changed?",
+      type: "news",
+      omit: "paper.be",
+      time: "week",
+      lang: "fr",
+    },
+  });
+
+  // Headline containing a recognized bang keeps literal bang text and omit in the link.
+  mocks.navigate.mockClear();
+  await openMenu("outlet.eu");
+  const bangAction = findMenuLink("Find other coverage")!;
+  expect(new URL(bangAction.getAttribute("href")!, "http://localhost").searchParams.get("q")).toBe(
+    "!w Breaking summit update",
+  );
+  await act(async () => {
+    bangAction.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+  });
+  expect(mocks.navigate).toHaveBeenCalledWith({
+    to: "/search",
+    search: {
+      q: "!w Breaking summit update",
+      type: "news",
+      omit: "outlet.eu",
+      time: "week",
+      lang: "fr",
+    },
+  });
+
+  // From News page 2, activation starts on News page 1 with active time filter and sole omit host.
+  mocks.navigate.mockClear();
+  mocks.params = {
+    q: "earlier story",
+    type: "news",
+    page: "p2",
+    time: "day",
+    omit: "previous.org",
+  };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "earlier story",
+    results: [
+      {
+        id: "n1",
+        kind: "web",
+        title: "Follow-up on Ghent tram",
+        url: "https://vrt.be/tram",
+        host: "vrt.be",
+        displayUrl: "vrt.be/tram",
+        snippet: "",
+        publisher: "VRT",
+        tags: ["trusted"],
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 5,
+    prev: "p1",
+    next: "p3",
+  });
+  await render();
+  expect(container.textContent).toContain("Excluding previous.org");
+  expect(container.textContent).toContain("Trusted");
+  const removeChip = [...container.querySelectorAll("a")].find((a) =>
+    a.textContent?.includes("Excluding previous.org"),
+  );
+  expect(removeChip?.getAttribute("href")).toBe(
+    "/search?q=earlier+story&page=p2&time=day&type=news",
+  );
+  expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain(
+    "omit=previous.org",
+  );
+
+  await openMenu("vrt.be");
+  const newsAction = findMenuLink("Find other coverage")!;
+  await act(async () => {
+    newsAction.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+  });
+  expect(mocks.navigate).toHaveBeenCalledWith({
+    to: "/search",
+    search: {
+      q: "Follow-up on Ghent tram",
+      type: "news",
+      omit: "vrt.be",
+      time: "day",
+    },
+  });
+});
+
+test("Find other coverage is omitted for ineligible rows, disabled/hidden News, and Videos", async () => {
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "images", "news", "videos"]);
+
+  mocks.params = { q: "mixed" };
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: "mixed",
+    results: [
+      {
+        id: "blank",
+        kind: "web",
+        title: "   ",
+        url: "https://blank.example/1",
+        host: "blank.example",
+        displayUrl: "blank.example/1",
+        snippet: "",
+        sources: [],
+      },
+      {
+        id: "nohost",
+        kind: "web",
+        title: "Valid title",
+        url: "https://127.0.0.1/1",
+        host: "127.0.0.1",
+        displayUrl: "127.0.0.1/1",
+        snippet: "",
+        sources: [],
+      },
+      {
+        id: "ok",
+        kind: "web",
+        title: "Valid story",
+        url: "https://ok.example/1",
+        host: "ok.example",
+        displayUrl: "ok.example/1",
+        snippet: "",
+        sources: [],
+      },
+    ],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 5,
+  });
+
+  await render();
+  const hasCoverageAction = async (host: string) => {
+    const trigger = container.querySelector<HTMLButtonElement>(`[data-site-menu="${host}"]`);
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger!.click());
+    const found = [...document.body.querySelectorAll('[role="menuitem"]')].some(
+      (el) => el.textContent === "Find other coverage",
+    );
+    await act(async () => trigger!.click());
+    return found;
+  };
+
+  expect(await hasCoverageAction("blank.example")).toBe(false);
+  expect(await hasCoverageAction("127.0.0.1")).toBe(false);
+  expect(await hasCoverageAction("ok.example")).toBe(true);
+
+  // Hiding the News tab on this device removes the action.
+  await act(async () => setTabHidden("news", true));
+  expect(await hasCoverageAction("ok.example")).toBe(false);
+
+  // Restoring tab visibility but removing News from available verticals also omits it.
+  await act(async () => setTabHidden("news", false));
+  await act(async () => {
+    qc.setQueryData(verticalsQuery.queryKey, ["web", "images", "videos"]);
+  });
+  expect(await hasCoverageAction("ok.example")).toBe(false);
+
+  // Videos never offer Find other coverage even when News is available.
+  await act(async () => {
+    qc.setQueryData(verticalsQuery.queryKey, ["web", "images", "news", "videos"]);
+  });
+  mocks.params = { q: "clips", type: "videos" };
+  qc.setQueryData(videoSearchQuery({ q: "clips" }).queryKey, {
+    pages: [
+      {
+        query: "clips",
+        results: [
+          {
+            id: "v1",
+            kind: "video",
+            title: "News clip",
+            url: "https://video.example/1",
+            host: "video.example",
+            displayUrl: "video.example/1",
+            snippet: "",
+            sources: [],
+            video: { thumbnail: "/img?m=t&u=1" },
+          },
+        ],
+        answers: [],
+        corrections: [],
+        suggestions: [],
+        degraded: [],
+        hidden: 0,
+        tookMs: 5,
+      },
+    ],
+    pageParams: [""],
+  });
+  await render();
+  expect(await hasCoverageAction("video.example")).toBe(false);
+});
+
+test("omitted News searches distinguish all-excluded, normal empty, and upstream failure states", async () => {
+  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
+  qc.setQueryData(verticalsQuery.queryKey, ["web", "news"]);
+  mocks.params = {
+    q: "Bruxelles & Gent: what changed?",
+    type: "news",
+    omit: "paper.be",
+    time: "week",
+  };
+
+  // 1. All-excluded page keeps Next cursor, shows distinct copy, offers Remove exclusion & Edit headline,
+  // and still renders HiddenResultsNote if permanent rules also hid rows.
+  qc.setQueryData(searchQuery(mocks.params).queryKey, {
+    query: mocks.params.q,
+    results: [],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 1,
+    omitted: 3,
+    next: "p2",
+    tookMs: 5,
+  });
+  await render();
+  expect(container.textContent).toContain("Excluding paper.be");
+  expect(container.textContent).toContain("All remaining results on this page were from paper.be");
+  expect(container.textContent).toContain("1 results hidden by your site rules.");
+  expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain("omit=paper.be");
+  const removeInBody = [...container.querySelectorAll("main a")].find(
+    (a) => a.textContent === "Remove exclusion",
+  );
+  expect(removeInBody?.getAttribute("href")).toBe(
+    "/search?q=Bruxelles+%26+Gent%3A+what+changed%3F&time=week&type=news",
+  );
+  const editBtn = [...container.querySelectorAll<HTMLButtonElement>("main button")].find(
+    (b) => b.textContent === "Edit headline",
+  )!;
+  await act(async () => editBtn.click());
+  expect(mocks.searchBoxFocus).toHaveBeenCalledTimes(1);
+
+  // 2. Normal empty with active omit is distinct from all-excluded and still offers edit & remove.
+  mocks.searchBoxFocus.mockClear();
+  await act(async () => {
+    qc.setQueryData(searchQuery(mocks.params).queryKey, {
+      query: mocks.params.q,
+      results: [],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      degraded: [],
+      hidden: 0,
+      omitted: 0,
+      tookMs: 5,
+    });
+  });
+  expect(container.textContent).toContain("No results for");
+  expect(container.textContent).not.toContain("All results on this page were from");
+  expect(container.textContent).toContain("Remove exclusion");
+  const editEmptyBtn = [...container.querySelectorAll<HTMLButtonElement>("main button")].find(
+    (b) => b.textContent === "Edit the headline",
+  )!;
+  await act(async () => editEmptyBtn.click());
+  expect(mocks.searchBoxFocus).toHaveBeenCalledTimes(1);
+
+  // 3. Upstream failure stays distinct from empty/all-excluded while keeping the exclusion chip visible.
+  await act(async () => {
+    qc.setQueryData(searchQuery(mocks.params).queryKey, {
+      query: mocks.params.q,
+      results: [],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      degraded: [{ provider: "searxng", engine: "bing news", reason: "timed out" }],
+      hidden: 0,
+      omitted: 0,
+      tookMs: 5,
+    });
+  });
+  expect(container.textContent).toContain("Sources didn't respond");
+  expect(container.textContent).toContain("Excluding paper.be");
+  expect(container.textContent).not.toContain("No results for");
 });

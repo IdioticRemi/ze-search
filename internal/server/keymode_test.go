@@ -438,6 +438,17 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	if rec := env.do("GET", "/search?q=!priv+test", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://private-a.example/?q=test" {
 		t.Fatalf("A bang redirect = %d %s", rec.Code, rec.Header().Get("Location"))
 	}
+	// Profile A's Find other coverage link with a custom bang and valid omit stays in-app (200 no-store),
+	// while cross-site and _p-mismatched requests are still rejected before the bang guard.
+	if rec := env.do("GET", "/search?q=!priv+test&type=news&omit=example.com", nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("A news+omit bang guard = %d cc=%q loc=%q, want 200 no-store", rec.Code, rec.Header().Get("Cache-Control"), rec.Header().Get("Location"))
+	}
+	if rec := env.do("GET", "/search?q=!priv+test&type=news&omit=example.com&_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("A news+omit _p mismatch = %d loc=%q, want 303 /", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := env.do("GET", "/search?q=!priv+test&type=news&omit=example.com", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("cross-site news+omit = %d loc=%q, want 303 /", rec.Code, rec.Header().Get("Location"))
+	}
 	// /access -> /search _p precondition rejects cookie mismatch on BOTH /search (303 /) and /api/search (409),
 	// and preserves _p across the !ai bang rewrite!
 	if rec := env.do("GET", "/search?q=!priv+test&_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {

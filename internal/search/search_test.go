@@ -648,3 +648,117 @@ func TestLanguageCacheAndSingleflightIsolation(t *testing.T) {
 		t.Fatalf("expected 2 upstream calls (one per language), got %d", n)
 	}
 }
+
+func TestOmitDomainsPostCacheFiltering(t *testing.T) {
+	ctx := context.Background()
+	p := &stubProvider{
+		results: []api.Result{
+			res("exact", "example.com", "x"),
+			res("sub", "news.example.com", "x"),
+			res("lookalike", "notexample.com", "x"),
+			res("suffix-trick", "example.com.evil.org", "x"),
+			res("blocked", "blocked.org", "x"),
+			res("other", "other.org", "x"),
+		},
+		next: "2",
+	}
+	s := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
+	rules := []api.DomainRule{
+		{Domain: "example.com", Action: api.DomainActionPin},
+		{Domain: "blocked.org", Action: api.DomainActionBlock},
+	}
+
+	// First request with omit=example.com removes exact + subdomain (including pinned),
+	// keeps lookalikes and other hosts, and keeps permanent Hidden separate from Omitted.
+	req := Request{
+		Text:        "Bruxelles & Gent: what changed?",
+		Vertical:    provider.VerticalNews,
+		Rules:       rules,
+		OmitDomains: []string{"example.com"},
+	}
+	filtered, err := s.Search(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(filtered.Results); got != "lookalike,suffix-trick,other" {
+		t.Fatalf("filtered ids = %s, want lookalike,suffix-trick,other", got)
+	}
+	if filtered.Omitted != 2 || filtered.Hidden != 1 || filtered.Next == "" {
+		t.Fatalf("omitted=%d hidden=%d next=%q, want 2 / 1 / non-empty", filtered.Omitted, filtered.Hidden, filtered.Next)
+	}
+
+	// Omitting a subdomain never broadens to its parent or sibling.
+	subReq := req
+	subReq.OmitDomains = []string{"news.example.com"}
+	subFiltered, err := s.Search(ctx, subReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(subFiltered.Results); got != "exact,lookalike,suffix-trick,other" || subFiltered.Omitted != 1 {
+		t.Fatalf("subdomain omit ids=%s omitted=%d, want exact,lookalike,suffix-trick,other / 1", got, subFiltered.Omitted)
+	}
+
+	// Preserving a remaining leading www. label (from www.www.example.com) never broadens to example.com.
+	wwwProvider := &stubProvider{
+		results: []api.Result{
+			res("www", "www.example.com", "x"),
+			res("root", "example.com", "x"),
+			res("sib", "sports.example.com", "x"),
+		},
+	}
+	wwwSvc := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: wwwProvider}})
+	wwwResp, err := wwwSvc.Search(ctx, Request{Text: "q", Vertical: provider.VerticalNews, OmitDomains: []string{"www.example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(wwwResp.Results); got != "root,sib" || wwwResp.Omitted != 1 {
+		t.Fatalf("www-prefixed omit ids=%s omitted=%d, want root,sib / 1", got, wwwResp.Omitted)
+	}
+
+	// All-excluded page preserves Next cursor and counts only visible omitted rows.
+	allReq := req
+	allReq.OmitDomains = []string{"example.com", "notexample.com", "example.com.evil.org", "other.org"}
+	allOmitted, err := s.Search(ctx, allReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allOmitted.Results) != 0 || allOmitted.Omitted != 5 || allOmitted.Hidden != 1 || allOmitted.Next == "" {
+		t.Fatalf("all-omitted: len=%d omitted=%d hidden=%d next=%q", len(allOmitted.Results), allOmitted.Omitted, allOmitted.Hidden, allOmitted.Next)
+	}
+
+	// Removing omit hits the warm shared cache and restores original visible rows,
+	// without revealing permanently blocked sites or calling the provider again.
+	unfiltered := req
+	unfiltered.OmitDomains = nil
+	restored, err := s.Search(ctx, unfiltered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(restored.Results); got != "exact,sub,lookalike,suffix-trick,other" || restored.Omitted != 0 || restored.Hidden != 1 {
+		t.Fatalf("restored ids=%s omitted=%d hidden=%d", got, restored.Omitted, restored.Hidden)
+	}
+	if p.calls.Load() != 1 {
+		t.Fatalf("expected 1 upstream call across all omit variations, got %d", p.calls.Load())
+	}
+	if p.seen[0].Text != "Bruxelles & Gent: what changed?" {
+		t.Fatalf("provider query text mutated to %q", p.seen[0].Text)
+	}
+
+	// Non-Web/News verticals ignore OmitDomains.
+	imgProvider := &stubProvider{results: []api.Result{res("i1", "example.com", "x")}}
+	imgSvc := NewService([]provider.Instance{{ID: 1, Name: "img", Provider: &verticalStub{stubProvider: imgProvider, v: provider.VerticalImages}}})
+	imgResp, err := imgSvc.Search(ctx, Request{Text: "cat", Vertical: provider.VerticalImages, OmitDomains: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(imgResp.Results) != 1 || imgResp.Omitted != 0 {
+		t.Fatalf("images must ignore omit: len=%d omitted=%d", len(imgResp.Results), imgResp.Omitted)
+	}
+}
+
+type verticalStub struct {
+	*stubProvider
+	v provider.Vertical
+}
+
+func (v *verticalStub) Verticals() []provider.Vertical { return []provider.Vertical{v.v} }
