@@ -762,3 +762,455 @@ type verticalStub struct {
 }
 
 func (v *verticalStub) Verticals() []provider.Vertical { return []provider.Vertical{v.v} }
+
+type suggestStub struct {
+	*stubProvider
+	suggestions []string
+	suggestErr  error
+	suggestHits atomic.Int32
+}
+
+func (s *suggestStub) Suggest(_ context.Context, _ string) ([]string, error) {
+	s.suggestHits.Add(1)
+	if s.suggestErr != nil {
+		return nil, s.suggestErr
+	}
+	return s.suggestions, nil
+}
+
+type hookProvider struct {
+	verticals []provider.Vertical
+	fn        func(ctx context.Context, q provider.Query) (*provider.Response, error)
+}
+
+func (h *hookProvider) Verticals() []provider.Vertical {
+	if len(h.verticals) > 0 {
+		return h.verticals
+	}
+	return []provider.Vertical{provider.VerticalWeb}
+}
+
+func (h *hookProvider) Search(ctx context.Context, q provider.Query) (*provider.Response, error) {
+	return h.fn(ctx, q)
+}
+
+func TestErrAuthAndKeyModeRedaction(t *testing.T) {
+	ok := &stubProvider{results: []api.Result{res("1", "a.com", "x")}}
+	authBad := &stubProvider{err: provider.ErrAuth}
+	rlBad := &stubProvider{err: &provider.RateLimitedError{RetryAfter: time.Minute}}
+
+	// None mode (HideInstanceNames=false): full operator reason in Degraded and Status.
+	sNone := NewService([]provider.Instance{
+		{ID: 1, Name: "Primary", Type: "searxng", Provider: ok},
+		{ID: 2, Name: "PaidKey", Type: "brave", Provider: authBad},
+		{ID: 3, Name: "Quota", Type: "mojeek", Provider: rlBad},
+	})
+	resp, err := sNone.Search(context.Background(), web("q"))
+	if err != nil || len(resp.Results) != 1 {
+		t.Fatalf("resp=%+v err=%v", resp, err)
+	}
+	if len(resp.Degraded) != 2 ||
+		resp.Degraded[0] != (api.Degraded{Provider: "PaidKey", Reason: "API key rejected"}) ||
+		resp.Degraded[1] != (api.Degraded{Provider: "Quota", Reason: "rate limited"}) {
+		t.Fatalf("none-mode degraded = %+v", resp.Degraded)
+	}
+	if st := sNone.Status(2); st.State != api.ProviderStateError || st.Message != "API key rejected" {
+		t.Fatalf("status(2) = %+v", st)
+	}
+
+	// Key mode (HideInstanceNames=true): Degraded redacts both name and auth/rate reason to
+	// provider type + "unavailable", while admin Status keeps full diagnostic detail.
+	sKey := NewService([]provider.Instance{
+		{ID: 1, Name: "SecretSearX", Type: "searxng", Provider: ok},
+		{ID: 2, Name: "SecretBrave", Type: "brave", Provider: authBad},
+		{ID: 3, Name: "SecretMojeek", Type: "mojeek", Provider: rlBad},
+	})
+	req := web("q")
+	req.HideInstanceNames = true
+	respKey, err := sKey.Search(context.Background(), req)
+	if err != nil || len(respKey.Results) != 1 {
+		t.Fatalf("key resp=%+v err=%v", respKey, err)
+	}
+	if len(respKey.Degraded) != 2 ||
+		respKey.Degraded[0] != (api.Degraded{Provider: "brave", Reason: "unavailable"}) ||
+		respKey.Degraded[1] != (api.Degraded{Provider: "mojeek", Reason: "unavailable"}) {
+		t.Fatalf("key-mode degraded = %+v", respKey.Degraded)
+	}
+	if st := sKey.Status(2); st.State != api.ProviderStateError || st.Message != "API key rejected" {
+		t.Fatalf("admin status(2) = %+v, want API key rejected", st)
+	}
+	if st := sKey.Status(3); st.State != api.ProviderStateError || st.Message != "rate limited" {
+		t.Fatalf("admin status(3) = %+v, want rate limited", st)
+	}
+}
+
+func TestCooldownFailsFastWithoutUpstreamCall(t *testing.T) {
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	ok := &stubProvider{results: []api.Result{res("1", "a.com", "x")}}
+	flaky := &stubProvider{err: &provider.RateLimitedError{RetryAfter: 30 * time.Second}}
+	s := NewService([]provider.Instance{
+		{ID: 1, Name: "OK", Type: "searxng", Provider: ok},
+		{ID: 2, Name: "Limited", Type: "brave", Provider: flaky},
+	})
+	s.now = clock
+
+	// First search hits upstream and enters cooldown.
+	resp, err := s.Search(context.Background(), web("first"))
+	if err != nil || len(resp.Degraded) != 1 || resp.Degraded[0].Reason != "rate limited" {
+		t.Fatalf("first: resp=%+v err=%v", resp, err)
+	}
+	if flaky.calls.Load() != 1 {
+		t.Fatalf("first calls = %d, want 1", flaky.calls.Load())
+	}
+
+	// Second distinct query during cooldown must NOT call upstream and preserves original CheckedAt.
+	firstStatus := s.Status(2)
+	advance(10 * time.Second)
+	resp, err = s.Search(context.Background(), web("second"))
+	if err != nil || len(resp.Degraded) != 1 || resp.Degraded[0].Reason != "rate limited" {
+		t.Fatalf("during cooldown: resp=%+v err=%v", resp, err)
+	}
+	if flaky.calls.Load() != 1 {
+		t.Fatalf("upstream called during cooldown: calls=%d, want 1", flaky.calls.Load())
+	}
+	if st := s.Status(2); st.State != api.ProviderStateError || st.Message != "rate limited" || st.CheckedAt == nil || !st.CheckedAt.Equal(*firstStatus.CheckedAt) {
+		t.Fatalf("status during cooldown = %+v, want original CheckedAt %v", st, firstStatus.CheckedAt)
+	}
+
+	// Reordering / reloading surviving instances preserves active cooldowns; removing or ClearCooldown drops them.
+	s.SetInstances([]provider.Instance{
+		{ID: 2, Name: "Limited", Type: "brave", Provider: flaky},
+		{ID: 1, Name: "OK", Type: "searxng", Provider: ok},
+	})
+	if _, err := s.Search(context.Background(), web("after-reorder")); err != nil {
+		t.Fatal(err)
+	}
+	if flaky.calls.Load() != 1 {
+		t.Fatalf("reorder wiped active cooldown: calls=%d, want 1", flaky.calls.Load())
+	}
+
+	// After RetryAfter elapses, upstream is called again and succeeds.
+	flaky.err = nil
+	flaky.results = []api.Result{res("2", "b.com", "y")}
+	advance(25 * time.Second)
+	resp, err = s.Search(context.Background(), web("third"))
+	if err != nil || len(resp.Degraded) != 0 || ids(resp.Results) != "2,1" {
+		t.Fatalf("after cooldown: resp=%+v err=%v", resp, err)
+	}
+	if flaky.calls.Load() != 2 {
+		t.Fatalf("after cooldown calls = %d, want 2", flaky.calls.Load())
+	}
+
+	// Pagination (page 2) also fails fast on cooldown without calling upstream.
+	flaky.next = "2"
+	p1, err := s.Search(context.Background(), web("paged"))
+	if err != nil || p1.Next == "" {
+		t.Fatalf("p1=%+v err=%v", p1, err)
+	}
+	callsBefore := flaky.calls.Load()
+	s.recordCooldown(2, time.Minute)
+	p2Req := web("paged")
+	p2Req.Cursor = p1.Next
+	if _, err := s.Search(context.Background(), p2Req); !errors.Is(err, ErrAllFailed) {
+		t.Fatalf("page2 during cooldown err = %v, want ErrAllFailed", err)
+	}
+	if flaky.calls.Load() != callsBefore {
+		t.Fatalf("page2 called upstream during cooldown: calls=%d want=%d", flaky.calls.Load(), callsBefore)
+	}
+
+	// ClearCooldown lifts the instance's cooldown explicitly.
+	s.ClearCooldown(2)
+	if _, err := s.Search(context.Background(), p2Req); err != nil {
+		t.Fatalf("page2 after ClearCooldown err = %v", err)
+	}
+	if flaky.calls.Load() != callsBefore+1 {
+		t.Fatalf("after ClearCooldown calls=%d want=%d", flaky.calls.Load(), callsBefore+1)
+	}
+}
+
+func TestUseModeFallback(t *testing.T) {
+	t.Run("fallback skipped when always returns results", func(t *testing.T) {
+		primary := &stubProvider{results: []api.Result{res("p1", "p.com", "x")}, next: "2"}
+		fb := &stubProvider{results: []api.Result{res("f1", "f.com", "y")}, next: "2"}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primary},
+			{ID: 2, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		resp, err := s.Search(context.Background(), web("q"))
+		if err != nil || ids(resp.Results) != "p1" || len(resp.Degraded) != 0 {
+			t.Fatalf("resp=%+v err=%v", resp, err)
+		}
+		if primary.calls.Load() != 1 || fb.calls.Load() != 0 {
+			t.Fatalf("calls primary=%d fb=%d, want 1/0", primary.calls.Load(), fb.calls.Load())
+		}
+	})
+
+	t.Run("fallback used on always error and degraded keeps failed always", func(t *testing.T) {
+		primary := &stubProvider{err: provider.ErrUnavailable}
+		fb := &stubProvider{results: []api.Result{res("f1", "f.com", "y")}, next: "fb2"}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primary},
+			{ID: 2, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		resp, err := s.Search(context.Background(), web("q"))
+		if err != nil || ids(resp.Results) != "f1" {
+			t.Fatalf("resp=%+v err=%v", resp, err)
+		}
+		if len(resp.Degraded) != 1 || resp.Degraded[0] != (api.Degraded{Provider: "Primary", Reason: "unavailable"}) {
+			t.Fatalf("degraded must keep failed always entry: %+v", resp.Degraded)
+		}
+		if primary.calls.Load() != 1 || fb.calls.Load() != 1 {
+			t.Fatalf("calls primary=%d fb=%d, want 1/1", primary.calls.Load(), fb.calls.Load())
+		}
+
+		// Second search hits cache without billing fallback again.
+		if _, err := s.Search(context.Background(), web("q")); err != nil {
+			t.Fatal(err)
+		}
+		if fb.calls.Load() != 1 {
+			t.Fatalf("fallback result was not cached: calls=%d", fb.calls.Load())
+		}
+
+		// Page 2 from fallback cursor stays on fallback only (never calls primary).
+		page2 := web("q")
+		page2.Cursor = resp.Next
+		if _, err := s.Search(context.Background(), page2); err != nil {
+			t.Fatal(err)
+		}
+		if primary.calls.Load() != 1 || fb.calls.Load() != 2 {
+			t.Fatalf("page2 calls primary=%d fb=%d, want 1/2", primary.calls.Load(), fb.calls.Load())
+		}
+	})
+
+	t.Run("fallback used when always is in cooldown without upstream call", func(t *testing.T) {
+		now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+		primary := &stubProvider{err: &provider.RateLimitedError{RetryAfter: time.Minute}}
+		fb := &stubProvider{results: []api.Result{res("f1", "f.com", "y")}}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primary},
+			{ID: 2, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		s.now = func() time.Time { return now }
+
+		// First query triggers cooldown on primary and falls back.
+		if _, err := s.Search(context.Background(), web("q1")); err != nil {
+			t.Fatal(err)
+		}
+		// Second distinct query skips primary (cooldown) and immediately uses fallback.
+		resp, err := s.Search(context.Background(), web("q2"))
+		if err != nil || ids(resp.Results) != "f1" {
+			t.Fatalf("resp=%+v err=%v", resp, err)
+		}
+		if primary.calls.Load() != 1 || fb.calls.Load() != 2 {
+			t.Fatalf("calls primary=%d fb=%d, want 1/2", primary.calls.Load(), fb.calls.Load())
+		}
+		if len(resp.Degraded) != 1 || resp.Degraded[0].Reason != "rate limited" {
+			t.Fatalf("degraded = %+v", resp.Degraded)
+		}
+	})
+
+	t.Run("fallback used on empty always results", func(t *testing.T) {
+		primary := &stubProvider{results: []api.Result{}}
+		fb := &stubProvider{results: []api.Result{res("f1", "f.com", "y")}}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primary},
+			{ID: 2, Name: "Fallback", Type: "mojeek", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		resp, err := s.Search(context.Background(), web("niche"))
+		if err != nil || ids(resp.Results) != "f1" || len(resp.Degraded) != 0 {
+			t.Fatalf("resp=%+v err=%v", resp, err)
+		}
+		if primary.calls.Load() != 1 || fb.calls.Load() != 1 {
+			t.Fatalf("calls primary=%d fb=%d, want 1/1", primary.calls.Load(), fb.calls.Load())
+		}
+	})
+
+	t.Run("only fallback instances configured", func(t *testing.T) {
+		fb := &stubProvider{results: []api.Result{res("f1", "f.com", "y")}}
+		s := NewService([]provider.Instance{
+			{ID: 2, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		resp, err := s.Search(context.Background(), web("q"))
+		if err != nil || ids(resp.Results) != "f1" {
+			t.Fatalf("resp=%+v err=%v", resp, err)
+		}
+		if fb.calls.Load() != 1 {
+			t.Fatalf("calls=%d, want 1", fb.calls.Load())
+		}
+	})
+
+	t.Run("pagination never switches into fallback mid-paging", func(t *testing.T) {
+		primaryPage2Empty := &hookProvider{
+			fn: func(_ context.Context, q provider.Query) (*provider.Response, error) {
+				if q.Cursor == "" {
+					return &provider.Response{Results: []api.Result{res("p1", "p.com", "x")}, Next: "2"}, nil
+				}
+				return &provider.Response{Results: []api.Result{}}, nil
+			},
+		}
+		fb := &stubProvider{results: []api.Result{res("f1", "f.com", "y")}}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primaryPage2Empty},
+			{ID: 2, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		p1, err := s.Search(context.Background(), web("q"))
+		if err != nil || p1.Next == "" {
+			t.Fatalf("p1=%+v err=%v", p1, err)
+		}
+		p2Req := web("q")
+		p2Req.Cursor = p1.Next
+		p2, err := s.Search(context.Background(), p2Req)
+		if err != nil || len(p2.Results) != 0 {
+			t.Fatalf("p2=%+v err=%v", p2, err)
+		}
+		if fb.calls.Load() != 0 {
+			t.Fatalf("fallback was queried during page 2: calls=%d", fb.calls.Load())
+		}
+	})
+
+	t.Run("suggestions exclude fallback and respect cooldown", func(t *testing.T) {
+		fbSuggest := &suggestStub{stubProvider: &stubProvider{}, suggestions: []string{"paid-suggestion"}}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Fallback", Type: "searxng", UseMode: api.ProviderUseFallback, Provider: fbSuggest},
+		})
+		got, err := s.Suggest(context.Background(), "hel")
+		if err != nil || len(got) != 0 {
+			t.Fatalf("got=%v err=%v", got, err)
+		}
+		if fbSuggest.suggestHits.Load() != 0 {
+			t.Fatalf("fallback suggester called %d times, want 0", fbSuggest.suggestHits.Load())
+		}
+
+		// Rate-limited Suggest starts a cooldown and subsequent Suggest skips the cooled-down instance.
+		now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+		primaryRL := &suggestStub{stubProvider: &stubProvider{}, suggestErr: &provider.RateLimitedError{RetryAfter: time.Minute}}
+		backupAlways := &suggestStub{stubProvider: &stubProvider{}, suggestions: []string{"ok-suggestion"}}
+		s2 := NewService([]provider.Instance{
+			{ID: 1, Name: "A1", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primaryRL},
+			{ID: 2, Name: "A2", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: backupAlways},
+		})
+		s2.now = func() time.Time { return now }
+		if _, err := s2.Suggest(context.Background(), "first"); err == nil {
+			t.Fatal("expected rate-limit error on first Suggest")
+		}
+		got2, err := s2.Suggest(context.Background(), "second")
+		if err != nil || !slices.Equal(got2, []string{"ok-suggestion"}) {
+			t.Fatalf("second Suggest = %v, %v; want [ok-suggestion]", got2, err)
+		}
+		if primaryRL.suggestHits.Load() != 1 || backupAlways.suggestHits.Load() != 1 {
+			t.Fatalf("suggest hits primary=%d backup=%d, want 1/1", primaryRL.suggestHits.Load(), backupAlways.suggestHits.Load())
+		}
+	})
+
+	t.Run("partial always success skips fallback", func(t *testing.T) {
+		badAlways := &stubProvider{err: provider.ErrUnavailable}
+		goodAlways := &stubProvider{results: []api.Result{res("p1", "p.com", "x")}}
+		fb := &stubProvider{results: []api.Result{res("f1", "f.com", "y")}}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "BadAlways", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: badAlways},
+			{ID: 2, Name: "GoodAlways", Type: "mojeek", UseMode: api.ProviderUseAlways, Provider: goodAlways},
+			{ID: 3, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		resp, err := s.Search(context.Background(), web("q"))
+		if err != nil || ids(resp.Results) != "p1" || len(resp.Degraded) != 1 {
+			t.Fatalf("resp=%+v err=%v", resp, err)
+		}
+		if fb.calls.Load() != 0 {
+			t.Fatalf("fallback called %d times despite an always provider succeeding", fb.calls.Load())
+		}
+	})
+
+	t.Run("fallback skipped when primary exhausts totalSearchDeadline", func(t *testing.T) {
+		var mu sync.Mutex
+		now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+		primary := &hookProvider{
+			fn: func(_ context.Context, _ provider.Query) (*provider.Response, error) {
+				mu.Lock()
+				now = now.Add(totalSearchDeadline)
+				mu.Unlock()
+				return nil, context.DeadlineExceeded
+			},
+		}
+		fb := &stubProvider{results: []api.Result{res("f1", "f.com", "y")}}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primary},
+			{ID: 2, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		s.now = func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+		if _, err := s.Search(context.Background(), web("exhausted")); !errors.Is(err, ErrAllFailed) {
+			t.Fatalf("err = %v, want ErrAllFailed", err)
+		}
+		if fb.calls.Load() != 0 {
+			t.Fatalf("fallback called %d times with zero remaining budget", fb.calls.Load())
+		}
+	})
+
+	t.Run("fallback receives only remaining totalSearchDeadline budget", func(t *testing.T) {
+		var mu sync.Mutex
+		now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+		primaryStarted := make(chan struct{})
+		releasePrimary := make(chan struct{})
+		budgetCh := make(chan time.Duration, 1)
+
+		primary := &hookProvider{
+			fn: func(_ context.Context, _ provider.Query) (*provider.Response, error) {
+				close(primaryStarted)
+				<-releasePrimary
+				mu.Lock()
+				now = now.Add(7 * time.Second)
+				mu.Unlock()
+				return nil, context.DeadlineExceeded
+			},
+		}
+		fb := &hookProvider{
+			fn: func(ctx context.Context, _ provider.Query) (*provider.Response, error) {
+				dl, ok := ctx.Deadline()
+				if !ok {
+					t.Error("fallback context missing deadline")
+				}
+				budgetCh <- time.Until(dl)
+				return &provider.Response{Results: []api.Result{res("f1", "f.com", "y")}}, nil
+			},
+		}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primary},
+			{ID: 2, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: fb},
+		})
+		s.now = func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.Search(context.Background(), web("slow"))
+			done <- err
+		}()
+		<-primaryStarted
+		close(releasePrimary)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		gotBudget := <-budgetCh
+		if gotBudget <= 0 || gotBudget > 3*time.Second+200*time.Millisecond {
+			t.Fatalf("fallback budget = %v, want <= 3s (remaining of 10s total after 7s primary)", gotBudget)
+		}
+	})
+}

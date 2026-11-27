@@ -12,7 +12,16 @@ import (
 	"strings"
 )
 
-const prefix = "v1."
+const (
+	prefix = "v1."
+	// ProviderSecretsPurpose authenticates provider secret ciphertexts in none mode.
+	ProviderSecretsPurpose = "provider.secrets"
+)
+
+// IsSealed reports whether s carries the legacy v1 sealed ciphertext prefix.
+func IsSealed(s string) bool {
+	return strings.HasPrefix(strings.TrimSpace(s), prefix)
+}
 
 var (
 	ErrNoKey     = errors.New("ZE_SECRET_KEY is not set; secrets can't be stored")

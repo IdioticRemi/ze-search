@@ -26,7 +26,15 @@ import (
 )
 
 const (
+	// totalSearchDeadline bounds end-to-end fan-out latency, including any
+	// fallback wave triggered after primary ("always") providers complete.
+	totalSearchDeadline = 10 * time.Second
+	// providerDeadline bounds a single provider wave. If primary providers
+	// exhaust the full 7s, fallback receives the remaining 3s; if primary
+	// providers fail fast (cooldown or refused connection), fallback starts
+	// immediately with up to 7s.
 	providerDeadline = 7 * time.Second
+	maxCooldown      = time.Hour
 	resultTTL        = 10 * time.Minute
 	emptyResultTTL   = time.Minute
 	suggestTTL       = 30 * time.Minute
@@ -44,12 +52,14 @@ type Service struct {
 	results   *cache.LRU[*api.SearchResponse]
 	suggest   *cache.LRU[[]string]
 	sf        singleflight.Group
+	now       func() time.Time
 
 	scopeMu sync.Mutex
 	scopes  map[string]*scopeSlot
 
 	statusMu sync.Mutex
 	status   map[int64]api.ProviderStatus
+	cooldown map[int64]time.Time
 }
 
 type scopeSlot struct {
@@ -64,18 +74,48 @@ func NewService(instances []provider.Instance) *Service {
 		instances: instances,
 		results:   cache.NewLRU[*api.SearchResponse](500),
 		suggest:   cache.NewLRU[[]string](2000),
+		now:       time.Now,
 		scopes:    map[string]*scopeSlot{},
 		status:    map[int64]api.ProviderStatus{},
+		cooldown:  map[int64]time.Time{},
 	}
 }
 
-// SetInstances swaps the provider set and drops cached responses.
+// SetInstances swaps the provider set and drops cached responses. Active
+// cooldowns for surviving instances of the same type are preserved so editing
+// or reordering one provider never lifts another provider's rate-limit backoff.
 func (s *Service) SetInstances(instances []provider.Instance) {
 	s.mu.Lock()
+	oldTypes := make(map[int64]string, len(s.instances))
+	for _, in := range s.instances {
+		oldTypes[in.ID] = in.Type
+	}
 	s.instances = instances
 	s.mu.Unlock()
+
+	keep := make(map[int64]struct{}, len(instances))
+	for _, in := range instances {
+		if prev, ok := oldTypes[in.ID]; !ok || prev == in.Type {
+			keep[in.ID] = struct{}{}
+		}
+	}
+	s.statusMu.Lock()
+	for id := range s.cooldown {
+		if _, ok := keep[id]; !ok {
+			delete(s.cooldown, id)
+		}
+	}
+	s.statusMu.Unlock()
 	s.results.Purge()
 	s.suggest.Purge()
+}
+
+// ClearCooldown drops any active rate-limit cooldown for a single instance
+// (called when an operator updates that instance's configuration or secrets).
+func (s *Service) ClearCooldown(id int64) {
+	s.statusMu.Lock()
+	delete(s.cooldown, id)
+	s.statusMu.Unlock()
 }
 
 func (s *Service) instancesFor(v provider.Vertical) []provider.Instance {
@@ -243,8 +283,97 @@ func applyLens(resp *api.SearchResponse, domains []string) *api.SearchResponse {
 	return &cp
 }
 
+type waveOutcome struct {
+	resp *provider.Response
+	err  error
+}
+
+func isFallback(m api.ProviderUseMode) bool {
+	return m == api.ProviderUseFallback
+}
+
+func (s *Service) cooldownRemaining(id int64) time.Duration {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	until, ok := s.cooldown[id]
+	if !ok {
+		return 0
+	}
+	rem := until.Sub(s.now())
+	if rem <= 0 {
+		delete(s.cooldown, id)
+		return 0
+	}
+	return rem
+}
+
+func (s *Service) recordCooldown(id int64, retryAfter time.Duration) {
+	if retryAfter <= 0 {
+		return
+	}
+	if retryAfter > maxCooldown {
+		retryAfter = maxCooldown
+	}
+	until := s.now().Add(retryAfter)
+	s.statusMu.Lock()
+	if until.After(s.cooldown[id]) {
+		s.cooldown[id] = until
+	}
+	s.statusMu.Unlock()
+}
+
+func hasResults(lists [][]api.Result) bool {
+	for _, l := range lists {
+		if len(l) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) runWave(ctx context.Context, instances []provider.Instance, cursors map[string]string, r Request, budget time.Duration) []waveOutcome {
+	outcomes := make([]waveOutcome, len(instances))
+	var wg sync.WaitGroup
+	for i, in := range instances {
+		cur := cursors[strconv.FormatInt(in.ID, 10)]
+		if rem := s.cooldownRemaining(in.ID); rem > 0 {
+			err := &provider.RateLimitedError{RetryAfter: rem}
+			// Preserve the original failure's CheckedAt/LatencyMs when already
+			// recorded as rate-limited so cooldown skips don't look like fresh probes.
+			s.statusMu.Lock()
+			st, exists := s.status[in.ID]
+			if !exists || st.State != api.ProviderStateError || st.Message != "rate limited" {
+				now := s.now().UTC()
+				s.status[in.ID] = api.ProviderStatus{State: api.ProviderStateError, Message: "rate limited", CheckedAt: &now}
+			}
+			s.statusMu.Unlock()
+			outcomes[i] = waveOutcome{err: err}
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			wctx, cancel := context.WithTimeout(ctx, budget)
+			defer cancel()
+			started := s.now()
+			resp, err := in.Provider.Search(wctx, provider.Query{
+				Text: r.Text, Vertical: r.Vertical, Cursor: cur,
+				Language: r.Language, SafeSearch: r.SafeSearch, TimeRange: r.TimeRange,
+			})
+			var rl *provider.RateLimitedError
+			if errors.As(err, &rl) {
+				s.recordCooldown(in.ID, rl.RetryAfter)
+			}
+			s.recordStatus(in.ID, s.now().Sub(started), resp, err)
+			outcomes[i] = waveOutcome{resp, err}
+		}()
+	}
+	wg.Wait()
+	return outcomes
+}
+
 func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, error) {
-	start := time.Now()
+	start := s.now()
 	instances := s.instancesFor(r.Vertical)
 	if len(instances) == 0 {
 		return nil, ErrNoProviders
@@ -253,34 +382,6 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, e
 	if err != nil {
 		return nil, err
 	}
-
-	type outcome struct {
-		resp *provider.Response
-		err  error
-	}
-	outcomes := make([]outcome, len(instances))
-	var wg sync.WaitGroup
-	for i, in := range instances {
-		id := strconv.FormatInt(in.ID, 10)
-		cur, has := cursors[id]
-		if r.Cursor != "" && !has {
-			continue // this provider has no further pages
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ctx, cancel := context.WithTimeout(ctx, providerDeadline)
-			defer cancel()
-			started := time.Now()
-			resp, err := in.Provider.Search(ctx, provider.Query{
-				Text: r.Text, Vertical: r.Vertical, Cursor: cur,
-				Language: r.Language, SafeSearch: r.SafeSearch, TimeRange: r.TimeRange,
-			})
-			s.recordStatus(in.ID, time.Since(started), resp, err)
-			outcomes[i] = outcome{resp, err}
-		}()
-	}
-	wg.Wait()
 
 	out := &api.SearchResponse{
 		Query:       r.Text,
@@ -294,46 +395,89 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, e
 	var lists [][]api.Result
 	answered := 0
 	var lastErr error
-	for i, o := range outcomes {
-		in := instances[i]
-		if o.resp == nil && o.err == nil {
-			continue // skipped (exhausted)
-		}
-		if o.err != nil {
-			lastErr = o.err
-			slog.Warn("provider failed", "provider_id", in.ID, "reason", describe(o.err))
-			name := in.Name
-			if r.HideInstanceNames {
-				name = in.Type
+
+	collect := func(wave []provider.Instance, outcomes []waveOutcome) {
+		for i, o := range outcomes {
+			in := wave[i]
+			if o.resp == nil && o.err == nil {
+				continue
 			}
-			out.Degraded = append(out.Degraded, api.Degraded{Provider: name, Reason: describe(o.err)})
-			continue
-		}
-		answered++
-		lists = append(lists, o.resp.Results)
-		out.Answers = append(out.Answers, o.resp.Answers...)
-		if out.Infobox == nil {
-			out.Infobox = o.resp.Infobox
-		}
-		out.Suggestions = appendUnique(out.Suggestions, o.resp.Suggestions...)
-		out.Corrections = appendUnique(out.Corrections, o.resp.Corrections...)
-		out.Degraded = append(out.Degraded, o.resp.Degraded...)
-		id := strconv.FormatInt(in.ID, 10)
-		if o.resp.Next != "" {
-			next[id] = o.resp.Next
-		}
-		if o.resp.Prev != "" {
-			prev[id] = o.resp.Prev
+			if o.err != nil {
+				lastErr = o.err
+				slog.Warn("provider failed", "provider_id", in.ID, "reason", describe(o.err))
+				name := in.Name
+				reason := describe(o.err)
+				if r.HideInstanceNames {
+					name = in.Type
+					reason = "unavailable"
+				}
+				out.Degraded = append(out.Degraded, api.Degraded{Provider: name, Reason: reason})
+				continue
+			}
+			answered++
+			lists = append(lists, o.resp.Results)
+			out.Answers = append(out.Answers, o.resp.Answers...)
+			if out.Infobox == nil {
+				out.Infobox = o.resp.Infobox
+			}
+			out.Suggestions = appendUnique(out.Suggestions, o.resp.Suggestions...)
+			out.Corrections = appendUnique(out.Corrections, o.resp.Corrections...)
+			out.Degraded = append(out.Degraded, o.resp.Degraded...)
+			id := strconv.FormatInt(in.ID, 10)
+			if o.resp.Next != "" {
+				next[id] = o.resp.Next
+			}
+			if o.resp.Prev != "" {
+				prev[id] = o.resp.Prev
+			}
 		}
 	}
+
+	if r.Cursor != "" {
+		// Later pages query only the instances present in the decoded cursor
+		// and never switch into fallback mid-pagination.
+		var selected []provider.Instance
+		for _, in := range instances {
+			if cur := cursors[strconv.FormatInt(in.ID, 10)]; cur != "" {
+				selected = append(selected, in)
+			}
+		}
+		if len(selected) > 0 {
+			collect(selected, s.runWave(ctx, selected, cursors, r, providerDeadline))
+		}
+	} else {
+		var primary, fallback []provider.Instance
+		for _, in := range instances {
+			if isFallback(in.UseMode) {
+				fallback = append(fallback, in)
+			} else {
+				primary = append(primary, in)
+			}
+		}
+		if len(primary) > 0 {
+			collect(primary, s.runWave(ctx, primary, cursors, r, providerDeadline))
+			if len(fallback) > 0 && (answered == 0 || !hasResults(lists)) {
+				if remaining := totalSearchDeadline - s.now().Sub(start); remaining > 0 {
+					budget := min(providerDeadline, remaining)
+					collect(fallback, s.runWave(ctx, fallback, cursors, r, budget))
+				}
+			}
+		} else if len(fallback) > 0 {
+			collect(fallback, s.runWave(ctx, fallback, cursors, r, providerDeadline))
+		}
+	}
+
 	if answered == 0 {
-		return nil, fmt.Errorf("%w: %w", ErrAllFailed, lastErr)
+		if lastErr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrAllFailed, lastErr)
+		}
+		return nil, ErrAllFailed
 	}
 
 	out.Results = merge(lists)
 	out.Next = encodeCursor(next)
 	out.Prev = encodeCursor(prev)
-	out.TookMs = time.Since(start).Milliseconds()
+	out.TookMs = s.now().Sub(start).Milliseconds()
 	return out, nil
 }
 
@@ -490,10 +634,20 @@ func (s *Service) SuggestScoped(ctx context.Context, scope, text string) ([]stri
 	if v, ok := s.suggest.Get(key); ok {
 		return v, nil
 	}
-	var sg provider.Suggester
+	var (
+		sg   provider.Suggester
+		sgID int64
+	)
 	for _, in := range s.instancesFor(provider.VerticalWeb) {
+		if isFallback(in.UseMode) {
+			continue
+		}
+		if s.cooldownRemaining(in.ID) > 0 {
+			continue
+		}
 		if x, ok := in.Provider.(provider.Suggester); ok {
 			sg = x
+			sgID = in.ID
 			break
 		}
 	}
@@ -508,7 +662,12 @@ func (s *Service) SuggestScoped(ctx context.Context, scope, text string) ([]stri
 			return nil, err
 		}
 		defer release()
-		return sg.Suggest(ctx, text)
+		got, err := sg.Suggest(ctx, text)
+		var rl *provider.RateLimitedError
+		if errors.As(err, &rl) {
+			s.recordCooldown(sgID, rl.RetryAfter)
+		}
+		return got, err
 	})
 	if err != nil {
 		return nil, err
@@ -524,6 +683,8 @@ func (s *Service) SuggestScoped(ctx context.Context, scope, text string) ([]stri
 func describe(err error) string {
 	var rl *provider.RateLimitedError
 	switch {
+	case errors.Is(err, provider.ErrAuth):
+		return "API key rejected"
 	case errors.As(err, &rl):
 		return "rate limited"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -577,7 +738,7 @@ func decodeCursor(s string) (map[string]string, error) {
 }
 
 func (s *Service) recordStatus(id int64, took time.Duration, resp *provider.Response, err error) {
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	st := api.ProviderStatus{State: api.ProviderStateOK, LatencyMs: took.Milliseconds(), CheckedAt: &now}
 	switch {
 	case errors.Is(err, context.Canceled):

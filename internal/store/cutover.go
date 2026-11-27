@@ -810,6 +810,7 @@ type legacyProvider struct {
 	ID        int64
 	Type      string
 	Name      string
+	UseMode   api.ProviderUseMode
 	Config    json.RawMessage
 	Secrets   json.RawMessage
 	Enabled   bool
@@ -828,9 +829,10 @@ type legacyAISettings struct {
 }
 
 // preflightVerifyLegacyKey validates ZE_SECRET_KEY / ZE_LEGACY_SECRET_KEY
-// against any legacy sealed AI key without creating sidecars or modifying a
-// single byte in ZE_DATA_DIR (even when -wal exists without -shm). Fails closed
-// if removing the throwaway preflight copy fails so plaintext copies never survive.
+// against any legacy sealed AI key or sealed provider secrets without creating
+// sidecars or modifying a single byte in ZE_DATA_DIR (even when -wal exists
+// without -shm). Fails closed if removing the throwaway preflight copy fails so
+// plaintext copies never survive.
 func preflightVerifyLegacyKey(ctx context.Context, dbPath string, opts KeyModeOptions) (retErr error) {
 	db, cleanup, err := openLegacyPreflightIsolated(ctx, dbPath)
 	if err != nil {
@@ -843,28 +845,51 @@ func preflightVerifyLegacyKey(ctx context.Context, dbPath string, opts KeyModeOp
 	}()
 
 	var found string
-	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='app_settings'`).Scan(&found); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='app_settings'`).Scan(&found); err == nil {
+		var raw string
+		err = db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = 'ai'`).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read legacy ai settings: %w", err)
 		}
+		if err == nil {
+			var aiCfg legacyAISettings
+			if err := json.Unmarshal([]byte(raw), &aiCfg); err != nil {
+				return fmt.Errorf("parse legacy ai settings: %w", err)
+			}
+			if aiCfg.APIKeySealed != "" {
+				if _, err := decryptLegacyAIKey(aiCfg.APIKeySealed, opts.SecretKey, opts.LegacySecretKey); err != nil {
+					return err
+				}
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	var raw string
-	err = db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = 'ai'`).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read legacy ai settings: %w", err)
-	}
-	var aiCfg legacyAISettings
-	if err := json.Unmarshal([]byte(raw), &aiCfg); err != nil {
-		return fmt.Errorf("parse legacy ai settings: %w", err)
-	}
-	if aiCfg.APIKeySealed != "" {
-		if _, err := decryptLegacyAIKey(aiCfg.APIKeySealed, opts.SecretKey, opts.LegacySecretKey); err != nil {
+
+	var provTable string
+	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='provider_instances'`).Scan(&provTable); err == nil {
+		rows, err := db.QueryContext(ctx, `SELECT id, secrets FROM provider_instances`)
+		if err != nil {
+			return fmt.Errorf("read legacy provider secrets: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var sec string
+			if err := rows.Scan(&id, &sec); err != nil {
+				return err
+			}
+			if secrets.IsSealed(sec) {
+				if _, err := decryptLegacyProviderSecrets(sec, opts.SecretKey, opts.LegacySecretKey); err != nil {
+					return err
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
 			return err
 		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 	return nil
 }
@@ -1107,18 +1132,58 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 
 	// 7. Provider instances.
 	if hasTable("provider_instances") {
-		rows, err := db.QueryContext(ctx, `SELECT id, type, name, config, secrets, enabled, position, created_at, updated_at FROM provider_instances ORDER BY id`)
+		hasUseMode := false
+		colRows, err := db.QueryContext(ctx, `PRAGMA table_info(provider_instances)`)
+		if err != nil {
+			return nil, fmt.Errorf("inspect legacy provider_instances columns: %w", err)
+		}
+		for colRows.Next() {
+			var cid int
+			var name, ctype string
+			var notnull, pk int
+			var dflt sql.NullString
+			if err := colRows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+				colRows.Close()
+				return nil, fmt.Errorf("scan legacy provider_instances columns: %w", err)
+			}
+			if name == "use_mode" {
+				hasUseMode = true
+			}
+		}
+		if err := colRows.Err(); err != nil {
+			colRows.Close()
+			return nil, fmt.Errorf("iterate legacy provider_instances columns: %w", err)
+		}
+		colRows.Close()
+		query := `SELECT id, type, name, config, secrets, enabled, position, created_at, updated_at, 'always' FROM provider_instances ORDER BY id`
+		if hasUseMode {
+			query = `SELECT id, type, name, config, secrets, enabled, position, created_at, updated_at, use_mode FROM provider_instances ORDER BY id`
+		}
+		rows, err := db.QueryContext(ctx, query)
 		if err != nil {
 			return nil, fmt.Errorf("read legacy provider_instances: %w", err)
 		}
 		for rows.Next() {
 			var p legacyProvider
-			var cfg, sec string
-			if err := rows.Scan(&p.ID, &p.Type, &p.Name, &cfg, &sec, &p.Enabled, &p.Position, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			var cfg, sec, useMode string
+			if err := rows.Scan(&p.ID, &p.Type, &p.Name, &cfg, &sec, &p.Enabled, &p.Position, &p.CreatedAt, &p.UpdatedAt, &useMode); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			p.Config, p.Secrets = json.RawMessage(cfg), json.RawMessage(sec)
+			p.UseMode = normalizeUseMode(api.ProviderUseMode(useMode))
+			p.Config = json.RawMessage(cfg)
+			if secrets.IsSealed(sec) {
+				plain, err := decryptLegacyProviderSecrets(sec, opts.SecretKey, opts.LegacySecretKey)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				p.Secrets = plain
+			} else if strings.TrimSpace(sec) == "" {
+				p.Secrets = json.RawMessage("{}")
+			} else {
+				p.Secrets = json.RawMessage(sec)
+			}
 			snap.providers = append(snap.providers, p)
 		}
 		if err := rows.Err(); err != nil {
@@ -1132,7 +1197,8 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 	return snap, nil
 }
 
-func decryptLegacyAIKey(sealed, masterSecret, legacySecret string) (string, error) {
+func decryptLegacySecret(purpose, sealed, masterSecret, legacySecret string) ([]byte, error) {
+	sealed = strings.TrimSpace(sealed)
 	candidates := []string{}
 	if legacySecret != "" {
 		candidates = append(candidates, legacySecret)
@@ -1145,11 +1211,30 @@ func decryptLegacyAIKey(sealed, masterSecret, legacySecret string) (string, erro
 		if err != nil || box == nil {
 			continue
 		}
-		if pt, err := box.Open("ai.apiKey", sealed); err == nil {
-			return string(pt), nil
+		if pt, err := box.Open(purpose, sealed); err == nil {
+			return pt, nil
 		}
 	}
-	return "", fmt.Errorf("%w: could not decrypt existing sealed AI API key (if upgrading from a shorter or different legacy key, set ZE_LEGACY_SECRET_KEY during cutover)", ErrWrongSecretKey)
+	return nil, fmt.Errorf("%w: could not decrypt existing sealed %s (if upgrading from a shorter or different legacy key, set ZE_LEGACY_SECRET_KEY during cutover)", ErrWrongSecretKey, purpose)
+}
+
+func decryptLegacyAIKey(sealed, masterSecret, legacySecret string) (string, error) {
+	pt, err := decryptLegacySecret("ai.apiKey", sealed, masterSecret, legacySecret)
+	if err != nil {
+		return "", err
+	}
+	return string(pt), nil
+}
+
+func decryptLegacyProviderSecrets(sealed, masterSecret, legacySecret string) (json.RawMessage, error) {
+	pt, err := decryptLegacySecret(secrets.ProviderSecretsPurpose, sealed, masterSecret, legacySecret)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(pt) {
+		return nil, fmt.Errorf("corrupt legacy provider secrets: %w", secrets.ErrMalformed)
+	}
+	return json.RawMessage(pt), nil
 }
 
 func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacyCleanupPath string, keyring *secrets.Keyring, opts KeyModeOptions, nowFn func() time.Time) (*BootstrapResult, error) {
@@ -1279,9 +1364,9 @@ func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacy
 		}
 	}
 
-	// Migrate provider instances preserving exact IDs, order, config, and secrets.
+	// Migrate provider instances preserving exact IDs, order, use_mode, config, and secrets.
 	for _, p := range snap.providers {
-		payload, err := json.Marshal(encProviderPayload{Name: p.Name, Config: p.Config, Secrets: p.Secrets})
+		payload, err := json.Marshal(encProviderPayload{Name: p.Name, UseMode: p.UseMode, Config: p.Config, Secrets: p.Secrets})
 		if err != nil {
 			db.Close()
 			return nil, err
@@ -1510,7 +1595,7 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 	}
 	for _, want := range snap.providers {
 		got, ok := provByID[want.ID]
-		if !ok || got.Type != want.Type || got.Name != want.Name || got.Enabled != want.Enabled || got.Position != want.Position ||
+		if !ok || got.Type != want.Type || got.Name != want.Name || got.UseMode != want.UseMode || got.Enabled != want.Enabled || got.Position != want.Position ||
 			!jsonEqual(got.Config, want.Config) || !jsonEqual(got.Secrets, want.Secrets) {
 			return fmt.Errorf("provider %d value mismatch after encryption", want.ID)
 		}

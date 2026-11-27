@@ -107,9 +107,10 @@ func (s *Store) SetClock(fn func() time.Time) {
 // ---- encrypted payload envelopes ----
 
 type encProviderPayload struct {
-	Name    string          `json:"name"`
-	Config  json.RawMessage `json:"config"`
-	Secrets json.RawMessage `json:"secrets"`
+	Name    string              `json:"name"`
+	UseMode api.ProviderUseMode `json:"useMode,omitempty"`
+	Config  json.RawMessage     `json:"config"`
+	Secrets json.RawMessage     `json:"secrets"`
 }
 
 type encDomainRulePayload struct {
@@ -140,10 +141,18 @@ type ProviderInstance struct {
 	ID       int64
 	Type     string
 	Name     string
+	UseMode  api.ProviderUseMode
 	Config   json.RawMessage
 	Secrets  json.RawMessage
 	Enabled  bool
 	Position int
+}
+
+func normalizeUseMode(m api.ProviderUseMode) api.ProviderUseMode {
+	if m == api.ProviderUseFallback {
+		return api.ProviderUseFallback
+	}
+	return api.ProviderUseAlways
 }
 
 func (s *Store) ProviderInstances(ctx context.Context) ([]ProviderInstance, error) {
@@ -151,7 +160,7 @@ func (s *Store) ProviderInstances(ctx context.Context) ([]ProviderInstance, erro
 		return s.readEncProviderInstances(ctx, s.db)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, type, name, config, secrets, enabled, position FROM provider_instances ORDER BY position, id`)
+		`SELECT id, type, name, config, secrets, enabled, position, use_mode FROM provider_instances ORDER BY position, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -159,11 +168,12 @@ func (s *Store) ProviderInstances(ctx context.Context) ([]ProviderInstance, erro
 	var out []ProviderInstance
 	for rows.Next() {
 		var p ProviderInstance
-		var cfg, sec string
-		if err := rows.Scan(&p.ID, &p.Type, &p.Name, &cfg, &sec, &p.Enabled, &p.Position); err != nil {
+		var cfg, sec, useMode string
+		if err := rows.Scan(&p.ID, &p.Type, &p.Name, &cfg, &sec, &p.Enabled, &p.Position, &useMode); err != nil {
 			return nil, err
 		}
 		p.Config, p.Secrets = json.RawMessage(cfg), json.RawMessage(sec)
+		p.UseMode = normalizeUseMode(api.ProviderUseMode(useMode))
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -192,6 +202,7 @@ func (s *Store) readEncProviderInstances(ctx context.Context, db policyReader) (
 			return nil, fmt.Errorf("decode provider %d: %w", p.ID, err)
 		}
 		p.Name = payload.Name
+		p.UseMode = normalizeUseMode(payload.UseMode)
 		p.Config = payload.Config
 		p.Secrets = payload.Secrets
 		if len(p.Config) == 0 {
@@ -212,6 +223,7 @@ func (s *Store) CreateProviderInstance(ctx context.Context, p ProviderInstance) 
 	if len(p.Secrets) == 0 {
 		p.Secrets = json.RawMessage("{}")
 	}
+	p.UseMode = normalizeUseMode(p.UseMode)
 	if s.keyring != nil {
 		tx, err := s.beginImmediate(ctx)
 		if err != nil {
@@ -238,7 +250,7 @@ func (s *Store) CreateProviderInstance(ctx context.Context, p ProviderInstance) 
 		if err != nil {
 			return 0, err
 		}
-		payload, err := json.Marshal(encProviderPayload{Name: p.Name, Config: p.Config, Secrets: p.Secrets})
+		payload, err := json.Marshal(encProviderPayload{Name: p.Name, UseMode: p.UseMode, Config: p.Config, Secrets: p.Secrets})
 		if err != nil {
 			return 0, err
 		}
@@ -255,8 +267,8 @@ func (s *Store) CreateProviderInstance(ctx context.Context, p ProviderInstance) 
 		return id, nil
 	}
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO provider_instances (type, name, config, secrets, enabled, position) VALUES (?, ?, ?, ?, ?, ?)`,
-		p.Type, p.Name, string(p.Config), string(p.Secrets), p.Enabled, p.Position)
+		`INSERT INTO provider_instances (type, name, config, secrets, enabled, position, use_mode) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		p.Type, p.Name, string(p.Config), string(p.Secrets), p.Enabled, p.Position, string(p.UseMode))
 	if err != nil {
 		if isDuplicateErr(err) {
 			return 0, ErrDuplicateProvider
@@ -266,8 +278,9 @@ func (s *Store) CreateProviderInstance(ctx context.Context, p ProviderInstance) 
 	return res.LastInsertId()
 }
 
-// UpdateProviderInstance replaces name/config/enabled. Secrets are only
-// replaced when non-nil (the API never returns them, so "unchanged" is nil).
+// UpdateProviderInstance replaces name/config/enabled (and use_mode when
+// non-empty). Secrets are only replaced when non-nil (the API never returns
+// them, so "unchanged" is nil).
 func (s *Store) UpdateProviderInstance(ctx context.Context, p ProviderInstance) error {
 	if s.keyring != nil {
 		tx, err := s.beginImmediate(ctx)
@@ -298,7 +311,11 @@ func (s *Store) UpdateProviderInstance(ctx context.Context, p ProviderInstance) 
 		if len(cfg) == 0 {
 			cfg = json.RawMessage("{}")
 		}
-		payload, err := json.Marshal(encProviderPayload{Name: p.Name, Config: cfg, Secrets: sec})
+		useMode := current.UseMode
+		if p.UseMode != "" {
+			useMode = normalizeUseMode(p.UseMode)
+		}
+		payload, err := json.Marshal(encProviderPayload{Name: p.Name, UseMode: useMode, Config: cfg, Secrets: sec})
 		if err != nil {
 			return err
 		}
@@ -319,11 +336,20 @@ func (s *Store) UpdateProviderInstance(ctx context.Context, p ProviderInstance) 
 	}
 	var res sql.Result
 	var err error
-	if p.Secrets != nil {
+	switch {
+	case p.Secrets != nil && p.UseMode != "":
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE provider_instances SET name = ?, config = ?, secrets = ?, enabled = ?, use_mode = ?, updated_at = unixepoch() WHERE id = ?`,
+			p.Name, string(p.Config), string(p.Secrets), p.Enabled, string(normalizeUseMode(p.UseMode)), p.ID)
+	case p.Secrets != nil:
 		res, err = s.db.ExecContext(ctx,
 			`UPDATE provider_instances SET name = ?, config = ?, secrets = ?, enabled = ?, updated_at = unixepoch() WHERE id = ?`,
 			p.Name, string(p.Config), string(p.Secrets), p.Enabled, p.ID)
-	} else {
+	case p.UseMode != "":
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE provider_instances SET name = ?, config = ?, enabled = ?, use_mode = ?, updated_at = unixepoch() WHERE id = ?`,
+			p.Name, string(p.Config), p.Enabled, string(normalizeUseMode(p.UseMode)), p.ID)
+	default:
 		res, err = s.db.ExecContext(ctx,
 			`UPDATE provider_instances SET name = ?, config = ?, enabled = ?, updated_at = unixepoch() WHERE id = ?`,
 			p.Name, string(p.Config), p.Enabled, p.ID)
@@ -338,6 +364,19 @@ func (s *Store) UpdateProviderInstance(ctx context.Context, p ProviderInstance) 
 		return ErrNotFound
 	}
 	return nil
+}
+
+// UpdateProviderSecrets replaces only the stored secrets column for a legacy
+// none-mode provider row when it still matches expectedOld (used to seal
+// existing plaintext rows on startup without overwriting concurrent saves).
+func (s *Store) UpdateProviderSecrets(ctx context.Context, id int64, expectedOld, sec json.RawMessage) error {
+	if s.keyring != nil {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE provider_instances SET secrets = ?, updated_at = unixepoch() WHERE id = ? AND secrets = ?`,
+		string(sec), id, string(expectedOld))
+	return err
 }
 
 func (s *Store) DeleteProviderInstance(ctx context.Context, id int64) error {
