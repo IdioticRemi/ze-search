@@ -1379,6 +1379,7 @@ func TestKeyModeProviderUseModeSecretsAndErrAuthRedaction(t *testing.T) {
 	instID := list.Instances[0].ID
 
 	// Inject a runtime instance set where the created instance fails with ErrAuth alongside a healthy provider.
+	env.srv.search.AttachUsageStore(env.st)
 	env.srv.search.SetInstances([]provider.Instance{
 		{ID: 99, Name: "Healthy", Type: "fake", UseMode: api.ProviderUseAlways, Provider: &fakeProvider{}},
 		{ID: instID, Name: "PrivateFallback", Type: "fake", UseMode: api.ProviderUseAlways, Provider: errAuthProvider{}},
@@ -1398,13 +1399,17 @@ func TestKeyModeProviderUseModeSecretsAndErrAuthRedaction(t *testing.T) {
 		t.Fatalf("profile response leaked operator detail: %s", recSearch.Body.String())
 	}
 
-	// Admin /manage/api/providers sees the full "API key rejected" status message.
+	// Admin /manage/api/providers sees the full "API key rejected" status message and usage counters.
 	recList := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{mCookie}, nil)
 	if recList.Code != http.StatusOK {
 		t.Fatalf("manage list = %d %s", recList.Code, recList.Body.String())
 	}
-	json.Unmarshal(recList.Body.Bytes(), &list)
-	if len(list.Instances) != 1 || list.Instances[0].Status.State != api.ProviderStateError || list.Instances[0].Status.Message != "API key rejected" {
-		t.Fatalf("manage status = %+v, want API key rejected", list.Instances)
+	var manageList api.ProvidersResponse
+	json.Unmarshal(recList.Body.Bytes(), &manageList)
+	if len(manageList.Instances) != 1 || manageList.Instances[0].Status.State != api.ProviderStateError || manageList.Instances[0].Status.Message != "API key rejected" {
+		t.Fatalf("manage status = %+v, want API key rejected", manageList.Instances)
+	}
+	if manageList.Instances[0].Usage == nil || manageList.Instances[0].Usage.Today.Requests != 1 || manageList.Instances[0].Usage.Today.AuthErrors != 1 {
+		t.Fatalf("manage usage = %+v, want 1 request / 1 auth error", manageList.Instances[0].Usage)
 	}
 }

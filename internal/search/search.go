@@ -60,6 +60,8 @@ type Service struct {
 	statusMu sync.Mutex
 	status   map[int64]api.ProviderStatus
 	cooldown map[int64]time.Time
+
+	usage *usageTracker
 }
 
 type scopeSlot struct {
@@ -390,11 +392,15 @@ func (s *Service) runWave(ctx context.Context, instances []provider.Instance, cu
 				Text: r.Text, Vertical: r.Vertical, Cursor: cur,
 				Language: r.Language, SafeSearch: r.SafeSearch, TimeRange: r.TimeRange,
 			})
+			elapsed := s.now().Sub(started)
 			var rl *provider.RateLimitedError
 			if errors.As(err, &rl) {
 				s.recordCooldown(in.ID, rl.RetryAfter)
 			}
-			s.recordStatus(in.ID, s.now().Sub(started), resp, err)
+			s.recordStatus(in.ID, elapsed, resp, err)
+			if !errors.Is(err, context.Canceled) {
+				s.recordUsageIfActive(in.ID, elapsed, err, isFallback(in.UseMode))
+			}
 			outcomes[i] = waveOutcome{resp, err}
 		}()
 	}

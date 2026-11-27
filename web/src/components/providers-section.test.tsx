@@ -163,7 +163,78 @@ async function setInput(el: HTMLInputElement, value: string) {
   });
 }
 
-test("renders concise rows without redundant type/key noise and surfaces fallback & secret states", async () => {
+test("renders concise rows without redundant type/key noise and surfaces fallback, usage, & secret states", async () => {
+  const searxWithUsage: ProviderInstance = {
+    ...SEARX,
+    usage: {
+      today: {
+        requests: 14,
+        errors: 0,
+        rateLimited: 0,
+        authErrors: 0,
+        fallbackUsed: 0,
+        avgLatencyMs: 390,
+      },
+      days7: {
+        requests: 280,
+        errors: 1,
+        rateLimited: 0,
+        authErrors: 0,
+        fallbackUsed: 0,
+        avgLatencyMs: 405,
+      },
+      days30: {
+        requests: 1204,
+        errors: 3,
+        rateLimited: 0,
+        authErrors: 0,
+        fallbackUsed: 0,
+        avgLatencyMs: 410,
+      },
+    },
+  };
+  const braveRestartedWithUsage: ProviderInstance = {
+    ...BRAVE_FALLBACK,
+    status: { state: "unknown" },
+    usage: {
+      today: { requests: 0, errors: 0, rateLimited: 0, authErrors: 0, fallbackUsed: 0 },
+      days7: {
+        requests: 12,
+        errors: 0,
+        rateLimited: 0,
+        authErrors: 0,
+        fallbackUsed: 12,
+        avgLatencyMs: 310,
+      },
+      days30: {
+        requests: 12,
+        errors: 0,
+        rateLimited: 0,
+        authErrors: 0,
+        fallbackUsed: 12,
+        avgLatencyMs: 310,
+      },
+    },
+  };
+  const unusedFallback: ProviderInstance = {
+    id: 5,
+    type: "mojeek",
+    name: "Unused Fallback",
+    enabled: true,
+    useMode: "fallback",
+    position: 4,
+    config: {},
+    hasSecrets: true,
+    status: { state: "unknown" },
+  };
+  const singleErrorInstance: ProviderInstance = {
+    ...MARGINALIA_PUBLIC,
+    usage: {
+      today: { requests: 1, errors: 1, rateLimited: 0, authErrors: 0, fallbackUsed: 0 },
+      days7: { requests: 1, errors: 1, rateLimited: 0, authErrors: 0, fallbackUsed: 0 },
+      days30: { requests: 1, errors: 1, rateLimited: 0, authErrors: 0, fallbackUsed: 0 },
+    },
+  };
   const brokenMojeek: ProviderInstance = {
     id: 4,
     type: "mojeek",
@@ -175,10 +246,21 @@ test("renders concise rows without redundant type/key noise and surfaces fallbac
     hasSecrets: true,
     secretError: "cannot decrypt",
     status: { state: "error", message: "API key rejected" },
+    usage: {
+      today: { requests: 0, errors: 0, rateLimited: 0, authErrors: 0, fallbackUsed: 0 },
+      days7: { requests: 0, errors: 0, rateLimited: 0, authErrors: 0, fallbackUsed: 0 },
+      days30: { requests: 0, errors: 0, rateLimited: 0, authErrors: 0, fallbackUsed: 0 },
+    },
   };
   const api = makeApi({
     types: TYPES,
-    instances: [SEARX, BRAVE_FALLBACK, MARGINALIA_PUBLIC, brokenMojeek],
+    instances: [
+      searxWithUsage,
+      braveRestartedWithUsage,
+      singleErrorInstance,
+      brokenMojeek,
+      unusedFallback,
+    ],
     encryptionAvailable: true,
   });
   await renderSection(api);
@@ -186,13 +268,24 @@ test("renders concise rows without redundant type/key noise and surfaces fallbac
   const text = container.textContent ?? "";
   expect(text).toContain("http://127.0.0.1:18081");
   expect(text).toContain("Fallback");
-  // Visible "Not needed yet" status on unused enabled fallback row (not hover-only).
-  expect(text).toContain("Not needed yet");
+  // "Not needed yet" appears ONLY on truly unused fallback, not on restarted fallback with 30d usage.
+  const rows = [...container.querySelectorAll("#providers > div > div")];
+  expect(rows.find((r) => r.textContent?.includes("Brave Search"))?.textContent).not.toContain(
+    "Not needed yet",
+  );
+  expect(rows.find((r) => r.textContent?.includes("Unused Fallback"))?.textContent).toContain(
+    "Not needed yet",
+  );
   expect(text).toContain("Shared public key (1 req / 5 s)");
   expect(text).toContain("Key unreadable — enter it again");
   expect(text).not.toContain("API key saved");
   expect(text.match(/SearXNG/g)?.length).toBe(1);
   expect(text).toContain("Marginalia");
+  // Compact 1-line usage formatting: full count + errors + avg, 0-error omission, singular error without avg, and hidden at 0.
+  expect(text).toMatch(/1[.,\s\u00a0]?204 requests · 3 errors · 410 ms avg \(30 days\)/);
+  expect(text).toContain("12 requests · 310 ms avg (30 days)");
+  expect(text).toContain("1 request · 1 error (30 days)");
+  expect(text).not.toContain("0 requests");
 });
 
 test("add provider picker defaults paid APIs to fallback, enforces encryptionAvailable & per-type Advanced bounds", async () => {

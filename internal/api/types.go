@@ -397,6 +397,24 @@ const (
 	ProviderUseFallback ProviderUseMode = "fallback"
 )
 
+// ProviderUsageWindow aggregates daily provider counters over a UTC window.
+type ProviderUsageWindow struct {
+	Requests     int64 `json:"requests"`
+	Errors       int64 `json:"errors"`
+	RateLimited  int64 `json:"rateLimited"`
+	AuthErrors   int64 `json:"authErrors"`
+	FallbackUsed int64 `json:"fallbackUsed"`
+	AvgLatencyMs int64 `json:"avgLatencyMs,omitempty"`
+}
+
+// ProviderUsageStats holds aggregate usage counters for one provider instance.
+// Only numeric counters are stored; never queries, URLs, or results.
+type ProviderUsageStats struct {
+	Today  ProviderUsageWindow `json:"today"`
+	Days7  ProviderUsageWindow `json:"days7"`
+	Days30 ProviderUsageWindow `json:"days30"`
+}
+
 // ProviderInstance is a configured provider. Secrets are never returned.
 type ProviderInstance struct {
 	ID         int64           `json:"id"`
@@ -409,8 +427,9 @@ type ProviderInstance struct {
 	HasSecrets bool            `json:"hasSecrets"`
 	// SecretError is set when stored secrets can't be decrypted (e.g. after
 	// ZE_SECRET_KEY changed or was unset); secrets must be re-entered.
-	SecretError string         `json:"secretError,omitempty"`
-	Status      ProviderStatus `json:"status"`
+	SecretError string              `json:"secretError,omitempty"`
+	Status      ProviderStatus      `json:"status"`
+	Usage       *ProviderUsageStats `json:"usage,omitempty"`
 }
 
 // ProviderInput creates or updates an instance. Omit Secrets to keep the

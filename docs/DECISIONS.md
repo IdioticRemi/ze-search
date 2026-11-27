@@ -481,3 +481,23 @@ results keep `via google · duckduckgo`, and multi-provider results group
 engines under provider display names (`via SearXNG (google, bing) · Mojeek`).
 When visible web results include Brave Search or Marginalia, a single quiet
 footer line renders beneath the results next to `DegradedNote`.
+
+## 2026-11-28: Buffered daily provider usage counters
+
+`provider_usage_daily` stores aggregate numeric counters per `(instance_id, day)`
+in UTC (`requests`, `errors`, `rate_limited`, `auth_errors`, `fallback_used`,
+`latency_sum_ms`, `latency_count`) and never stores queries, URLs, or results.
+
+- **No foreign key:** `ZE_AUTH=none` stores instances in `provider_instances`
+  while `ZE_AUTH=key` uses `enc_provider_instances`. Cleanup runs explicitly in
+  `DeleteProviderInstance`, and `FlushProviderUsage` checks instance existence
+  so late in-flight searches cannot create orphan rows or leak counts across
+  reused `none`-mode IDs.
+- **Plaintext in key mode:** counters are installation-wide operational totals
+  with no profile attribution, exposed only to `/manage/api/providers` in key
+  mode (and `/api/providers` in none mode), and preserved across `none`→`key`
+  cutover.
+- **Buffered writes & 90-day retention:** search requests only increment an
+  in-memory map; a background goroutine flushes every 30 s, prunes rows older
+  than 90 days on startup and daily rollover, and graceful shutdown flushes
+  once after HTTP handlers drain.

@@ -14,6 +14,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/reputation"
+	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 type stubProvider struct {
@@ -1397,4 +1398,267 @@ func TestUseModeFallback(t *testing.T) {
 			t.Fatalf("fallback budget = %v, want <= 3s (remaining of 10s total after 7s primary)", gotBudget)
 		}
 	})
+}
+
+type fakeUsageStore struct {
+	mu        sync.Mutex
+	rows      map[usageKey]store.ProviderUsageDelta
+	flushes   int
+	failErr   error
+	flushedCh chan struct{}
+}
+
+func newFakeUsageStore() *fakeUsageStore {
+	return &fakeUsageStore{rows: map[usageKey]store.ProviderUsageDelta{}}
+}
+
+func (f *fakeUsageStore) FlushProviderUsage(_ context.Context, deltas []store.ProviderUsageDelta) error {
+	f.mu.Lock()
+	if f.failErr != nil {
+		err := f.failErr
+		f.mu.Unlock()
+		return err
+	}
+	f.flushes++
+	for _, d := range deltas {
+		k := usageKey{id: d.InstanceID, day: d.Day}
+		cur := f.rows[k]
+		cur.InstanceID = d.InstanceID
+		cur.Day = d.Day
+		addDelta(&cur, d)
+		f.rows[k] = cur
+	}
+	ch := f.flushedCh
+	f.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+func (f *fakeUsageStore) ProviderUsageSince(_ context.Context, sinceDay string) ([]store.ProviderUsageDelta, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.ProviderUsageDelta
+	for _, d := range f.rows {
+		if d.Day >= sinceDay {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeUsageStore) DeleteProviderUsage(_ context.Context, id int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k := range f.rows {
+		if k.id == id {
+			delete(f.rows, k)
+		}
+	}
+	return nil
+}
+
+func (f *fakeUsageStore) PruneProviderUsage(_ context.Context, cutoffDay string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k := range f.rows {
+		if k.day < cutoffDay {
+			delete(f.rows, k)
+		}
+	}
+	return nil
+}
+
+func TestProviderUsageStats(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+
+	st := newFakeUsageStore()
+	// Seed persisted history: 10 days ago (inside 30d, outside 7d) and 3 days ago (inside 7d & 30d).
+	st.rows[usageKey{id: 1, day: "2026-11-17"}] = store.ProviderUsageDelta{
+		InstanceID: 1, Day: "2026-11-17", Requests: 100, Errors: 2, LatencySumMs: 20000, LatencyCount: 98,
+	}
+	st.rows[usageKey{id: 1, day: "2026-11-24"}] = store.ProviderUsageDelta{
+		InstanceID: 1, Day: "2026-11-24", Requests: 10, Errors: 1, LatencySumMs: 1800, LatencyCount: 9,
+	}
+
+	var p1Calls atomic.Int32
+	p1 := &hookProvider{
+		fn: func(_ context.Context, _ provider.Query) (*provider.Response, error) {
+			mu.Lock()
+			now = now.Add(100 * time.Millisecond)
+			mu.Unlock()
+			switch p1Calls.Add(1) {
+			case 1:
+				return &provider.Response{Results: []api.Result{res("1", "a.com", "g")}}, nil
+			case 2:
+				return nil, &provider.RateLimitedError{RetryAfter: time.Minute}
+			default:
+				return nil, provider.ErrAuth
+			}
+		},
+	}
+	p2 := &hookProvider{
+		fn: func(_ context.Context, _ provider.Query) (*provider.Response, error) {
+			mu.Lock()
+			now = now.Add(250 * time.Millisecond)
+			mu.Unlock()
+			return &provider.Response{Results: []api.Result{res("2", "b.com", "b")}}, nil
+		},
+	}
+
+	s := NewService([]provider.Instance{
+		{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: p1},
+		{ID: 2, Name: "Fallback", Type: "brave", UseMode: api.ProviderUseFallback, Provider: p2},
+	})
+	s.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	s.AttachUsageStore(st)
+
+	// 1. Primary succeeds -> hot path must NOT flush to store yet.
+	if _, err := s.Search(ctx, web("q1")); err != nil {
+		t.Fatal(err)
+	}
+	if st.flushes != 0 {
+		t.Fatalf("hot path flushed %d times, want 0", st.flushes)
+	}
+
+	// 2. Primary returns 429 -> fallback runs (counts as FallbackUsed=1).
+	if _, err := s.Search(ctx, web("q2")); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Primary is in cooldown -> skipped without incrementing primary Requests; fallback runs again.
+	if _, err := s.Search(ctx, web("q3")); err != nil {
+		t.Fatal(err)
+	}
+	// 4. Clear cooldown, primary returns ErrAuth -> counts Errors+AuthErrors; fallback runs a 3rd time.
+	s.ClearCooldown(1)
+	if _, err := s.Search(ctx, web("q4")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reading UsageStats before flush must include unflushed deltas accurately.
+	stats, err := s.UsageStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u1 := stats[1]
+	if u1.Today.Requests != 3 || u1.Today.Errors != 2 || u1.Today.RateLimited != 1 || u1.Today.AuthErrors != 1 || u1.Today.AvgLatencyMs != 100 {
+		t.Fatalf("p1 today = %+v", u1.Today)
+	}
+	if u1.Days7.Requests != 13 || u1.Days30.Requests != 113 {
+		t.Fatalf("p1 windows d7=%+v d30=%+v", u1.Days7, u1.Days30)
+	}
+	u2 := stats[2]
+	if u2.Today.Requests != 3 || u2.Today.FallbackUsed != 3 || u2.Today.Errors != 0 || u2.Today.AvgLatencyMs != 250 {
+		t.Fatalf("p2 today = %+v", u2.Today)
+	}
+
+	// Transient flush error must restore pending deltas so next flush persists them without loss.
+	st.failErr = errors.New("db busy")
+	if err := s.FlushUsage(ctx); err == nil {
+		t.Fatal("expected flush error")
+	}
+	st.failErr = nil
+	if err := s.FlushUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st.flushes != 1 {
+		t.Fatalf("flushes = %d, want 1", st.flushes)
+	}
+	// Reading after flush must match exactly (no double counting).
+	afterFlush, err := s.UsageStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterFlush[1] != u1 || afterFlush[2] != u2 {
+		t.Fatalf("after flush mismatch: got %+v, want %+v / %+v", afterFlush, u1, u2)
+	}
+
+	// ForgetInstanceUsage drops both unflushed and persisted counters and prevents resurrection.
+	if _, err := s.Search(ctx, web("q5")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ForgetInstanceUsage(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FlushUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	afterForget, err := s.UsageStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := afterForget[2]; exists {
+		t.Fatalf("deleted instance 2 resurrected in usage stats: %+v", afterForget[2])
+	}
+
+	// In-flight search held open across deletion + ForgetInstanceUsage must not resurrect stats.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	slow := &stubProvider{results: []api.Result{res("9", "z.com", "z")}, started: started, gate: release}
+	s.SetInstances([]provider.Instance{
+		{ID: 9, Name: "ToDelete", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: slow},
+	})
+	searchDone := make(chan error, 1)
+	go func() {
+		_, err := s.Search(ctx, web("in-flight-delete"))
+		searchDone <- err
+	}()
+	<-started
+	// Delete provider: remove from active instances, then forget usage.
+	s.SetInstances(nil)
+	if err := s.ForgetInstanceUsage(ctx, 9); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-searchDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FlushUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	afterInFlight, err := s.UsageStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := afterInFlight[9]; exists {
+		t.Fatalf("in-flight search resurrected deleted instance 9: %+v", afterInFlight[9])
+	}
+
+	// Background flusher runs startup prune, flushes periodically, and stops cleanly on cancel.
+	flushedCh := make(chan struct{}, 1)
+	st.mu.Lock()
+	st.flushedCh = flushedCh
+	st.rows[usageKey{id: 1, day: "2025-01-01"}] = store.ProviderUsageDelta{InstanceID: 1, Day: "2025-01-01", Requests: 5}
+	st.mu.Unlock()
+	s.SetInstances([]provider.Instance{
+		{ID: 1, Name: "Primary", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: &stubProvider{results: []api.Result{res("10", "a.com", "g")}}},
+	})
+	if _, err := s.Search(ctx, web("flusher-q")); err != nil {
+		t.Fatal(err)
+	}
+	flusherCtx, flusherCancel := context.WithCancel(ctx)
+	done := s.startUsageFlusherInterval(flusherCtx, 10*time.Millisecond)
+	select {
+	case <-flushedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background flusher did not flush buffered deltas")
+	}
+	flusherCancel()
+	<-done
+	st.mu.Lock()
+	_, oldStillThere := st.rows[usageKey{id: 1, day: "2025-01-01"}]
+	st.mu.Unlock()
+	if oldStillThere {
+		t.Fatal("startup prune did not remove row older than 90 days")
+	}
 }

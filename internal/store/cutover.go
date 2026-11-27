@@ -775,6 +775,7 @@ type legacySnapshot struct {
 	lenses        []legacyLens
 	lensSeq       int64
 	providers     []legacyProvider
+	providerUsage []ProviderUsageDelta
 	hasAI         bool
 	aiSettings    legacyAISettings
 	aiPlainAPIKey string
@@ -1193,6 +1194,33 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 		rows.Close()
 	}
 
+	if hasTable("provider_usage_daily") && len(snap.providers) > 0 {
+		provIDs := make(map[int64]struct{}, len(snap.providers))
+		for _, p := range snap.providers {
+			provIDs[p.ID] = struct{}{}
+		}
+		rows, err := db.QueryContext(ctx,
+			`SELECT instance_id, day, requests, errors, rate_limited, auth_errors, fallback_used, latency_sum_ms, latency_count FROM provider_usage_daily ORDER BY instance_id, day`)
+		if err != nil {
+			return nil, fmt.Errorf("read legacy provider_usage_daily: %w", err)
+		}
+		for rows.Next() {
+			var d ProviderUsageDelta
+			if err := rows.Scan(&d.InstanceID, &d.Day, &d.Requests, &d.Errors, &d.RateLimited, &d.AuthErrors, &d.FallbackUsed, &d.LatencySumMs, &d.LatencyCount); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan legacy provider_usage_daily: %w", err)
+			}
+			if _, exists := provIDs[d.InstanceID]; exists {
+				snap.providerUsage = append(snap.providerUsage, d)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
 	// Note: legacy favicons table is intentionally excluded (key mode uses transient memory cache).
 	return snap, nil
 }
@@ -1381,6 +1409,12 @@ func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacy
 			p.ID, p.Type, p.Enabled, p.Position, ct, p.CreatedAt, p.UpdatedAt); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate provider %d: %w", p.ID, err)
+		}
+	}
+	if len(snap.providerUsage) > 0 {
+		if err := st.FlushProviderUsage(ctx, snap.providerUsage); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate provider usage: %w", err)
 		}
 	}
 
@@ -1598,6 +1632,25 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 		if !ok || got.Type != want.Type || got.Name != want.Name || got.UseMode != want.UseMode || got.Enabled != want.Enabled || got.Position != want.Position ||
 			!jsonEqual(got.Config, want.Config) || !jsonEqual(got.Secrets, want.Secrets) {
 			return fmt.Errorf("provider %d value mismatch after encryption", want.ID)
+		}
+	}
+	if len(snap.providerUsage) > 0 {
+		gotUsage, err := st.ProviderUsageSince(ctx, "")
+		if err != nil || len(gotUsage) != len(snap.providerUsage) {
+			return fmt.Errorf("provider usage count mismatch: got %d want %d (%v)", len(gotUsage), len(snap.providerUsage), err)
+		}
+		type key struct {
+			id  int64
+			day string
+		}
+		usageByKey := make(map[key]ProviderUsageDelta, len(gotUsage))
+		for _, d := range gotUsage {
+			usageByKey[key{d.InstanceID, d.Day}] = d
+		}
+		for _, want := range snap.providerUsage {
+			if got, ok := usageByKey[key{want.InstanceID, want.Day}]; !ok || got != want {
+				return fmt.Errorf("provider usage (%d, %s) mismatch after cutover", want.InstanceID, want.Day)
+			}
 		}
 	}
 

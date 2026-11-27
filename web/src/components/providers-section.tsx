@@ -21,6 +21,7 @@ import type {
   ProviderState,
   ProviderTestResult,
   ProviderType,
+  ProviderUsageStats,
   ProviderUseMode,
 } from "../gen/api";
 import { invalidateResults } from "../lib/ai";
@@ -350,6 +351,7 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
             : p.status.state === "degraded"
               ? "text-warn"
               : "text-muted";
+        const usageLine = formatUsageLine(p.usage);
         const statusParts = [
           p.status.latencyMs ? `${p.status.latencyMs} ms` : "",
           p.status.checkedAt ? `Checked ${formatPublished(p.status.checkedAt)}` : "",
@@ -358,7 +360,7 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
         const statusLine =
           statusParts.length > 0
             ? statusParts.join(" · ")
-            : fallback && p.enabled && p.status.state === "unknown"
+            : fallback && p.enabled && p.status.state === "unknown" && !usageLine
               ? "Not needed yet"
               : "";
         const pendingDisable = confirmDisable?.id === p.id ? confirmDisable.impact : null;
@@ -366,7 +368,7 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
         return (
           <div key={p.id} className="py-3">
             <div className="flex flex-wrap items-center gap-3">
-              <StatusDot state={p.status.state} fallback={fallback} />
+              <StatusDot state={p.status.state} fallback={fallback} hasUsage={Boolean(usageLine)} />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="min-w-0 truncate font-medium text-fg">{p.name}</span>
@@ -446,6 +448,13 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
 
             {statusLine && (
               <p className={`mt-1 pl-8 text-[0.75rem] break-words ${statusTone}`}>{statusLine}</p>
+            )}
+            {usageLine && (
+              <p
+                className={`${statusLine ? "mt-0.5" : "mt-1"} pl-8 text-[0.75rem] text-muted tabular-nums`}
+              >
+                {usageLine}
+              </p>
             )}
 
             {pendingDisable && (
@@ -547,6 +556,18 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
   );
 }
 
+function formatUsageLine(usage?: ProviderUsageStats): string {
+  const w = usage?.days30;
+  if (!w || w.requests <= 0) return "";
+  const fmt = (n: number) => n.toLocaleString();
+  const parts = [
+    `${fmt(w.requests)} ${w.requests === 1 ? "request" : "requests"}`,
+    w.errors > 0 ? `${fmt(w.errors)} ${w.errors === 1 ? "error" : "errors"}` : "",
+    w.avgLatencyMs ? `${fmt(w.avgLatencyMs)} ms avg` : "",
+  ].filter(Boolean);
+  return `${parts.join(" · ")} (30 days)`;
+}
+
 function rowSubtitle(p: ProviderInstance): { text: string; mono?: boolean; tone?: "warn" } | null {
   if (p.secretError) {
     return { text: "Key unreadable — enter it again", tone: "warn" };
@@ -563,9 +584,24 @@ function rowSubtitle(p: ProviderInstance): { text: string; mono?: boolean; tone?
   return null;
 }
 
-function StatusDot({ state, fallback }: { state: ProviderState; fallback: boolean }) {
+function StatusDot({
+  state,
+  fallback,
+  hasUsage,
+}: {
+  state: ProviderState;
+  fallback: boolean;
+  hasUsage: boolean;
+}) {
   const base = STATE_STYLE[state] ?? STATE_STYLE.unknown;
-  const label = state === "unknown" && fallback ? "Not needed yet" : base.label;
+  const label =
+    state === "unknown"
+      ? hasUsage
+        ? "No searches since restart"
+        : fallback
+          ? "Not needed yet"
+          : base.label
+      : base.label;
   return (
     <span title={label} className="grid size-5 shrink-0 place-items-center">
       <span aria-hidden className={`size-2.5 rounded-full ${base.dot}`} />
