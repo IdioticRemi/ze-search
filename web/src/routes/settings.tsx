@@ -465,13 +465,13 @@ function SearchSection() {
       />
       <Switch
         label="Show places for local searches"
-        description="Searches that look local (a shop type and a town, an address, “near me”) are also sent to OpenStreetMap services through your SearXNG."
+        description="Searches that look local (a shop type and a town, an address, “near me”) are also sent to OpenStreetMap services through SearXNG (when SearXNG is enabled)."
         checked={prefs.placesInWeb}
         onChange={(v) => update({ placesInWeb: v })}
       />
       <Switch
         label="Search suggestions"
-        description="Unfinished queries are sent to your SearXNG autocomplete backend while you type."
+        description="Unfinished queries are sent to SearXNG autocomplete while you type (when SearXNG is enabled)."
         checked={prefs.suggestions}
         onChange={(v) => update({ suggestions: v })}
       />

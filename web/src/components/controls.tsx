@@ -1,5 +1,5 @@
 import { Select } from "./select";
-import { useId, type ReactNode } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 
 /** Accessible on/off switch (button role="switch"). */
 export function Switch({
@@ -34,27 +34,33 @@ export function Switch({
 }
 
 export function SwitchButton({
+  ref,
   id,
   checked,
+  disabled,
   onChange,
   label,
   className = "",
 }: {
+  ref?: Ref<HTMLButtonElement>;
   id?: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (v: boolean) => void;
   label: string;
   className?: string;
 }) {
   return (
     <button
+      ref={ref}
       id={id}
       type="button"
       role="switch"
       aria-label={label}
       aria-checked={checked}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors pointer-coarse:before:absolute pointer-coarse:before:-inset-x-0.5 pointer-coarse:before:-inset-y-2.5 ${checked ? "bg-fg" : "bg-muted"} ${className}`}
+      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:-inset-x-0.5 pointer-coarse:before:-inset-y-2.5 ${checked ? "bg-fg" : "bg-muted"} ${className}`}
     >
       <span
         aria-hidden

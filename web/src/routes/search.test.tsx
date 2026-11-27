@@ -3891,3 +3891,115 @@ test("omitted News searches distinguish all-excluded, normal empty, and upstream
   expect(container.textContent).toContain("Excluding paper.be");
   expect(container.textContent).not.toContain("No results for");
 });
+
+test("multi-provider source disclosure, quiet attribution footer, and SearXNG engine disambiguation", async () => {
+  mocks.params = { q: "rust web" };
+  await render();
+  await act(async () => {
+    qc.setQueryData(searchQuery(mocks.params).queryKey, {
+      query: "rust web",
+      results: [
+        {
+          id: "single",
+          kind: "web",
+          title: "Single source",
+          url: "https://single.example/",
+          host: "single.example",
+          displayUrl: "single.example",
+          snippet: "Only SearXNG google",
+          sources: [{ provider: "searxng", engines: ["google"] }],
+        },
+        {
+          id: "searx-multi",
+          kind: "web",
+          title: "Two SearXNG engines",
+          url: "https://searx.example/",
+          host: "searx.example",
+          displayUrl: "searx.example",
+          snippet: "Google and DuckDuckGo",
+          sources: [{ provider: "searxng", engines: ["google", "duckduckgo"] }],
+        },
+        {
+          id: "mixed",
+          kind: "web",
+          title: "Mixed providers",
+          url: "https://mixed.example/",
+          host: "mixed.example",
+          displayUrl: "mixed.example",
+          snippet: "SearXNG and Mojeek",
+          sources: [{ provider: "searxng", engines: ["google", "bing"] }, { provider: "mojeek" }],
+        },
+        {
+          id: "brave-only",
+          kind: "web",
+          title: "From Brave",
+          url: "https://brave.example/",
+          host: "brave.example",
+          displayUrl: "brave.example",
+          snippet: "Brave snippet",
+          sources: [{ provider: "brave" }],
+        },
+      ],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      degraded: [{ provider: "searxng", engine: "brave", reason: "Suspended: too many requests" }],
+      hidden: 0,
+      tookMs: 12,
+    });
+  });
+
+  const articles = [...container.querySelectorAll("article[data-result]")];
+  expect(articles).toHaveLength(4);
+
+  // Single-provider single-engine result has no source button.
+  expect(articles[0].textContent).not.toContain("sources");
+  expect(articles[3].textContent).not.toContain("sources");
+
+  // Single provider with 2 engines keeps concise engine list without repeating "SearXNG".
+  const searxBtn = [...articles[1].querySelectorAll("button")].find(
+    (b) => b.textContent === "2 sources",
+  )!;
+  await act(async () => searxBtn.click());
+  expect(articles[1].textContent).toContain("via google · duckduckgo");
+  expect(articles[1].textContent).not.toContain("via SearXNG");
+
+  // Multi-provider result groups engines under provider display names.
+  const mixedBtn = [...articles[2].querySelectorAll("button")].find(
+    (b) => b.textContent === "3 sources",
+  )!;
+  await act(async () => mixedBtn.click());
+  expect(articles[2].textContent).toContain("via SearXNG (google, bing) · Mojeek");
+
+  // Quiet attribution footer appears once when Brave results are visible.
+  expect(container.textContent).toContain("Web results include Brave Search.");
+
+  // Degraded SearXNG engine colliding with a provider name is disambiguated.
+  expect(container.textContent).toContain("SearXNG › brave (suspended: too many requests)");
+
+  // Removing Brave/Marginalia results hides the attribution footer.
+  await act(async () => {
+    qc.setQueryData(searchQuery(mocks.params).queryKey, {
+      query: "rust web",
+      results: [
+        {
+          id: "mojeek-only",
+          kind: "web",
+          title: "From Mojeek",
+          url: "https://mojeek.example/",
+          host: "mojeek.example",
+          displayUrl: "mojeek.example",
+          snippet: "Mojeek snippet",
+          sources: [{ provider: "mojeek" }],
+        },
+      ],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      degraded: [],
+      hidden: 0,
+      tookMs: 8,
+    });
+  });
+  expect(container.textContent).not.toContain("Web results include");
+});
