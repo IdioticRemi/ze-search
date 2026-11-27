@@ -1,8 +1,9 @@
-import { categoryLabel, mapLinks } from "../lib/map-links";
+import { categoryLabel, hasCoordinates, mapLinks } from "../lib/map-links";
 import { formatDistance } from "../lib/distance";
 import { Menu } from "@base-ui/react/menu";
 import { Link } from "@tanstack/react-router";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { DirectionsQrDialog } from "./directions-qr";
 import type { PlaceInfo, Result } from "../gen/api";
 import { isAndroid, useMapsTarget, type MapsTarget } from "../lib/device";
 import type { SearchLanguage } from "../lib/languages";
@@ -44,6 +45,8 @@ const TARGETS: { id: MapsTarget; label: string }[] = [
 export function PlaceActions({ result, newTab }: { result: Result; newTab: boolean }) {
   const target = useMapsTarget();
   const [copy, setCopy] = useState("");
+  const [qrOpen, setQrOpen] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
   const place = result.place!;
   const links = mapLinks(result.title, place);
   const cls =
@@ -69,7 +72,9 @@ export function PlaceActions({ result, newTab }: { result: Result; newTab: boole
           </a>
         )}
         <Menu.Root>
-          <Menu.Trigger className={cls}>Open in…</Menu.Trigger>
+          <Menu.Trigger ref={menuTrigger} className={cls}>
+            Open in…
+          </Menu.Trigger>
           <Menu.Portal>
             <Menu.Positioner sideOffset={4} align="end" className="z-50 outline-none">
               <Menu.Popup className="max-w-[calc(100vw-2rem)] rounded-xl border border-line-strong bg-surface p-1 text-fg shadow-[var(--ze-shadow-lg)] outline-none">
@@ -83,6 +88,14 @@ export function PlaceActions({ result, newTab }: { result: Result; newTab: boole
                       {t.label}
                     </Menu.Item>
                   ),
+                )}
+                {hasCoordinates(place) && (
+                  <Menu.Item
+                    className="flex min-h-11 cursor-pointer items-center rounded-lg px-3 text-sm data-highlighted:bg-hover"
+                    onClick={() => setQrOpen(true)}
+                  >
+                    Show directions QR
+                  </Menu.Item>
                 )}
                 <Menu.Item
                   className="flex min-h-11 cursor-pointer items-center rounded-lg px-3 text-sm data-highlighted:bg-hover"
@@ -105,6 +118,15 @@ export function PlaceActions({ result, newTab }: { result: Result; newTab: boole
         <p role="status" className="text-xs text-muted">
           {copy}
         </p>
+      )}
+      {qrOpen && (
+        <DirectionsQrDialog
+          name={result.title}
+          url={links.directions}
+          newTab={newTab}
+          returnFocus={menuTrigger}
+          onClose={() => setQrOpen(false)}
+        />
       )}
     </>
   );

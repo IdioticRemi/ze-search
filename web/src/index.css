@@ -33,6 +33,8 @@
   --color-danger: var(--ze-danger);
   --color-warn: var(--ze-warn);
   --color-ok: var(--ze-ok);
+  --color-qr-light: var(--ze-qr-light);
+  --color-qr-dark: var(--ze-qr-dark);
 }
 
 /* Tokens agreed in design review: cool-neutral greys, vermilion brand accent
@@ -58,6 +60,9 @@
   --ze-shadow-sm: 0 1px 2px oklch(0.2 0.01 260 / 0.05);
   --ze-shadow-lg: 0 12px 32px -14px oklch(0.2 0.01 260 / 0.25);
   --ze-result-gap: 1.75rem;
+  /* Same in every theme: scanners need dark modules on a light field. */
+  --ze-qr-light: oklch(1 0 0);
+  --ze-qr-dark: oklch(0 0 0);
   color-scheme: light;
 }
 
