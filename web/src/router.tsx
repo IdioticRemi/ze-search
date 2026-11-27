@@ -3,6 +3,7 @@ import { RootLayout } from "./components/root-layout";
 import { isSearchLanguage, type SearchLanguage } from "./lib/languages";
 import { parseOmitParam } from "./lib/omit";
 import { isVerticalId, supportsOmit, type VerticalId } from "./lib/verticals";
+import { parseOpenAt } from "./lib/opening-hours";
 import { AccessPage } from "./routes/access";
 import { ClaimPage } from "./routes/claim";
 import { HomePage } from "./routes/home";
@@ -35,6 +36,8 @@ export type SearchRouteParams = {
   /** Image viewer: the open image's id and the cursor of the page it came from. */
   img?: string;
   ip?: string;
+  /** Maps only: `YYYY-MM-DDTHH:mm` wall-clock time at the venue. Never in the provider query or cache key. */
+  openAt?: string;
 };
 
 const TIME_RANGES = new Set(["day", "week", "month", "year"]);
@@ -47,6 +50,7 @@ export const searchRoute = createRoute({
     const time = str(raw.time);
     const lang = str(raw.lang);
     const type = isVerticalId(raw.type) && raw.type !== "web" ? raw.type : undefined;
+    const openAt = str(raw.openAt);
     return {
       q: (str(raw.q) ?? "").slice(0, 512),
       page: str(raw.page) || undefined,
@@ -58,6 +62,7 @@ export const searchRoute = createRoute({
       type,
       img: str(raw.img) || undefined,
       ip: str(raw.ip) || undefined,
+      openAt: raw.type === "maps" && parseOpenAt(openAt) ? openAt : undefined,
     };
   },
   component: SearchPage,

@@ -1,7 +1,9 @@
+import type { Result } from "../gen/api";
+
 type Range = readonly [number, number];
 type Week = Range[][];
 const DAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-const LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+export const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** Deliberately strict: a partial parse would make a false open/closed claim. */
 export function parseOpeningHours(raw: string): Week | null {
@@ -58,8 +60,74 @@ export function parseOpeningHours(raw: string): Week | null {
   return understood ? week : null;
 }
 
-const clock = (minutes: number) =>
+export const clock = (minutes: number) =>
   `${String(Math.floor(minutes / 60) % 24).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+
+/** A wall-clock date and time at the venue, deliberately without a time zone. */
+export type OpenAt = { year: number; month: number; day: number; weekday: number; minute: number };
+
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/** Parses `YYYY-MM-DDTHH:mm`; anything else, or a date that doesn't exist, is null. */
+export function parseOpenAt(value: string | undefined): OpenAt | null {
+  const match = value ? /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value) : null;
+  if (!match) return null;
+  const [year, month, day, hour, minute] = match.slice(1).map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = month === 2 && leap ? 29 : MONTH_DAYS[month - 1];
+  if (year < 1 || !days || day < 1 || day > days || hour > 23 || minute > 59) return null;
+  // Sakamoto's method: no Date, so the device time zone can never shift the weekday.
+  const y = month < 3 ? year - 1 : year;
+  const weekday =
+    (y +
+      Math.floor(y / 4) -
+      Math.floor(y / 100) +
+      Math.floor(y / 400) +
+      [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][month - 1] +
+      day) %
+    7;
+  return { year, month, day, weekday, minute: hour * 60 + minute };
+}
+
+function merged(ranges: Range[]): Range[] {
+  const out: [number, number][] = [];
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
+    const last = out.at(-1);
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+export type HoursAt = { status: "open" | "closed" | "unknown"; text?: string };
+
+/**
+ * Compares listed weekly hours with a wall-clock weekday and minute at the
+ * venue. Public-holiday rules make the answer date-dependent, so they are
+ * unknown rather than guessed.
+ */
+export function hoursAt(raw: string | undefined, at: OpenAt): HoursAt {
+  const week = raw ? parseOpeningHours(raw) : null;
+  if (!week || raw!.split(";").some((rule) => /^PH\b/.test(rule.trim())))
+    return { status: "unknown" };
+  const day = at.weekday;
+  const ranges = merged(week[day]);
+  const open = ranges.some(([a, b]) => a <= at.minute && at.minute < b);
+  // A span ending at midnight continues into the next day's first span, but only
+  // an end before the start reads as overnight ("18:00–02:00"); otherwise say 24:00.
+  const spill = merged(week[(day + 1) % 7]).find(([a, b]) => a === 0 && b < 1440);
+  const text = !ranges.length
+    ? `${DAY_LABELS[day]} closed`
+    : ranges.length === 1 && ranges[0][0] === 0 && ranges[0][1] === 1440
+      ? `${DAY_LABELS[day]} open 24 hours`
+      : `${DAY_LABELS[day]} ${ranges
+          .map(
+            ([a, b]) =>
+              `${clock(a)}–${b < 1440 ? clock(b) : spill && spill[1] < a ? clock(spill[1]) : "24:00"}`,
+          )
+          .join(", ")}`;
+  return { status: open ? "open" : "closed", text };
+}
 
 export type Hours = { text: string; status?: "Open" | "Closed" };
 
@@ -85,8 +153,8 @@ export function openingHours(
   if (!honest)
     return {
       text: today.length
-        ? `${LABELS[day]} ${today.map(([a, b]) => `${clock(a)}–${b === 1440 ? "24:00" : clock(b)}`).join(", ")}`
-        : `${LABELS[day]} closed`,
+        ? `${DAY_LABELS[day]} ${today.map(([a, b]) => `${clock(a)}–${b === 1440 ? "24:00" : clock(b)}`).join(", ")}`
+        : `${DAY_LABELS[day]} closed`,
     };
   if (raw === "24/7") return { text: "Open 24 hours", status: "Open" };
   const intervals: [number, number][] = [];
@@ -111,9 +179,30 @@ export function openingHours(
   if (next) {
     const delta = Math.floor(next[0] / 1440);
     return {
-      text: `Closed · opens ${delta === 0 ? "" : LABELS[(day + delta) % 7] + " "}${clock(next[0])}`,
+      text: `Closed · opens ${delta === 0 ? "" : DAY_LABELS[(day + delta) % 7] + " "}${clock(next[0])}`,
       status: "Closed",
     };
   }
   return { text: "Closed today", status: "Closed" };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export function openAtLabel(at: OpenAt, thisYear: number) {
+  const year = at.year === thisYear ? "" : ` ${at.year}`;
+  return `${DAY_LABELS[at.weekday]} ${at.day} ${MONTHS[at.month - 1]}${year}, ${clock(at.minute)}`;
+}
+
+export type OpenAtGroups = { open: Result[]; unknown: Result[]; closed: number };
+
+/** Splits places by their listed hours at `at`, keeping the original order in each group. */
+export function groupOpenAt(results: Result[], at: OpenAt): OpenAtGroups {
+  const groups: OpenAtGroups = { open: [], unknown: [], closed: 0 };
+  for (const r of results) {
+    if (!r.place) continue;
+    const status = hoursAt(r.place.openingHours, at).status;
+    if (status === "closed") groups.closed++;
+    else groups[status].push(r);
+  }
+  return groups;
 }

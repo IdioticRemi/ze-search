@@ -3,6 +3,8 @@ import { useWebPlaces } from "../lib/web-places";
 import { localIntent } from "../lib/places";
 import { verticalsQuery } from "../lib/available-verticals";
 import { HomeAreaHint, PlaceItem, PlacesEmpty } from "../components/places";
+import { OpenAtPicker, OpenAtPlaces } from "../components/open-at";
+import { groupOpenAt, parseOpenAt } from "../lib/opening-hours";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { useHiddenTabs } from "../lib/device";
 import { VERTICALS, supportsLens, supportsOmit, type VerticalId } from "../lib/verticals";
@@ -274,6 +276,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   );
   // Keep the displayed infobox and its disclosure stable during background refreshes.
   const hasData = !!data && !isPlaceholderData;
+  const openAtTrigger = useRef<HTMLButtonElement>(null);
   const [info, setInfo] = useState({
     key: decisionKey,
     loaded: hasData,
@@ -362,6 +365,12 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   if (!q.trim()) return null;
 
   const stale = isFetching && isPlaceholderData;
+  // Only regroups loaded places: openAt is never part of the API request or its cache key.
+  // Placeholder rows can be another vertical's, so never group them or offer the picker on them.
+  const openAt = maps ? parseOpenAt(params.openAt) : null;
+  const openGroups = openAt && hasData ? groupOpenAt(data.results, openAt) : null;
+  const setOpenAt = (value: string | undefined) =>
+    void navigate({ to: "/search", search: { q, type, lang, openAt: value } });
   const errMsg =
     error instanceof ApiError
       ? error.message
@@ -423,6 +432,9 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 }
               />
             )}
+            {maps && (openAt || (hasData && data.results.length > 0)) && (
+              <OpenAtPicker value={params.openAt} onChange={setOpenAt} triggerRef={openAtTrigger} />
+            )}
             <Select<typeof DEFAULT_LANGUAGE_VALUE | SearchLanguage>
               label="Results language"
               value={lang ?? DEFAULT_LANGUAGE_VALUE}
@@ -448,6 +460,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                     lens,
                     lang: value === DEFAULT_LANGUAGE_VALUE ? undefined : value,
                     omit,
+                    openAt: params.openAt,
                   },
                 })
               }
@@ -566,7 +579,13 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
           ) : (
             <>
               <p className="sr-only" role="status" aria-live="polite">
-                {isPending ? "Searching…" : data ? `${data.results.length} results` : ""}
+                {isPending
+                  ? "Searching…"
+                  : openGroups && data?.results.length
+                    ? `${openGroups.open.length} open, ${openGroups.unknown.length} with unknown hours, ${openGroups.closed} closed hidden`
+                    : data
+                      ? `${data.results.length} results`
+                      : ""}
               </p>
 
               {instant && (
@@ -701,6 +720,17 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                           onEditQuery={editQuery}
                         />
                       )
+                    ) : openGroups && openAt ? (
+                      <OpenAtPlaces
+                        groups={openGroups}
+                        at={openAt}
+                        newTab={prefs.openInNewTab}
+                        onClear={() => {
+                          // The clear button unmounts; keep keyboard focus on the persistent trigger.
+                          openAtTrigger.current?.focus();
+                          setOpenAt(undefined);
+                        }}
+                      />
                     ) : (
                       data.results.map((r) =>
                         r.kind === "place" && r.place ? (

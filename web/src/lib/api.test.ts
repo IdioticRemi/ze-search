@@ -200,3 +200,25 @@ test("searchRoute validateSearch accepts supported language and omit filters and
     expect(parse({ q: "story", type: "news", omit: bad }).omit).toBeUndefined();
   }
 });
+
+test("searchRoute keeps a valid openAt on Maps only, and a reload still uses the boot request", async () => {
+  const parse = searchRoute.options.validateSearch as (s: Record<string, unknown>) => {
+    openAt?: string;
+  };
+  expect(parse({ q: "pharmacy", type: "maps", openAt: "2028-02-29T19:30" }).openAt).toBe(
+    "2028-02-29T19:30",
+  );
+  expect(parse({ q: "pharmacy", openAt: "2026-11-16T19:30" }).openAt).toBeUndefined();
+  expect(parse({ q: "pharmacy", type: "news", openAt: "2026-11-16T19:30" }).openAt).toBeUndefined();
+  for (const bad of ["2026-02-29T19:30", "2026-11-16T19:30Z", "2026-11-16", ["2026-11-16T19:30"]]) {
+    expect(parse({ q: "pharmacy", type: "maps", openAt: bad }).openAt).toBeUndefined();
+  }
+  const fetch = vi.fn(async () => Response.json({ query: "network" }));
+  vi.stubGlobal("fetch", fetch);
+  window.__zeBoot = {
+    search: "?q=pharmacy&type=maps&openAt=2026-11-16T19%3A30",
+    res: Promise.resolve(Response.json({ query: "boot" })),
+  };
+  expect((await fetchSearch({ q: "pharmacy", type: "maps" })).query).toBe("boot");
+  expect(fetch).not.toHaveBeenCalled();
+});

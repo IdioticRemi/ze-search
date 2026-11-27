@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { Result } from "../gen/api";
 import { setMapsTarget } from "../lib/device";
 import { hasCoordinates, mapLinks } from "../lib/map-links";
+import { OpenAtPicker } from "./open-at";
 import { PlacesCard } from "./places-card";
 import { HoursLine, PlaceItem } from "./places";
 
@@ -327,6 +328,65 @@ test.each([
   [3, Number.POSITIVE_INFINITY, false],
 ])("hasCoordinates(%s, %s) is %s", (lat, lon, ok) => {
   expect(hasCoordinates({ lat, lon })).toBe(ok);
+});
+
+test("Open at picker prefills the device clock, applies on Apply and discards on Esc", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 10, 16, 9, 5));
+  const onChange = vi.fn();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const draw = (value?: string) =>
+    act(async () => root.render(<OpenAtPicker value={value} onChange={onChange} />));
+  const trigger = () => host.querySelector("button")!;
+  const date = () => document.querySelector<HTMLInputElement>('input[type="date"]');
+  const button = (label: string) =>
+    [...document.querySelectorAll("button")].find((b) => b.textContent === label);
+  try {
+    await draw();
+    expect(trigger().textContent).toBe("Open at…");
+    await act(async () => trigger().click());
+    expect(date()?.value).toBe("2026-11-16");
+    expect(document.body.textContent).toContain("Use the date and local time at the place.");
+    expect(document.querySelector('[aria-label="Hour"]')?.textContent).toContain("09");
+    expect(document.querySelector('[aria-label="Minute"]')?.textContent).toContain("05");
+    expect(button("Clear")).toBeUndefined();
+    await act(async () => button("Apply")!.click());
+    expect(onChange).toHaveBeenLastCalledWith("2026-11-16T09:05");
+
+    await draw("2028-02-29T19:30");
+    expect(trigger().textContent).toBe("Open Tue 29 Feb 2028, 19:30");
+    await act(async () => trigger().click());
+    expect(date()?.value).toBe("2028-02-29");
+    await act(async () => {
+      const input = date()!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "2028-03-01",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(date()?.value).toBe("2028-03-01");
+    await act(async () =>
+      date()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    );
+    await act(async () => trigger().click());
+    expect(date()?.value).toBe("2028-02-29");
+    // Back changes the applied value under the open form: close instead of keeping the old draft.
+    await draw("2028-02-29T20:00");
+    expect(date()).toBeNull();
+    await act(async () => trigger().click());
+    expect(document.querySelector('[aria-label="Hour"]')?.textContent).toContain("20");
+    await act(async () => button("Clear")!.click());
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    expect(onChange).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });
 
 test.each([

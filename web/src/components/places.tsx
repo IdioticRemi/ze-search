@@ -136,16 +136,23 @@ export function PlaceItem({
   result,
   newTab,
   compact = false,
+  hours,
+  nested = false,
 }: {
   result: Result;
   newTab: boolean;
   compact?: boolean;
+  /** Under a section heading, so the title is one level lower. */
+  nested?: boolean;
+  /** Replaces the live open/closed line, e.g. with a chosen day's hours. */
+  hours?: string;
 }) {
   const target = useMapsTarget();
   const place = result.place!;
+  const Title = nested ? "h3" : "h2";
   return (
     <article data-result={compact ? undefined : ""} className="min-w-0 py-2.5">
-      <h2 className="truncate text-lg font-medium sm:text-xl">
+      <Title className="truncate text-lg font-medium sm:text-xl">
         <a
           data-result-link={compact ? undefined : ""}
           href={mapLinks(result.title, place)[target]}
@@ -154,7 +161,7 @@ export function PlaceItem({
         >
           {result.title}
         </a>
-      </h2>
+      </Title>
       <p className="truncate text-[0.8125rem] leading-[1.125rem] text-muted">
         {[
           categoryLabel(place.category),
@@ -164,7 +171,11 @@ export function PlaceItem({
           .filter(Boolean)
           .join(" · ")}
       </p>
-      <HoursLine place={place} />
+      {hours === undefined ? (
+        <HoursLine place={place} />
+      ) : (
+        hours && <p className="truncate text-sm text-muted">{hours}</p>
+      )}
       <PlaceActions result={result} newTab={newTab} />
     </article>
   );
