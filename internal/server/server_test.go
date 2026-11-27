@@ -36,6 +36,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"
+	"github.com/IdioticRemi/ze-search/internal/secrets"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
@@ -205,7 +206,7 @@ func newTestServerFull(t *testing.T, rg rates.Getter, pg paywall.Getter) (http.H
 	}
 	images := imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{})
 	pw := paywall.New(pg, time.Now)
-	srv, err := New(cfg, st, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), pages.New(fakePages{}), pw, assets)
+	srv, err := New(cfg, st, nil, search.NewService([]provider.Instance{{ID: 1, Name: "fake", Provider: fp}}), favicon.NewService(st), aiSvc, images, rates.New(st, rg, time.Now), pages.New(fakePages{}), pw, assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -765,13 +766,21 @@ func TestSuggestAndOpenSearch(t *testing.T) {
 
 func init() {
 	provider.Register(api.ProviderType{Type: "fake", Name: "Fake", Verticals: []string{"web"}},
-		func(cfg, _ json.RawMessage) (provider.Provider, error) {
+		func(cfg, sec json.RawMessage) (provider.Provider, error) {
 			var c struct {
-				Fail bool `json:"fail"`
+				Fail       bool `json:"fail"`
+				RequireKey bool `json:"requireKey"`
 			}
 			json.Unmarshal(cfg, &c)
 			if c.Fail {
 				return nil, errors.New("bad config")
+			}
+			var s struct {
+				APIKey string `json:"apiKey"`
+			}
+			json.Unmarshal(sec, &s)
+			if c.RequireKey && s.APIKey == "" {
+				return nil, errors.New("api key required")
 			}
 			return &fakeProvider{}, nil
 		})
@@ -836,6 +845,195 @@ func TestProviderCRUD(t *testing.T) {
 	}
 	if w := do(h, "DELETE", "/api/providers/"+strconv.FormatInt(id, 10), "", sameOriginHdr); w.Code != 200 {
 		t.Errorf("delete: %d", w.Code)
+	}
+}
+
+func newTestServerWithBox(t *testing.T, st *store.Store, box *secrets.Box) http.Handler {
+	t.Helper()
+	pub, _ := url.Parse("https://search.test")
+	cfg := &config.Config{PublicURL: pub, Auth: config.AuthNone}
+	assets := fstest.MapFS{
+		"index.html": {Data: []byte(`<html><head><script id="ze-boot">` + bootJS + `</script></head></html>`)},
+	}
+	aiSvc, err := ai.NewService(context.Background(), st, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instances, err := LoadInstances(context.Background(), st, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := imgproxy.New([]byte(strings.Repeat("k", 32)), fakeImages{}, fakeImages{})
+	srv, err := New(cfg, st, box, search.NewService(instances), favicon.NewService(st), aiSvc, images, rates.New(st, &fakeRates{}, time.Now), pages.New(fakePages{}), paywall.New(&fakePaywallFetcher{}, time.Now), assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv.Handler()
+}
+
+func TestProviderSecretsSealingAndUseMode(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	// 1. Without ZE_SECRET_KEY (box == nil): keyless works, non-empty secrets refused.
+	hNoKey := newTestServerWithBox(t, st, nil)
+	w := do(hNoKey, "GET", "/api/providers", "", nil)
+	var list api.ProvidersResponse
+	json.Unmarshal(w.Body.Bytes(), &list)
+	if w.Code != 200 || list.EncryptionAvailable {
+		t.Fatalf("no-key list = %d %+v", w.Code, list)
+	}
+	if w := do(hNoKey, "POST", "/api/providers", `{"type":"fake","name":"Keyless","enabled":true,"config":{},"secrets":{}}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("keyless create without box: %d %s", w.Code, w.Body)
+	}
+	if w := do(hNoKey, "POST", "/api/providers", `{"type":"fake","name":"Keyed","enabled":true,"config":{"requireKey":true},"secrets":{"apiKey":"sk-secret-1"}}`, sameOriginHdr); w.Code != 400 || !strings.Contains(w.Body.String(), `"no_secret_key"`) {
+		t.Fatalf("expected no_secret_key error without box, got %d %s", w.Code, w.Body)
+	}
+	if w := do(hNoKey, "POST", "/api/providers", `{"type":"fake","name":"BadMode","enabled":true,"useMode":"sometimes","config":{}}`, sameOriginHdr); w.Code != 400 {
+		t.Fatalf("invalid useMode accepted: %d %s", w.Code, w.Body)
+	}
+
+	// 2. Legacy plaintext row is readable without a box, then sealed in place when a box starts up.
+	plainID, err := st.CreateProviderInstance(ctx, store.ProviderInstance{
+		Type: "fake", Name: "LegacyPlain", UseMode: api.ProviderUseFallback,
+		Config: json.RawMessage(`{"requireKey":true}`), Secrets: json.RawMessage(`{"apiKey":"legacy-plain-key"}`), Enabled: true, Position: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := LoadInstances(ctx, st, nil); err != nil || len(loaded) != 2 {
+		t.Fatalf("LoadInstances without box failed on legacy plaintext: %+v %v", loaded, err)
+	}
+
+	box1, err := secrets.New("first-secret-key-at-least-16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hBox1 := newTestServerWithBox(t, st, box1)
+	rows, err := st.ProviderInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyRow store.ProviderInstance
+	for _, r := range rows {
+		if r.ID == plainID {
+			legacyRow = r
+		}
+	}
+	if !secrets.IsSealed(string(legacyRow.Secrets)) || strings.Contains(string(legacyRow.Secrets), "legacy-plain-key") {
+		t.Fatalf("legacy plaintext row was not sealed on startup: %q", string(legacyRow.Secrets))
+	}
+
+	// Save-path sealing: a plaintext row inserted after startup is sealed on PUT without secrets.
+	savePlainID, err := st.CreateProviderInstance(ctx, store.ProviderInstance{
+		Type: "fake", Name: "LegacySavePlain", UseMode: api.ProviderUseAlways,
+		Config: json.RawMessage(`{"z":1,"requireKey":true}`), Secrets: json.RawMessage(`{"apiKey":"legacy-save-key"}`), Enabled: true, Position: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := do(hBox1, "PUT", "/api/providers/"+strconv.FormatInt(savePlainID, 10), `{"name":"LegacySavePlain","enabled":true,"config":{"requireKey":true,"z":1}}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("save-path sealing PUT: %d %s", w.Code, w.Body)
+	}
+	rows, _ = st.ProviderInstances(ctx)
+	for _, r := range rows {
+		if r.ID == savePlainID {
+			if !secrets.IsSealed(string(r.Secrets)) || strings.Contains(string(r.Secrets), "legacy-save-key") {
+				t.Fatalf("plaintext row was not sealed on save: %q", string(r.Secrets))
+			}
+		}
+	}
+
+	// 3. Create keyed provider with fallback useMode: stored sealed, never plaintext, never returned.
+	w = do(hBox1, "POST", "/api/providers", `{"type":"fake","name":"Paid","enabled":true,"useMode":"fallback","config":{"requireKey":true},"secrets":{"apiKey":"sk-secret-2"}}`, sameOriginHdr)
+	if w.Code != 200 {
+		t.Fatalf("create keyed: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "sk-secret-2") {
+		t.Fatalf("secret leaked in response: %s", w.Body)
+	}
+	var createdList api.ProvidersResponse
+	json.Unmarshal(w.Body.Bytes(), &createdList)
+	if !createdList.EncryptionAvailable {
+		t.Fatalf("expected encryptionAvailable=true: %+v", createdList)
+	}
+	var paid api.ProviderInstance
+	for _, inst := range createdList.Instances {
+		if inst.Name == "Paid" {
+			paid = inst
+		}
+	}
+	if paid.ID == 0 || !paid.HasSecrets || paid.SecretError != "" || paid.UseMode != api.ProviderUseFallback {
+		t.Fatalf("paid instance = %+v", paid)
+	}
+	rows, _ = st.ProviderInstances(ctx)
+	for _, r := range rows {
+		if r.ID == paid.ID {
+			if !secrets.IsSealed(string(r.Secrets)) || strings.Contains(string(r.Secrets), "sk-secret-2") {
+				t.Fatalf("stored secrets not sealed: %q", string(r.Secrets))
+			}
+		}
+	}
+
+	// Omitting useMode and secrets on PUT preserves both.
+	w = do(hBox1, "PUT", "/api/providers/"+strconv.FormatInt(paid.ID, 10), `{"name":"PaidRenamed","enabled":true,"config":{"requireKey":true}}`, sameOriginHdr)
+	if w.Code != 200 {
+		t.Fatalf("update preserving secrets/useMode: %d %s", w.Code, w.Body)
+	}
+	var updatedList api.ProvidersResponse
+	json.Unmarshal(w.Body.Bytes(), &updatedList)
+	for _, inst := range updatedList.Instances {
+		if inst.ID == paid.ID && (inst.UseMode != api.ProviderUseFallback || !inst.HasSecrets || inst.SecretError != "") {
+			t.Fatalf("preserved instance = %+v", inst)
+		}
+	}
+
+	// 4. Key change surfaces SecretError, skips broken provider on load, rejects enable/test, allows disable & re-entry.
+	box2, err := secrets.New("second-different-secret-key-16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hBox2 := newTestServerWithBox(t, st, box2)
+	w = do(hBox2, "GET", "/api/providers", "", nil)
+	var brokenList api.ProvidersResponse
+	json.Unmarshal(w.Body.Bytes(), &brokenList)
+	var broken api.ProviderInstance
+	for _, inst := range brokenList.Instances {
+		if inst.ID == paid.ID {
+			broken = inst
+		}
+	}
+	if !broken.HasSecrets || broken.SecretError == "" {
+		t.Fatalf("expected secretError after key change: %+v", broken)
+	}
+	if w := do(hBox2, "POST", "/api/providers/test", `{"id":`+strconv.FormatInt(paid.ID, 10)+`,"type":"fake","name":"PaidRenamed","config":{"requireKey":true}}`, sameOriginHdr); !strings.Contains(w.Body.String(), `"ok":false`) {
+		t.Fatalf("test with unreadable stored secret should fail: %s", w.Body)
+	}
+	if w := do(hBox2, "PUT", "/api/providers/"+strconv.FormatInt(paid.ID, 10), `{"name":"PaidRenamed","enabled":true,"config":{"requireKey":true}}`, sameOriginHdr); w.Code != 400 || !strings.Contains(w.Body.String(), `"secret_error"`) {
+		t.Fatalf("enabling with unreadable stored secret should fail: %d %s", w.Code, w.Body)
+	}
+	if w := do(hBox2, "PUT", "/api/providers/"+strconv.FormatInt(paid.ID, 10), `{"name":"PaidRenamed","enabled":false,"config":{"requireKey":true}}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("disabling with unreadable stored secret should succeed: %d %s", w.Code, w.Body)
+	}
+	// Disabling also works when stored config JSON has different key ordering than map-marshaled input.
+	if w := do(hBox2, "PUT", "/api/providers/"+strconv.FormatInt(savePlainID, 10), `{"name":"LegacySavePlain","enabled":false,"config":{"requireKey":true,"z":1}}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("disabling with unsorted stored config keys should succeed: %d %s", w.Code, w.Body)
+	}
+	// Re-entering secrets under box2 clears SecretError.
+	w = do(hBox2, "PUT", "/api/providers/"+strconv.FormatInt(paid.ID, 10), `{"name":"PaidRenamed","enabled":true,"useMode":"always","config":{"requireKey":true},"secrets":{"apiKey":"sk-new-2"}}`, sameOriginHdr)
+	if w.Code != 200 {
+		t.Fatalf("re-entering secret failed: %d %s", w.Code, w.Body)
+	}
+	var recoveredList api.ProvidersResponse
+	json.Unmarshal(w.Body.Bytes(), &recoveredList)
+	for _, inst := range recoveredList.Instances {
+		if inst.ID == paid.ID && (inst.SecretError != "" || !inst.HasSecrets || inst.UseMode != api.ProviderUseAlways) {
+			t.Fatalf("recovered instance = %+v", inst)
+		}
 	}
 }
 

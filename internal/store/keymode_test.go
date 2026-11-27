@@ -145,9 +145,18 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if err := legacy.DeleteLens(ctx, OwnerID, lensDeleted.ID); err != nil {
 			t.Fatal(err)
 		}
+		legacyBox, err := secrets.New(testLegacyKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealedProvSec, err := legacyBox.Seal(secrets.ProviderSecretsPurpose, []byte(`{"apiKey":"canary-sealed-prov-key"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
 		provID, err := legacy.CreateProviderInstance(ctx, ProviderInstance{
 			Type:    "searxng",
 			Name:    canaryProviderName,
+			UseMode: api.ProviderUseAlways,
 			Config:  json.RawMessage(`{"url":"` + canaryProviderURL + `"}`),
 			Secrets: json.RawMessage(`{"token":"canary-prov-sec"}`),
 			Enabled: true,
@@ -155,7 +164,15 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		legacyBox, err := secrets.New(testLegacyKey)
+		sealedProvID, err := legacy.CreateProviderInstance(ctx, ProviderInstance{
+			Type:     "brave",
+			Name:     "CanarySealedProvider",
+			UseMode:  api.ProviderUseFallback,
+			Config:   json.RawMessage(`{}`),
+			Secrets:  json.RawMessage(sealedProvSec),
+			Enabled:  true,
+			Position: 1,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -236,8 +253,11 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 			t.Fatalf("new lens ID=%d reused deleted legacy ID=%d (%v)", lensNew.ID, lensDeleted.ID, err)
 		}
 		gotProvs, err := converted.ProviderInstances(ctx)
-		if err != nil || len(gotProvs) != 1 || gotProvs[0].ID != provID || gotProvs[0].Name != canaryProviderName {
+		if err != nil || len(gotProvs) != 2 || gotProvs[0].ID != provID || gotProvs[0].Name != canaryProviderName || gotProvs[0].UseMode != api.ProviderUseAlways {
 			t.Fatalf("migrated providers=%+v err=%v", gotProvs, err)
+		}
+		if gotProvs[1].ID != sealedProvID || gotProvs[1].UseMode != api.ProviderUseFallback || string(gotProvs[1].Secrets) != `{"apiKey":"canary-sealed-prov-key"}` {
+			t.Fatalf("migrated sealed provider=%+v", gotProvs[1])
 		}
 		var aiCfg legacyAISettings
 		if err := converted.Setting(ctx, "ai", &aiCfg); err != nil {
@@ -264,6 +284,7 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 			canaryHome, canaryRule, canaryTagDomain, canaryBangTrigger, canaryBangURL,
 			canaryLensName, canaryLensDomain, canaryProviderURL, canaryProviderName,
 			canaryAIURL, canaryAIModel, canaryAIKey, canaryFaviconHost, "canary-prov-sec",
+			"canary-sealed-prov-key", sealedProvSec,
 			boot.OwnerClaimToken,
 		})
 
@@ -372,6 +393,52 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		}
 		if fileExists(filepath.Join(dir, dbFilename+"-wal")) || fileExists(filepath.Join(dir, dbFilename+"-shm")) {
 			t.Fatal("failed preflight created WAL/SHM sidecars!")
+		}
+	})
+
+	t.Run("preflight rejects wrong secret for sealed provider even without AI key", func(t *testing.T) {
+		dir := t.TempDir()
+		legacy := open(t, dir)
+		box, err := secrets.New(testLegacyKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealedSec, err := box.Seal(secrets.ProviderSecretsPurpose, []byte(`{"apiKey":"only-provider-secret"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := legacy.CreateProviderInstance(ctx, ProviderInstance{
+			Type: "brave", Name: "SealedOnly", UseMode: api.ProviderUseFallback,
+			Config: json.RawMessage(`{}`), Secrets: json.RawMessage(sealedSec), Enabled: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = legacy.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+		legacy.Close()
+		_ = removeSQLiteSidecars(filepath.Join(dir, dbFilename))
+
+		beforeBytes, err := os.ReadFile(filepath.Join(dir, dbFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey}); !errors.Is(err, ErrWrongSecretKey) {
+			t.Fatalf("wrong secret preflight = %v, want ErrWrongSecretKey", err)
+		}
+		afterBytes, err := os.ReadFile(filepath.Join(dir, dbFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(beforeBytes, afterBytes) {
+			t.Fatal("failed provider-secret preflight modified legacy db")
+		}
+		converted, _, err := OpenKeyMode(ctx, KeyModeOptions{DataDir: dir, SecretKey: testMasterKey, LegacySecretKey: testLegacyKey})
+		if err != nil {
+			t.Fatalf("cutover with legacy secret failed: %v", err)
+		}
+		defer converted.Close()
+		provs, err := converted.ProviderInstances(ctx)
+		if err != nil || len(provs) != 1 || provs[0].UseMode != api.ProviderUseFallback || string(provs[0].Secrets) != `{"apiKey":"only-provider-secret"}` {
+			t.Fatalf("migrated provider = %+v err=%v", provs, err)
 		}
 	})
 

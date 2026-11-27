@@ -121,7 +121,9 @@ API keys are sealed with AES-256-GCM, using a key derived from `ZE_SECRET_KEY`
   local Ollama still work.
 - If the key changes, the UI says the stored key can't be decrypted and asks
   for it again.
-- Provider secrets will move to the same mechanism once a provider needs them.
+- Both AI API keys and `none`-mode provider secrets use this mechanism; empty
+  provider secrets remain `{}` so keyless providers work without
+  `ZE_SECRET_KEY`, and legacy plaintext rows are sealed on startup or save.
 
 ## 2026-11-15: Images vertical
 

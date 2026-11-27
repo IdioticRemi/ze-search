@@ -31,7 +31,7 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateProviderInstance(ctx, ProviderInstance{Type: "searxng", Name: "S", Config: json.RawMessage(`{"url":"https://x"}`), Enabled: true}); err != nil {
+	if _, err := s.CreateProviderInstance(ctx, ProviderInstance{Type: "searxng", Name: "S", UseMode: api.ProviderUseFallback, Config: json.RawMessage(`{"url":"https://x"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	p := DefaultPrefs()
@@ -53,8 +53,8 @@ func TestMigrationsRerunAndDataSurvivesReopen(t *testing.T) {
 	}
 	rows, _ := s.ProviderInstances(ctx)
 	got, _ := s.Prefs(ctx, OwnerID)
-	if len(rows) != 1 || got.SafeSearch != 2 || got.PlacesInWeb || got.HomeArea == nil || *got.HomeArea != *p.HomeArea {
-		t.Fatalf("rows=%d prefs=%+v", len(rows), got)
+	if len(rows) != 1 || rows[0].UseMode != api.ProviderUseFallback || got.SafeSearch != 2 || got.PlacesInWeb || got.HomeArea == nil || *got.HomeArea != *p.HomeArea {
+		t.Fatalf("rows=%+v prefs=%+v", rows, got)
 	}
 	if tags, err := s.DomainTags(ctx, OwnerID); err != nil || len(tags) != 1 || tags[0].Domain != "example.com" {
 		t.Fatalf("tags=%+v err=%v", tags, err)

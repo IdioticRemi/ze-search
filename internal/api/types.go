@@ -386,16 +386,28 @@ type ProviderStatus struct {
 	CheckedAt *time.Time    `json:"checkedAt,omitempty"`
 }
 
+// ProviderUseMode controls when a configured provider instance is queried.
+type ProviderUseMode string
+
+const (
+	ProviderUseAlways   ProviderUseMode = "always"
+	ProviderUseFallback ProviderUseMode = "fallback"
+)
+
 // ProviderInstance is a configured provider. Secrets are never returned.
 type ProviderInstance struct {
-	ID         int64          `json:"id"`
-	Type       string         `json:"type"`
-	Name       string         `json:"name"`
-	Enabled    bool           `json:"enabled"`
-	Position   int            `json:"position"`
-	Config     map[string]any `json:"config"`
-	HasSecrets bool           `json:"hasSecrets"`
-	Status     ProviderStatus `json:"status"`
+	ID         int64           `json:"id"`
+	Type       string          `json:"type"`
+	Name       string          `json:"name"`
+	Enabled    bool            `json:"enabled"`
+	UseMode    ProviderUseMode `json:"useMode"`
+	Position   int             `json:"position"`
+	Config     map[string]any  `json:"config"`
+	HasSecrets bool            `json:"hasSecrets"`
+	// SecretError is set when stored secrets can't be decrypted (e.g. after
+	// ZE_SECRET_KEY changed or was unset); secrets must be re-entered.
+	SecretError string         `json:"secretError,omitempty"`
+	Status      ProviderStatus `json:"status"`
 }
 
 // ProviderInput creates or updates an instance. Omit Secrets to keep the
@@ -404,6 +416,7 @@ type ProviderInput struct {
 	Type    string            `json:"type"`
 	Name    string            `json:"name"`
 	Enabled bool              `json:"enabled"`
+	UseMode ProviderUseMode   `json:"useMode,omitempty"`
 	Config  map[string]any    `json:"config"`
 	Secrets map[string]string `json:"secrets,omitempty"`
 }
@@ -411,6 +424,9 @@ type ProviderInput struct {
 type ProvidersResponse struct {
 	Types     []ProviderType     `json:"types"`
 	Instances []ProviderInstance `json:"instances"`
+	// EncryptionAvailable is false when ZE_AUTH=none and ZE_SECRET_KEY is unset:
+	// provider secrets can't be stored (keyless providers still work).
+	EncryptionAvailable bool `json:"encryptionAvailable"`
 }
 
 type ProviderOrder struct {

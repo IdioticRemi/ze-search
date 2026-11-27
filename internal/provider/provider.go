@@ -78,11 +78,15 @@ func (e *RateLimitedError) Error() string {
 // ErrUnavailable wraps transport-level failures (timeouts, 5xx, refused).
 var ErrUnavailable = errors.New("provider unavailable")
 
+// ErrAuth reports rejected provider credentials (HTTP 401/403).
+var ErrAuth = errors.New("API key rejected")
+
 // Instance is the runtime view of a configured provider.
 type Instance struct {
 	ID       int64
 	Name     string
 	Type     string
+	UseMode  api.ProviderUseMode
 	Provider Provider
 }
 

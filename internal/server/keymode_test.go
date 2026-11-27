@@ -96,7 +96,7 @@ func newKeyModeEnv(t *testing.T, publicOrigin string) *keyModeEnv {
 	rs := rates.New(st, keyModeFakeRates{}, func() time.Time { return now })
 	assets := fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><script id="ze-boot">1</script>`)}}
 
-	srv, err := New(cfg, st, sr, favicon.NewService(st), aiSvc, imgs, rs, pages.New(fakePages{}), pw, assets)
+	srv, err := New(cfg, st, st.Keyring().InstallBox(), sr, favicon.NewService(st), aiSvc, imgs, rs, pages.New(fakePages{}), pw, assets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,7 +1135,7 @@ func TestKeyModeLegacyUpgradeReadbackThroughHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	imgs := imgproxy.New(bytes.Repeat([]byte{9}, 32), fakeImages{}, fakeImages{})
-	srv, err := New(cfg, st, search.NewService(nil), favicon.NewService(st), aiSvc, imgs, rates.New(st, keyModeFakeRates{}, time.Now), pages.New(fakePages{}), paywall.New(&countingPaywallGetter{}, time.Now), fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><script id="ze-boot">1</script>`)}})
+	srv, err := New(cfg, st, st.Keyring().InstallBox(), search.NewService(nil), favicon.NewService(st), aiSvc, imgs, rates.New(st, keyModeFakeRates{}, time.Now), pages.New(fakePages{}), paywall.New(&countingPaywallGetter{}, time.Now), fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><script id="ze-boot">1</script>`)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1323,5 +1323,88 @@ func TestKeyModeLanguageOverride(t *testing.T) {
 	}
 	if env.prov.calls != callsBefore+3 {
 		t.Fatalf("invalid lang triggered upstream calls (%d)", env.prov.calls-(callsBefore+3))
+	}
+}
+
+type errAuthProvider struct{}
+
+func (errAuthProvider) Verticals() []provider.Vertical {
+	return []provider.Vertical{provider.VerticalWeb}
+}
+func (errAuthProvider) Search(context.Context, provider.Query) (*provider.Response, error) {
+	return nil, provider.ErrAuth
+}
+
+func TestKeyModeProviderUseModeSecretsAndErrAuthRedaction(t *testing.T) {
+	env := newKeyModeEnv(t, "https://search.example")
+	ctx := context.Background()
+
+	// Claim owner profile.
+	recClaim := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{
+		Kind: secrets.ClaimKindOwner, Token: env.boot.OwnerClaimToken,
+	}, nil, nil)
+	if recClaim.Code != http.StatusOK {
+		t.Fatalf("claim = %d %s", recClaim.Code, recClaim.Body.String())
+	}
+	pCookie := findCookie(recClaim.Result().Cookies(), profileCookieHTTPS)
+
+	// Sign in to /manage.
+	mgmtKey, err := env.st.TakeManagementKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recML := env.do("POST", "/manage/api/login", api.KeyLoginRequest{Key: mgmtKey}, nil, nil)
+	mCookie := findCookie(recML.Result().Cookies(), manageCookieHTTPS)
+
+	// Create a fallback provider with secrets via /manage/api/providers.
+	recCreate := env.do("POST", "/manage/api/providers", api.ProviderInput{
+		Type:    "fake",
+		Name:    "PrivateFallback",
+		Enabled: true,
+		UseMode: api.ProviderUseFallback,
+		Config:  map[string]any{"requireKey": true},
+		Secrets: map[string]string{"apiKey": "sk-keymode-secret"},
+	}, []*http.Cookie{mCookie}, nil)
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create = %d %s", recCreate.Code, recCreate.Body.String())
+	}
+	if strings.Contains(recCreate.Body.String(), "sk-keymode-secret") {
+		t.Fatal("secret echoed in key-mode provider response")
+	}
+	var list api.ProvidersResponse
+	json.Unmarshal(recCreate.Body.Bytes(), &list)
+	if !list.EncryptionAvailable || len(list.Instances) != 1 || !list.Instances[0].HasSecrets || list.Instances[0].UseMode != api.ProviderUseFallback {
+		t.Fatalf("key-mode providers list = %+v", list)
+	}
+	instID := list.Instances[0].ID
+
+	// Inject a runtime instance set where the created instance fails with ErrAuth alongside a healthy provider.
+	env.srv.search.SetInstances([]provider.Instance{
+		{ID: 99, Name: "Healthy", Type: "fake", UseMode: api.ProviderUseAlways, Provider: &fakeProvider{}},
+		{ID: instID, Name: "PrivateFallback", Type: "fake", UseMode: api.ProviderUseAlways, Provider: errAuthProvider{}},
+	})
+
+	// Profile search must redact both instance name and auth error detail in Degraded.
+	recSearch := env.do("GET", "/api/search?q=hello", nil, []*http.Cookie{pCookie}, nil)
+	if recSearch.Code != http.StatusOK {
+		t.Fatalf("search = %d %s", recSearch.Code, recSearch.Body.String())
+	}
+	var sr api.SearchResponse
+	json.Unmarshal(recSearch.Body.Bytes(), &sr)
+	if len(sr.Degraded) != 1 || sr.Degraded[0] != (api.Degraded{Provider: "fake", Reason: "unavailable"}) {
+		t.Fatalf("profile degraded leaked detail: %+v", sr.Degraded)
+	}
+	if strings.Contains(recSearch.Body.String(), "API key rejected") || strings.Contains(recSearch.Body.String(), "PrivateFallback") {
+		t.Fatalf("profile response leaked operator detail: %s", recSearch.Body.String())
+	}
+
+	// Admin /manage/api/providers sees the full "API key rejected" status message.
+	recList := env.do("GET", "/manage/api/providers", nil, []*http.Cookie{mCookie}, nil)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("manage list = %d %s", recList.Code, recList.Body.String())
+	}
+	json.Unmarshal(recList.Body.Bytes(), &list)
+	if len(list.Instances) != 1 || list.Instances[0].Status.State != api.ProviderStateError || list.Instances[0].Status.Message != "API key rejected" {
+		t.Fatalf("manage status = %+v, want API key rejected", list.Instances)
 	}
 }

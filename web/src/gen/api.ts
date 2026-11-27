@@ -419,6 +419,12 @@ export interface ProviderStatus {
   checkedAt?: string /* RFC3339 */;
 }
 /**
+ * ProviderUseMode controls when a configured provider instance is queried.
+ */
+export type ProviderUseMode = string;
+export const ProviderUseAlways: ProviderUseMode = "always";
+export const ProviderUseFallback: ProviderUseMode = "fallback";
+/**
  * ProviderInstance is a configured provider. Secrets are never returned.
  */
 export interface ProviderInstance {
@@ -426,9 +432,15 @@ export interface ProviderInstance {
   type: string;
   name: string;
   enabled: boolean;
+  useMode: ProviderUseMode;
   position: number /* int */;
   config: { [key: string]: any};
   hasSecrets: boolean;
+  /**
+   * SecretError is set when stored secrets can't be decrypted (e.g. after
+   * ZE_SECRET_KEY changed or was unset); secrets must be re-entered.
+   */
+  secretError?: string;
   status: ProviderStatus;
 }
 /**
@@ -439,12 +451,18 @@ export interface ProviderInput {
   type: string;
   name: string;
   enabled: boolean;
+  useMode?: ProviderUseMode;
   config: { [key: string]: any};
   secrets?: { [key: string]: string};
 }
 export interface ProvidersResponse {
   types: ProviderType[];
   instances: ProviderInstance[];
+  /**
+   * EncryptionAvailable is false when ZE_AUTH=none and ZE_SECRET_KEY is unset:
+   * provider secrets can't be stored (keyless providers still work).
+   */
+  encryptionAvailable: boolean;
 }
 export interface ProviderOrder {
   ids: number /* int64 */[];

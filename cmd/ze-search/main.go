@@ -91,7 +91,7 @@ func run() error {
 			return err
 		}
 		if box == nil {
-			slog.Warn("ZE_SECRET_KEY not set: AI API keys can't be stored (keyless endpoints still work)")
+			slog.Warn("ZE_SECRET_KEY not set: provider and AI API keys can't be stored (keyless endpoints still work)")
 		}
 	}
 	defer st.Close()
@@ -99,7 +99,7 @@ func run() error {
 	if err := seedProviders(ctx, cfg, st); err != nil {
 		return err
 	}
-	instances, err := server.LoadInstances(ctx, st)
+	instances, err := server.LoadInstances(ctx, st, box)
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func run() error {
 		return err
 	}
 
-	srv, err := server.New(cfg, st, search.NewService(instances), favicon.NewService(st), aiSvc, images, rates.NewService(st), pages.NewDefault(), paywall.NewDefault(), webui.FS())
+	srv, err := server.New(cfg, st, box, search.NewService(instances), favicon.NewService(st), aiSvc, images, rates.NewService(st), pages.NewDefault(), paywall.NewDefault(), webui.FS())
 	if err != nil {
 		return err
 	}
