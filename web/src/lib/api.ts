@@ -286,9 +286,14 @@ declare global {
   }
 }
 
-/** Consumes the request the boot script started, if it matches exactly. */
+/**
+ * Consumes the request the boot script started, if it matches exactly. Once
+ * adopted, it is no longer reachable through `window.__zeBoot`, so `signal`
+ * (the adopting query's) takes over cancelling it.
+ */
 function takeBootRequest(
   p: SearchParams,
+  signal?: AbortSignal,
 ): { res: Promise<Response>; wantProfile: string | null } | undefined {
   const boot = window.__zeBoot;
   if (!boot) return undefined;
@@ -303,7 +308,11 @@ function takeBootRequest(
     (b.get("type") ?? "") === (p.type ?? "") &&
     (b.get("lens") ?? "") === (p.lens ?? "") &&
     langMatch;
-  return same ? { res: boot.res, wantProfile: b.get("_p")?.trim() || null } : undefined;
+  if (!same) return undefined;
+  const abort = () => boot.abort?.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
+  return { res: boot.res, wantProfile: b.get("_p")?.trim() || null };
 }
 
 export function searchQueryString(p: SearchParams): string {
@@ -317,7 +326,7 @@ export function searchQueryString(p: SearchParams): string {
 }
 
 export async function fetchSearch(p: SearchParams, signal?: AbortSignal): Promise<SearchResponse> {
-  const boot = takeBootRequest(p);
+  const boot = takeBootRequest(p, signal);
   if (boot) {
     // If this search came from an /access?_p=<profileId> handoff and the active
     // profile already changed, abort instead of falling back to another profile!
@@ -330,6 +339,8 @@ export async function fetchSearch(p: SearchParams, signal?: AbortSignal): Promis
     } catch {
       res = null;
     }
+    // A cancelled query must not fall back to a fresh request.
+    signal?.throwIfAborted();
     if (boot.wantProfile && res && res.status === 409) {
       notifyAuthInvalidated("profile_mismatch");
       throw new ApiError(409, "profile_mismatch", "profile switched before search could run");

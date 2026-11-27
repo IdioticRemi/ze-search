@@ -42,7 +42,7 @@ import {
   setActiveProfileHeader,
 } from "../lib/api";
 import { RootLayout } from "../components/root-layout";
-import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs } from "../lib/queries";
+import { DEFAULT_PREFS, prefsQuery, searchQuery, useUpdatePrefs } from "../lib/queries";
 import { AccessPage } from "./access";
 import { CLAIM_RETRY_MS, ClaimPage } from "./claim";
 import { ManagePage } from "./manage";
@@ -820,6 +820,38 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(abort.signal.aborted).toBe(true);
     expect(window.__zeBoot).toBeUndefined();
   });
+
+  test.each([{ reset: true }, { reset: false }])(
+    "a boot search prefetch adopted by its query (reset: $reset)",
+    async ({ reset }) => {
+      const abort = new AbortController();
+      let resolveBoot!: (r: Response) => void;
+      const res = new Promise<Response>((resolve, reject) => {
+        resolveBoot = resolve;
+        abort.signal.addEventListener("abort", () => reject(abort.signal.reason));
+      });
+      window.__zeBoot = { search: "?q=cats", res, abort };
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
+      try {
+        const search = qc.fetchQuery(searchQuery({ q: "cats" }));
+        await flush();
+        expect(window.__zeBoot).toBeUndefined();
+        if (reset) {
+          clearProfileClientState(qc, false);
+          await expect(search).rejects.toThrow();
+          await flush();
+          expect(abort.signal.aborted).toBe(true);
+        } else {
+          resolveBoot(Response.json({ query: "cats", results: [{ title: "BootHit" }] }));
+          expect((await search).results[0]?.title).toBe("BootHit");
+          expect(abort.signal.aborted).toBe(false);
+        }
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
 
   test("key sign-in broadcasts on a lost response but not on a refused key", async () => {
     qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
