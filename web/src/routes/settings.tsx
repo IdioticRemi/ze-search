@@ -21,7 +21,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
 import { AccountSection, RotatedKeyLostNotice } from "../components/account-section";
 import { AISection } from "../components/ai-section";
-import { RotatedKeyScreen, SignInGate } from "../components/auth-views";
+import { RotatedKeyScreen, SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { BackLink } from "../components/chrome";
 import { BangsSection } from "../components/bangs-section";
 import { LensesSection } from "../components/lenses-section";
@@ -93,13 +93,34 @@ function SettingsRotatedKey({
 }
 
 export function SettingsPage() {
-  const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
+  const {
+    session,
+    keyMode,
+    modeKnown,
+    authenticated,
+    waitingForSession,
+    error: authError,
+    isFetching: authFetching,
+    refetch: refetchAuth,
+  } = useAuthSession();
   const rotatedKey = usePendingRotatedKey();
   if (rotatedKey) {
     return <SettingsRotatedKey issued={rotatedKey} />;
   }
-  if (authPending && !session) {
+  if (waitingForSession) {
     return <div className="min-h-dvh" />;
+  }
+  if (!modeKnown) {
+    return (
+      <>
+        <RotatedKeyLostNotice />
+        <SessionErrorScreen
+          error={authError}
+          retrying={authFetching}
+          onRetry={() => void refetchAuth()}
+        />
+      </>
+    );
   }
   if (keyMode && !authenticated) {
     return (

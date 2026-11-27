@@ -49,8 +49,9 @@ export function AIAdminSection({
 }
 
 export function AISection() {
-  const { keyMode } = useAuthSession();
-  const { data: cfg, isError: cfgErr } = useQuery({ ...aiConfigQuery, enabled: !keyMode });
+  const { session, keyMode } = useAuthSession();
+  const noneMode = session?.authMode === "none";
+  const { data: cfg, isError: cfgErr } = useQuery({ ...aiConfigQuery, enabled: noneMode });
   const { data: status, isError: statusErr } = useQuery({ ...aiStatusQuery, enabled: keyMode });
   const prefsQ = useQuery(prefsQuery);
   const prefs = prefsQ.data;
@@ -62,8 +63,8 @@ export function AISection() {
       title="AI answers"
       description="Answers grounded on your search results. Only your question and the top results' titles, URLs and snippets are sent to the installation's configured AI service, and only when an answer is requested."
     >
-      {!keyMode && cfgErr && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
-      {!keyMode && cfg && <AIForm cfg={cfg} api={DEFAULT_AI_API} />}
+      {noneMode && cfgErr && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
+      {noneMode && cfg && <AIForm cfg={cfg} api={DEFAULT_AI_API} />}
       {keyMode && (
         <div className="py-3 text-sm text-fg-soft">
           {statusErr ? (

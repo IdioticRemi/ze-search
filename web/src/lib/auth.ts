@@ -27,6 +27,7 @@ const AUTH_SESSION_KEY = ["auth", "session"] as const;
 
 export const authSessionQuery = queryOptions({
   queryKey: AUTH_SESSION_KEY,
+  networkMode: "always",
   queryFn: async ({ client, signal }): Promise<AuthSession> => {
     const seq = ++sessionFetchSeq;
     const prevId = getActiveProfileHeader();
@@ -37,6 +38,9 @@ export const authSessionQuery = queryOptions({
       const current = client.getQueryData<AuthSession>(AUTH_SESSION_KEY);
       if (current !== undefined) return current;
       throw new DOMException("superseded", "AbortError");
+    }
+    if (!sess || (sess.authMode !== "none" && sess.authMode !== "key")) {
+      throw new ApiError(502, "invalid_session", "Received an unexpected response from ze-search.");
     }
     const nextId = sess.authMode === "key" && sess.authenticated ? (sess.profileId ?? null) : null;
     // Clear any retained rotated-key screen if a different profile signed in.
@@ -238,12 +242,17 @@ export function useAuthSession() {
   const q = useQuery(authSessionQuery);
   const data = q.data;
   const keyMode = data?.authMode === "key";
+  const modeKnown = data?.authMode === "none" || data?.authMode === "key";
   const authenticated = data ? data.authenticated : false;
+  // Keep the retry screen mounted across refetch() instead of flashing blank.
+  const waitingForSession = q.isPending && !data && q.errorUpdateCount === 0;
   return {
     ...q,
     session: data,
     keyMode,
+    modeKnown,
     authenticated,
+    waitingForSession,
   };
 }
 

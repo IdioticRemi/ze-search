@@ -7,6 +7,7 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  RotateCw,
   ShieldCheck,
   TriangleAlert,
 } from "lucide-react";
@@ -27,6 +28,56 @@ import { Logo } from "./chrome";
 
 const inputCls =
   "h-10 pointer-coarse:min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link";
+
+const DEFAULT_SESSION_ERROR = "Can't reach ze-search. Check your connection and try again.";
+
+export function SessionErrorScreen({
+  error,
+  retrying,
+  onRetry,
+}: {
+  error: unknown;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  // TanStack Query clears `error` to null while refetch() is in flight; keep
+  // the last message steady until the retry finishes so the copy does not jump.
+  const currentMessage =
+    error == null
+      ? null
+      : error instanceof ApiError && error.message
+        ? error.message
+        : DEFAULT_SESSION_ERROR;
+  const [lastMessage, setLastMessage] = useState(() => currentMessage ?? DEFAULT_SESSION_ERROR);
+  if (currentMessage !== null && currentMessage !== lastMessage) {
+    setLastMessage(currentMessage);
+  }
+  const message = currentMessage ?? lastMessage;
+  return (
+    <main className="safe-area-x flex min-h-dvh flex-col items-center justify-center py-12">
+      <div className="w-full max-w-[26rem] space-y-6">
+        <div className="flex justify-center">
+          <Logo size="lg" wordmark="always" />
+        </div>
+        <div className="space-y-4 rounded-2xl border border-line bg-surface p-5 sm:p-6">
+          <div role="alert">
+            <h1 className="text-base font-semibold text-fg">Couldn't connect to ze-search</h1>
+            <p className="mt-1 text-sm leading-relaxed text-muted">{message}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onRetry}
+            disabled={retrying}
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+          >
+            <RotateCw aria-hidden className={`size-4 ${retrying ? "animate-spin" : ""}`} />
+            {retrying ? "Checking…" : "Try again"}
+          </button>
+        </div>
+      </div>
+    </main>
+  );
+}
 
 export function SignInGate({
   returnTo,
