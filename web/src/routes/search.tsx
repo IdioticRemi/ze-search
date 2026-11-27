@@ -13,7 +13,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Clock, Languages, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
-import { SignInGate } from "../components/auth-views";
+import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { VideoResults } from "../components/videos";
 import { ImageResults } from "../components/images";
 import { aiConfigQuery, aiEvidence, aiStatusQuery, isQuestion } from "../lib/ai";
@@ -89,7 +89,16 @@ function useResultKeys() {
 }
 
 export function SearchPage() {
-  const { session, keyMode, authenticated, isPending: authPending } = useAuthSession();
+  const {
+    session,
+    keyMode,
+    modeKnown,
+    authenticated,
+    waitingForSession,
+    error: authError,
+    isFetching: authFetching,
+    refetch: refetchAuth,
+  } = useAuthSession();
   const [ownerProfile, setOwnerProfile] = useState<string | null>(
     () => new URLSearchParams(window.location.search).get("_p")?.trim() || null,
   );
@@ -138,8 +147,17 @@ export function SearchPage() {
       window.history.replaceState({ ...state, zeProfile: sessionProfile }, "");
     }
   });
-  if (authPending && !session) {
+  if (waitingForSession) {
     return <div className="min-h-dvh" />;
+  }
+  if (!modeKnown) {
+    return (
+      <SessionErrorScreen
+        error={authError}
+        retrying={authFetching}
+        onRetry={() => void refetchAuth()}
+      />
+    );
   }
   if (keyMode && !authenticated) {
     return (

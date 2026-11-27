@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { SignInGate } from "../components/auth-views";
+import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { Logo, SettingsLink } from "../components/chrome";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { useAuthSession } from "../lib/auth";
@@ -12,14 +12,28 @@ const SHORTCUTS = [
 ];
 
 export function HomePage() {
-  const { session, keyMode, authenticated, isPending } = useAuthSession();
+  const {
+    session,
+    keyMode,
+    modeKnown,
+    authenticated,
+    waitingForSession,
+    error,
+    isFetching,
+    refetch,
+  } = useAuthSession();
   const box = useRef<SearchBoxHandle>(null);
   useEffect(() => {
     document.title = "ze-search";
   }, []);
 
-  if (isPending && !session) {
+  if (waitingForSession) {
     return <div className="min-h-dvh" />;
+  }
+  if (!modeKnown) {
+    return (
+      <SessionErrorScreen error={error} retrying={isFetching} onRetry={() => void refetch()} />
+    );
   }
   if (keyMode && !authenticated) {
     return <SignInGate />;

@@ -30,8 +30,12 @@ import {
   exchangeAccessKey,
   fetchSearch,
   getActiveProfileHeader,
+  getAIConfig,
+  getAIStatus,
   getAuthSession,
   getManageSession,
+  getPrefs,
+  listProviders,
   loginManage,
   manageGetAIConfig,
   manageListProviders,
@@ -45,6 +49,7 @@ import { RootLayout } from "../components/root-layout";
 import { DEFAULT_PREFS, prefsQuery, searchQuery, useUpdatePrefs } from "../lib/queries";
 import { AccessPage } from "./access";
 import { CLAIM_RETRY_MS, ClaimPage } from "./claim";
+import { HomePage } from "./home";
 import { ManagePage } from "./manage";
 import { SettingsPage } from "./settings";
 
@@ -93,6 +98,19 @@ vi.mock("../lib/api", async (importOriginal) => {
       }),
     ),
     getAIStatus: vi.fn(() => Promise.resolve({ enabled: true, readPages: false })),
+    getAIConfig: vi.fn(() =>
+      Promise.resolve({
+        enabled: false,
+        baseUrl: "",
+        model: "",
+        maxTokens: 0,
+        hasApiKey: false,
+        encryptionAvailable: true,
+        readPages: false,
+      }),
+    ),
+    listProviders: vi.fn(() => Promise.resolve({ types: [], instances: [] })),
+    getPrefs: vi.fn(() => Promise.resolve(DEFAULT_PREFS)),
     getVerticals: vi.fn(() => Promise.resolve({ verticals: ["web"] })),
     listDomainRules: vi.fn(() => Promise.resolve([])),
     listDomainTags: vi.fn(() => Promise.resolve([])),
@@ -109,6 +127,14 @@ let container: HTMLDivElement;
 beforeEach(() => {
   notifyManager.setScheduler(queueMicrotask);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
   navMock.navigate.mockReset();
   vi.mocked(getAuthSession).mockReset();
   vi.mocked(exchangeAccessKey).mockReset();
@@ -120,6 +146,10 @@ beforeEach(() => {
   vi.mocked(loginManage).mockReset();
   vi.mocked(manageListProviders).mockClear();
   vi.mocked(manageGetAIConfig).mockClear();
+  vi.mocked(listProviders).mockClear();
+  vi.mocked(getAIConfig).mockClear();
+  vi.mocked(getAIStatus).mockClear();
+  vi.mocked(getPrefs).mockClear();
   clearCapturedAccess();
   clearCapturedClaim();
   setPendingRotatedKey(null);
@@ -135,8 +165,10 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  qc.clear();
   container.remove();
   window.history.replaceState(null, "", "/");
+  vi.unstubAllGlobals();
 });
 
 /** Waits out the claim page's back-off between failed session checks. */
@@ -1821,5 +1853,227 @@ describe("Personal Settings vs /manage boundary", () => {
     expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
       rotatedKey,
     );
+  });
+});
+
+describe("unknown auth mode retry state", () => {
+  test.each([
+    {
+      name: "signed-out key mode",
+      session: { authMode: "key", authenticated: false },
+    },
+    {
+      name: "signed-in key mode",
+      session: {
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_member11111111111111111111",
+      },
+    },
+    {
+      name: "confirmed none mode",
+      session: { authMode: "none", authenticated: true },
+    },
+  ])(
+    "Settings shows a connection error and withholds installation controls/requests until retry resolves ($name)",
+    async ({ session }) => {
+      vi.mocked(getAuthSession).mockRejectedValueOnce(
+        new ApiError(0, "network", "Can't reach ze-search. Check your connection and try again."),
+      );
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <SettingsPage />
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+
+      // Connection error + retry action shown; no none-mode or installation controls rendered.
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        "Couldn't connect to ze-search",
+      );
+      expect(container.textContent).toContain(
+        "Can't reach ze-search. Check your connection and try again.",
+      );
+      expect(container.querySelector("#providers")).toBeNull();
+      expect(container.textContent).not.toContain("Find models");
+      expect(container.textContent).not.toContain("Endpoint URL");
+      expect(container.textContent).not.toContain("Private search profiles");
+      expect(listProviders).not.toHaveBeenCalled();
+      expect(getAIConfig).not.toHaveBeenCalled();
+      expect(getAIStatus).not.toHaveBeenCalled();
+      expect(getPrefs).not.toHaveBeenCalled();
+
+      // Defer retry resolution so we verify the retry button disables while checking
+      // and installation controls stay hidden until the mode is confirmed.
+      let resolveRetry!: (s: typeof session) => void;
+      vi.mocked(getAuthSession).mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveRetry = res;
+          }),
+      );
+      const retryBtn = [...container.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Try again"),
+      )!;
+      expect(retryBtn).toBeTruthy();
+
+      await act(async () => {
+        retryBtn.click();
+      });
+      await flush();
+
+      expect(getAuthSession).toHaveBeenCalledTimes(2);
+      expect(retryBtn.disabled).toBe(true);
+      expect(container.querySelector("#providers")).toBeNull();
+      expect(listProviders).not.toHaveBeenCalled();
+      expect(getAIConfig).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveRetry(session);
+      });
+      await flush();
+
+      if (session.authMode === "key" && !session.authenticated) {
+        expect(container.textContent).toContain("Private search profiles");
+        expect(container.querySelector("#providers")).toBeNull();
+        expect(listProviders).not.toHaveBeenCalled();
+        expect(getAIConfig).not.toHaveBeenCalled();
+        expect(getPrefs).not.toHaveBeenCalled();
+      } else if (session.authMode === "key" && session.authenticated) {
+        expect(container.querySelector("#account")).toBeTruthy();
+        expect(container.querySelector("#providers")).toBeNull();
+        expect(container.textContent).toContain(session.profileId);
+        expect(container.textContent).not.toContain("Find models");
+        expect(listProviders).not.toHaveBeenCalled();
+        expect(getAIConfig).not.toHaveBeenCalled();
+        expect(getAIStatus).toHaveBeenCalled();
+        expect(getPrefs).toHaveBeenCalled();
+      } else {
+        expect(container.querySelector("#providers")).toBeTruthy();
+        expect(container.querySelector("#account")).toBeNull();
+        expect(container.textContent).toContain("Find models");
+        expect(listProviders).toHaveBeenCalled();
+        expect(getAIConfig).toHaveBeenCalled();
+        expect(getPrefs).toHaveBeenCalled();
+      }
+    },
+  );
+
+  test.each([
+    {
+      name: "signed-out key mode",
+      session: { authMode: "key", authenticated: false },
+    },
+    {
+      name: "signed-in key mode",
+      session: {
+        authMode: "key",
+        authenticated: true,
+        profileId: "prf_home1111111111111111111111",
+      },
+    },
+    {
+      name: "confirmed none mode",
+      session: { authMode: "none", authenticated: true },
+    },
+  ])("Home shows a connection error until retry resolves ($name)", async ({ session }) => {
+    vi.mocked(getAuthSession)
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(session);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <HomePage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Couldn't connect to ze-search",
+    );
+    expect(container.querySelector('a[href="/settings"]')).toBeNull();
+    expect(container.textContent).not.toContain("Wikipedia");
+    expect(getPrefs).not.toHaveBeenCalled();
+
+    const retryBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Try again"),
+    )!;
+    await act(async () => {
+      retryBtn.click();
+    });
+    await flush();
+
+    if (session.authMode === "key" && !session.authenticated) {
+      expect(container.textContent).toContain("Private search profiles");
+      expect(container.querySelector('a[href="/settings"]')).toBeNull();
+      expect(getPrefs).not.toHaveBeenCalled();
+    } else {
+      expect(container.querySelector('a[href="/settings"]')).toBeTruthy();
+      expect(container.textContent).toContain("Wikipedia");
+      expect(getPrefs).toHaveBeenCalled();
+    }
+  });
+
+  test("offline cold load still attempts session check and shows retry instead of a blank screen", async () => {
+    onlineManager.setOnline(false);
+    vi.mocked(getAuthSession).mockRejectedValueOnce(
+      new ApiError(0, "network", "Can't reach ze-search. Check your connection and try again."),
+    );
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <SettingsPage />
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+      expect(getAuthSession).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        "Couldn't connect to ze-search",
+      );
+      expect(container.querySelector("#providers")).toBeNull();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  test("unexpected authMode payload is treated as unknown and retried safely", async () => {
+    vi.mocked(getAuthSession)
+      .mockResolvedValueOnce({ authMode: "", authenticated: false })
+      .mockResolvedValueOnce({ authMode: "key", authenticated: false });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Received an unexpected response from ze-search.",
+    );
+    expect(container.querySelector("#providers")).toBeNull();
+    expect(listProviders).not.toHaveBeenCalled();
+    expect(getAIConfig).not.toHaveBeenCalled();
+
+    const retryBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Try again"),
+    )!;
+    await act(async () => {
+      retryBtn.click();
+    });
+    await flush();
+
+    expect(container.textContent).toContain("Private search profiles");
+    expect(listProviders).not.toHaveBeenCalled();
+    expect(getAIConfig).not.toHaveBeenCalled();
   });
 });

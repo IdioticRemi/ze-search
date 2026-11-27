@@ -11,6 +11,10 @@ import {
   createDomainRule,
   deleteDomainRule,
   fetchSearch,
+  getAIConfig,
+  getAIStatus,
+  getAuthSession,
+  getPrefs,
   getRates,
   putDomainTags,
   putPrefs,
@@ -112,9 +116,10 @@ vi.mock("../lib/api", async (importOriginal) => {
     listDomainRules: vi.fn(() => Promise.resolve([])),
     createDomainRule: vi.fn(),
     deleteDomainRule: vi.fn(() => Promise.resolve()),
-    getAIConfig: () => new Promise(() => {}),
-    getAuthSession: () => Promise.resolve({ authMode: "none", authenticated: true }),
-    getPrefs: () => new Promise(() => {}),
+    getAIConfig: vi.fn(() => new Promise(() => {})),
+    getAIStatus: vi.fn(() => new Promise(() => {})),
+    getAuthSession: vi.fn(() => Promise.resolve({ authMode: "none", authenticated: true })),
+    getPrefs: vi.fn(() => new Promise(() => {})),
     putPrefs: vi.fn(),
     getVerticals: () => new Promise(() => {}),
     getRates: vi.fn(() => new Promise(() => {})),
@@ -152,6 +157,18 @@ beforeEach(() => {
   mocks.params = { q: "A question?", ai: undefined };
   mocks.navigate.mockClear();
   vi.mocked(fetchSearch).mockReset();
+  vi.mocked(getAuthSession)
+    .mockReset()
+    .mockResolvedValue({ authMode: "none", authenticated: true });
+  vi.mocked(getAIConfig)
+    .mockReset()
+    .mockImplementation(() => new Promise(() => {}));
+  vi.mocked(getAIStatus)
+    .mockReset()
+    .mockImplementation(() => new Promise(() => {}));
+  vi.mocked(getPrefs)
+    .mockReset()
+    .mockImplementation(() => new Promise(() => {}));
   vi.mocked(putPrefs).mockReset();
   vi.mocked(getRates)
     .mockReset()
@@ -2901,6 +2918,101 @@ test("stripping _p moves the profile binding into history state before the sessi
     window.history.replaceState(null, "", "/");
   }
 });
+
+test.each([
+  {
+    name: "signed-out key mode",
+    session: { authMode: "key", authenticated: false },
+  },
+  {
+    name: "signed-in key mode",
+    session: {
+      authMode: "key",
+      authenticated: true,
+      profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    },
+  },
+  {
+    name: "confirmed none mode",
+    session: { authMode: "none", authenticated: true },
+  },
+])(
+  "Search shows a connection error and delays queries until retry resolves ($name)",
+  async ({ session }) => {
+    mocks.params = { q: "cats" };
+    qc.clear();
+    vi.mocked(getAuthSession)
+      .mockRejectedValueOnce(
+        new ApiError(0, "network", "Can't reach ze-search. Check your connection and try again."),
+      )
+      .mockResolvedValueOnce(session);
+    vi.mocked(fetchSearch).mockResolvedValue({
+      query: "cats",
+      results: [
+        {
+          id: "1",
+          kind: "web",
+          title: "Cats result",
+          url: "https://cats.example",
+          host: "cats.example",
+          displayUrl: "cats.example",
+          snippet: "About cats",
+          sources: [],
+        },
+      ],
+      answers: [],
+      corrections: [],
+      suggestions: [],
+      degraded: [],
+      hidden: 0,
+      tookMs: 5,
+    });
+
+    await render();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Couldn't connect to ze-search",
+    );
+    expect(fetchSearch).not.toHaveBeenCalled();
+    expect(getAIConfig).not.toHaveBeenCalled();
+    expect(getAIStatus).not.toHaveBeenCalled();
+    expect(getPrefs).not.toHaveBeenCalled();
+
+    const retryBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Try again"),
+    )!;
+    expect(retryBtn).toBeTruthy();
+
+    await act(async () => {
+      retryBtn.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    if (session.authMode === "key" && !session.authenticated) {
+      expect(container.textContent).toContain("Private search profiles");
+      expect(fetchSearch).not.toHaveBeenCalled();
+      expect(getAIConfig).not.toHaveBeenCalled();
+      expect(getPrefs).not.toHaveBeenCalled();
+    } else if (session.authMode === "key" && session.authenticated) {
+      expect(container.textContent).toContain("Cats result");
+      expect(fetchSearch).toHaveBeenCalledTimes(1);
+      expect(getAIStatus).toHaveBeenCalled();
+      expect(getAIConfig).not.toHaveBeenCalled();
+      expect(getPrefs).toHaveBeenCalled();
+    } else {
+      expect(container.textContent).toContain("Cats result");
+      expect(fetchSearch).toHaveBeenCalledTimes(1);
+      expect(getAIConfig).toHaveBeenCalled();
+      expect(getAIStatus).not.toHaveBeenCalled();
+      expect(getPrefs).toHaveBeenCalled();
+    }
+  },
+);
 
 test.each([undefined, "news", "images", "videos", "maps"] as const)(
   "results language selector renders on %s, keeps option order, and navigates without mutating prefs",
