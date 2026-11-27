@@ -55,17 +55,20 @@ browser ──► ze-search (Go)
 ## Key flows
 
 - **Address-bar search:** `GET /search?q=` → a bang token at the start or end
-  gives an instant 302. Otherwise the shell is served, the boot script fetches
+  gives an instant 302 (except on Web/News links carrying a valid `omit`
+  filter, such as "Find other coverage", where literal headline text stays in
+  the app). Otherwise the shell is served, the boot script fetches
   `/api/search`, and the SPA renders.
 - **Search API:** load prefs and domain rules → `search.Service.Search` → cache
   hit, or singleflight fan-out → merge → copy, annotate site tags (the owner's,
   plus tags from enabled reputation lists unless the owner has the tag, its
   opposite or a dismissal on the domain or a parent), filter and rank by
-  explicit site rules or tag effects within the page → on Web/News when
-  `articlePaywallCheck` allows the vertical, attach short-lived opaque
-  `paywallCheck` handles on a copied response for up to three eligible HTTPS
-  links → JSON (including the page's hidden count and each result's list
-  matches).
+  explicit site rules or tag effects within the page, then on Web/News apply
+  any search-scoped `omit` host exclusions on a copy using `urlnorm.HostMatches`
+  → on Web/News when `articlePaywallCheck` allows the vertical, attach
+  short-lived opaque `paywallCheck` handles on a copied response for up to three
+  eligible HTTPS links → JSON (including the page's permanent hidden count,
+  temporary omitted count and each result's list matches).
 - **Article paywall checks:** after Web or News results render, the mounted
   results page sends one same-origin `POST /api/paywall-checks` with up to
   three opaque handles (never raw URLs, never retried, cached in browser memory

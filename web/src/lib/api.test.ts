@@ -55,10 +55,14 @@ test.each([
   expect(window.__zeBoot).toBeUndefined();
 });
 
-test("AI requests include the lens and language override", async () => {
-  const u = new URL(aiAnswerURL({ q: "cats", lens: "3", lang: "nl" }), "http://localhost");
+test("AI requests include the lens, language override, and omit filter", async () => {
+  const u = new URL(
+    aiAnswerURL({ q: "cats", lens: "3", lang: "nl", omit: "example.com" }),
+    "http://localhost",
+  );
   expect(u.searchParams.get("lens")).toBe("3");
   expect(u.searchParams.get("lang")).toBe("nl");
+  expect(u.searchParams.get("omit")).toBe("example.com");
   expect(new URL(aiAnswerURL({ q: "cats" }), "http://localhost").searchParams.has("lang")).toBe(
     false,
   );
@@ -70,6 +74,7 @@ test("AI requests include the lens and language override", async () => {
       q: "cats",
       time: "all",
       lang: "nl",
+      omit: "example.com",
       messages: [
         { role: "assistant", content: "A" },
         { role: "user", content: "More?" },
@@ -83,7 +88,30 @@ test("AI requests include the lens and language override", async () => {
   ).toMatchObject({
     q: "cats",
     lang: "nl",
+    omit: "example.com",
   });
+});
+
+test.each([
+  { boot: "?q=cats&type=news&omit=example.com", req: "example.com", want: "boot" },
+  { boot: "?q=cats&type=news&omit=Example.COM.", req: "example.com", want: "boot" },
+  { boot: "?q=cats&type=news&omit=example.com", req: "other.com", want: "network" },
+  { boot: "?q=cats&type=news&omit=example.com", req: undefined, want: "network" },
+  { boot: "?q=cats&type=news&omit=bad!host", req: undefined, want: "network" },
+  { boot: "?q=cats&type=news&omit=example%252ecom", req: undefined, want: "network" },
+  { boot: "?q=cats&type=news&omit=a.com&omit=b.com", req: "b.com", want: "network" },
+  { boot: "?q=cats&type=news", req: "example.com", want: "network" },
+])("boot request matches omit ($boot -> $req)", async ({ boot, req, want }) => {
+  const fetch = vi.fn(async () => Response.json({ query: "network" }));
+  vi.stubGlobal("fetch", fetch);
+  window.__zeBoot = {
+    search: boot,
+    res: Promise.resolve(Response.json({ query: "boot" })),
+  };
+  const response = await fetchSearch({ q: "cats", type: "news", omit: req });
+  expect(response.query).toBe(want);
+  expect(fetch).toHaveBeenCalledTimes(want === "boot" ? 0 : 1);
+  expect(window.__zeBoot).toBeUndefined();
 });
 
 const bytes = (s: string) => new TextEncoder().encode(s);
@@ -140,17 +168,35 @@ test("full-page search URLs carry the active profile as _p only in key mode", ()
   }
 });
 
-test("searchRoute validateSearch accepts supported language overrides and ignores invalid ones", () => {
+test("searchRoute validateSearch accepts supported language and omit filters and discards invalid ones", () => {
   const validate = searchRoute.options.validateSearch;
   if (typeof validate !== "function") {
     throw new Error("expected searchRoute.options.validateSearch function");
   }
-  const parse = validate as (s: Record<string, unknown>) => { lang?: SearchLanguage };
+  const parse = validate as (s: Record<string, unknown>) => {
+    lang?: SearchLanguage;
+    omit?: string;
+  };
   expect(parse({ q: "coffee", lang: "nl" }).lang).toBe("nl");
   expect(parse({ q: "coffee", lang: "auto" }).lang).toBe("auto");
   expect(parse({ q: "coffee", lang: "all" }).lang).toBe("all");
   expect(parse({ q: "coffee", lang: "ja" }).lang).toBe("ja");
   for (const bad of ["nl-BE", "NL", "", "xx", ["nl"], 123]) {
     expect(parse({ q: "coffee", lang: bad }).lang).toBeUndefined();
+  }
+  expect(parse({ q: "story", type: "news", omit: "Example.COM." }).omit).toBe("example.com");
+  expect(parse({ q: "story", omit: "b.com,a.com" }).omit).toBe("a.com,b.com");
+  expect(parse({ q: "story", type: "images", omit: "example.com" }).omit).toBeUndefined();
+  expect(parse({ q: "story", type: "maps", omit: "example.com" }).omit).toBeUndefined();
+  expect(parse({ q: "story", type: "videos", omit: "example.com" }).omit).toBeUndefined();
+  for (const bad of [
+    "",
+    "bad!host",
+    "example.com..",
+    "example%2ecom",
+    "127.0.0.1",
+    "a.com,bad!host",
+  ]) {
+    expect(parse({ q: "story", type: "news", omit: bad }).omit).toBeUndefined();
   }
 });

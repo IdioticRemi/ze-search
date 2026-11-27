@@ -187,6 +187,14 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 		}
 		in.lens = lens
 	}
+	if body.Omit != "" {
+		omitted, ok := parseOmitValue(body.Omit)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid_followup", "invalid excluded site filter")
+			return
+		}
+		in.omit = omitted
+	}
 	if !s.ai.Ready() {
 		writeError(w, http.StatusConflict, "ai_disabled", "AI answers are not enabled")
 		return

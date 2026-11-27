@@ -162,7 +162,10 @@ const (
 // Next and Prev are opaque continuation cursors: pass them back verbatim as
 // the `page` query parameter. They are empty when there is no such page.
 type SearchResponse struct {
-	Hidden      int        `json:"hidden"`
+	Hidden int `json:"hidden"`
+	// Omitted is the number of visible results on this page removed by the
+	// search-scoped omit host filter (separate from permanent site rules).
+	Omitted     int        `json:"omitted,omitempty"`
 	Query       string     `json:"query"`
 	Results     []Result   `json:"results"`
 	Answers     []Answer   `json:"answers"`
@@ -509,6 +512,8 @@ type AIFollowUpRequest struct {
 	Lens string `json:"lens,omitempty"`
 	// Lang is the original search's language override, if any, so the sources match.
 	Lang string `json:"lang,omitempty"`
+	// Omit is the original search's comma-separated omitted hostnames, if any, so the sources match.
+	Omit string `json:"omit,omitempty"`
 	// Messages alternate, start with the first assistant answer and end
 	// with the new user question.
 	Messages []AITurn `json:"messages"`

@@ -1574,3 +1574,115 @@ func TestSearchLanguageOverride(t *testing.T) {
 		t.Fatalf("invalid language override triggered %d upstream calls", fp.calls-callsBefore)
 	}
 }
+
+func TestSearchOmitAndOtherCoverageBangGuard(t *testing.T) {
+	pf := &fakePaywallFetcher{
+		pages: map[string]string{
+			"https://a.example.com/": `<html><script type="application/ld+json">{"@type":"NewsArticle","url":"https://a.example.com/","isAccessibleForFree":false}</script></html>`,
+			"https://blocked.org/x":  `<html><script type="application/ld+json">{"@type":"NewsArticle","url":"https://blocked.org/x","isAccessibleForFree":false}</script></html>`,
+		},
+	}
+	h, fp, st, _ := newTestServerFull(t, &fakeRates{}, pf)
+
+	if w := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto","articlePaywallCheck":"web_and_news"}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("put prefs: %d %s", w.Code, w.Body)
+	}
+	if err := st.SetDomainTags(context.Background(), store.OwnerID, api.DomainTags{Domain: "blocked.org", Tags: []api.DomainTag{api.DomainTagTrusted}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// News search with omit excludes matching host + subdomains, keeps other publisher
+	// with ordinary tags and paywall handles, and preserves punctuation/non-ASCII query text.
+	headline := "Bruxelles & Gent: what changed?"
+	w := do(h, "GET", "/api/search?q="+url.QueryEscape(headline)+"&type=news&omit=Example.COM.", "", nil)
+	if w.Code != 200 {
+		t.Fatalf("news omit: %d %s", w.Code, w.Body)
+	}
+	var resp api.SearchResponse
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.Query != headline || len(resp.Results) != 1 || resp.Results[0].Host != "blocked.org" || resp.Omitted != 1 || resp.Hidden != 0 || resp.Next == "" {
+		t.Fatalf("unexpected filtered news response: %+v", resp)
+	}
+	if !slices.Contains(resp.Results[0].Tags, api.DomainTagTrusted) || resp.Results[0].PaywallCheck == "" {
+		t.Fatalf("expected ordinary tags and paywall handle on remaining result: %+v", resp.Results[0])
+	}
+
+	// Removing omit reuses the warm shared cache (zero extra provider calls) and restores a.example.com.
+	callsBefore := fp.calls
+	wAll := do(h, "GET", "/api/search?q="+url.QueryEscape(headline)+"&type=news", "", nil)
+	if wAll.Code != 200 || fp.calls != callsBefore {
+		t.Fatalf("removing omit: code=%d calls=%d want %d", wAll.Code, fp.calls, callsBefore)
+	}
+	var allResp api.SearchResponse
+	json.Unmarshal(wAll.Body.Bytes(), &allResp)
+	if len(allResp.Results) != 2 || allResp.Omitted != 0 {
+		t.Fatalf("expected both results restored, got %+v", allResp)
+	}
+
+	// AI answer and follow-up respect omit so omitted hosts are never cited.
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Answer [1]\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer llm.Close()
+	if w := do(h, "PUT", "/api/ai/config", `{"enabled":true,"baseUrl":"`+llm.URL+`/v1","model":"m","maxTokens":0}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("ai config: %d %s", w.Code, w.Body)
+	}
+	wAI := do(h, "GET", "/api/ai/answer?q=test%3F&omit=example.com", "", nil)
+	if wAI.Code != 200 || strings.Contains(wAI.Body.String(), "a.example.com") || !strings.Contains(wAI.Body.String(), "blocked.org") {
+		t.Fatalf("ai answer with omit: %d %s", wAI.Code, wAI.Body)
+	}
+	wFollow := do(h, "POST", "/api/ai/followup", `{"q":"test?","time":"","omit":"example.com","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"more?"}]}`, sameOriginHdr)
+	if wFollow.Code != 200 || strings.Contains(wFollow.Body.String(), "a.example.com") || !strings.Contains(wFollow.Body.String(), "blocked.org") {
+		t.Fatalf("ai followup with omit: %d %s", wFollow.Code, wFollow.Body)
+	}
+
+	// Malformed direct API omit filters return 400 without hitting upstream.
+	callsBefore = fp.calls
+	tooMany := "a1.com,a2.com,a3.com,a4.com,a5.com,a6.com,a7.com,a8.com,a9.com"
+	for _, raw := range []string{
+		"omit=",
+		"omit=example.com,",
+		"omit=,example.com",
+		"omit=example.com..",
+		"omit=example%252ecom",
+		"omit=bad!host",
+		"omit=https://example.com",
+		"omit=127.0.0.1",
+		"omit=localhost",
+		"omit=example.com&omit=other.org",
+		"omit=" + tooMany,
+	} {
+		if w := do(h, "GET", "/api/search?q=badomit&"+raw, "", nil); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_omit") {
+			t.Errorf("/api/search?%s = %d %s", raw, w.Code, w.Body)
+		}
+	}
+	if w := do(h, "POST", "/api/ai/followup", `{"q":"test?","time":"","omit":"bad!host","messages":[{"role":"assistant","content":"a"},{"role":"user","content":"more?"}]}`, sameOriginHdr); w.Code != http.StatusBadRequest {
+		t.Errorf("followup invalid omit = %d %s", w.Code, w.Body)
+	}
+	if fp.calls != callsBefore {
+		t.Fatalf("invalid omit triggered %d upstream calls", fp.calls-callsBefore)
+	}
+
+	// SPA-shell bang guard: headlines containing !bang or !ai with a valid omit
+	// reach News as literal text (200 shell), while ordinary bang queries still redirect.
+	for _, path := range []string{
+		"/search?q=" + url.QueryEscape("!w Brussels vote") + "&type=news&omit=example.com",
+		"/search?q=" + url.QueryEscape("Breaking news !g") + "&type=news&omit=example.com",
+		"/search?q=" + url.QueryEscape("!ai EU summit") + "&type=news&omit=example.com",
+		"/search?q=" + url.QueryEscape(headline) + "&type=news&omit=example.com",
+	} {
+		if w := do(h, "GET", path, "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "ze-boot") {
+			t.Errorf("GET %s = %d loc=%q, want 200 SPA shell", path, w.Code, w.Header().Get("Location"))
+		}
+	}
+	if w := do(h, "GET", "/search?q="+url.QueryEscape("!w cats")+"&type=news", "", nil); w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "wikipedia.org") {
+		t.Errorf("ordinary bang without omit must still redirect: %d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+	if w := do(h, "GET", "/search?q="+url.QueryEscape("!w cats")+"&type=images&omit=example.com", "", nil); w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "wikipedia.org") {
+		t.Errorf("non-web/news vertical must not skip bang redirect: %d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+	if w := do(h, "GET", "/search?q="+url.QueryEscape("!ai hello"), "", nil); w.Code != http.StatusFound || w.Header().Get("Location") != "/search?ai=1&q=hello" {
+		t.Errorf("ordinary !ai without omit must still redirect: %d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+}

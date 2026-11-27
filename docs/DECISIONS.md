@@ -424,3 +424,22 @@ mode while preserving `ZE_AUTH=none` for unconverted single-owner volumes.
   to `/` before any session, bang or boot-prefetch work, so other sites can't
   run searches or custom-bang redirects with the Lax profile cookie. Shared
   search links lose their query; we accept that over a confirmation screen.
+
+## 2026-11-27: Search-scoped `omit` filter for "Find other coverage" without #47's menu action
+
+Issue #48 ("Find other coverage of a story from a Web or News result") depended
+on #47's search-scoped `omit` URL filter and removable exclusion control, while
+#47 itself was closed as not planned. We adopt the `omit` URL contract (up to
+eight comma-separated canonical hostnames, filtered post-cache on Web/News
+copies with `urlnorm.HostMatches` and mirrored in AI sources and paywall
+eligibility) solely to power #48 and shareable filtered URLs, without adding
+#47's per-search "Hide this site for this search" menu item or Undo banner.
+
+- **Idempotent canonical hostnames:** `omit` preserves any remaining labels in
+  already-normalized result hosts (matching `HostPolicy` / `canonicalHost`),
+  so neither the SPA nor the server double-strips `www.`.
+- **Literal headline guard without a second parameter:** `GET /search` skips
+  `!ai` and bang redirects when a Web/News URL carries a valid `omit` filter,
+  so headlines containing `!bang` reach News as text on direct open and reload.
+  Removing the exclusion turns the URL back into an ordinary News search rather
+  than introducing a separate literal-mode query parameter.

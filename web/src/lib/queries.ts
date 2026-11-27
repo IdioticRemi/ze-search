@@ -49,17 +49,31 @@ export function sameResultScope(
   previousKey: readonly unknown[] | undefined,
   lens?: string,
   lang?: SearchLanguage,
+  omit?: string,
 ): boolean {
+  if (!previousKey) return false;
+  if (previousKey[1] === "@images" && previousKey.length === 6) {
+    return previousKey.at(-2) === (lens ?? "") && previousKey.at(-1) === (lang ?? "");
+  }
   return (
-    previousKey !== undefined &&
-    previousKey.at(-2) === (lens ?? "") &&
-    previousKey.at(-1) === (lang ?? "")
+    previousKey.at(-3) === (lens ?? "") &&
+    previousKey.at(-2) === (lang ?? "") &&
+    previousKey.at(-1) === (omit ?? "")
   );
 }
 
 export const searchQuery = (p: SearchParams) =>
   queryOptions({
-    queryKey: ["search", p.q, p.page ?? "", p.time ?? "", p.type ?? "", p.lens ?? "", p.lang ?? ""],
+    queryKey: [
+      "search",
+      p.q,
+      p.page ?? "",
+      p.time ?? "",
+      p.type ?? "",
+      p.lens ?? "",
+      p.lang ?? "",
+      p.omit ?? "",
+    ],
     queryFn: ({ signal }) => fetchSearch(p, signal),
     staleTime: 5 * 60_000,
     gcTime: 30 * 60_000,

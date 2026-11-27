@@ -5,13 +5,13 @@ import { verticalsQuery } from "../lib/available-verticals";
 import { HomeAreaHint, PlaceItem, PlacesEmpty } from "../components/places";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { useHiddenTabs } from "../lib/device";
-import { VERTICALS, supportsLens, type VerticalId } from "../lib/verticals";
+import { VERTICALS, supportsLens, supportsOmit, type VerticalId } from "../lib/verticals";
 import { LensEmpty, SearchAllSites } from "../components/lens-state";
 import { VerticalTabs } from "../components/vertical-tabs";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Clock, Languages, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Clock, Languages, Sparkles, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AIAnswer } from "../components/ai-answer";
 import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { VideoResults } from "../components/videos";
@@ -33,7 +33,7 @@ import {
   ResultSkeleton,
   SourcesFailure,
 } from "../components/results";
-import { SearchBox } from "../components/search-box";
+import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
@@ -43,6 +43,7 @@ import {
   languageLabel,
   type SearchLanguage,
 } from "../lib/languages";
+import { coverageSearchParams, removeOmitHost, splitOmitParam } from "../lib/omit";
 import {
   lensesQuery,
   paywallCheckAllows,
@@ -196,6 +197,9 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const prefs = usePrefs();
   const { q, time, page, type, lang } = params;
   const lens = supportsLens(type ?? "web") ? params.lens : undefined;
+  const omit = supportsOmit(type ?? "web") ? params.omit : undefined;
+  const omittedHosts = useMemo(() => splitOmitParam(omit), [omit]);
+  const searchBoxRef = useRef<SearchBoxHandle>(null);
   const lenses = useQuery(lensesQuery);
   const activeLens = lenses.data?.find((item) => String(item.id) === lens);
   const images = type === "images";
@@ -205,6 +209,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const available = useAvailableVerticals();
   const availability = useQuery(verticalsQuery);
   const hidden = useHiddenTabs();
+  const newsAvailable = available.includes("news") && !hidden.includes("news");
   const vertical = VERTICALS.find((v) => v.id === (type ?? "web"))!;
   const aiConfigQ = useQuery({ ...aiConfigQuery, enabled: !keyMode });
   const aiStatusQ = useQuery({ ...aiStatusQuery, enabled: keyMode });
@@ -232,7 +237,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
         : null;
   // Freeze the automatic reservation for this displayed search. Background
   // recovery must not insert a panel above results already on screen.
-  const decisionKey = JSON.stringify([q, time, page, params.ai, type, lens, lang]);
+  const decisionKey = JSON.stringify([q, time, page, params.ai, type, lens, lang, omit]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
     setPanel({ key: decisionKey, decision, asked: false });
@@ -250,10 +255,13 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
       type,
       lens,
       lang,
+      omit,
     }),
     enabled: q.trim() !== "" && !images && !videos,
     placeholderData: (previous, previousQuery) =>
-      sameResultScope(previousQuery?.queryKey, lens, lang) ? keepPreviousData(previous) : undefined,
+      sameResultScope(previousQuery?.queryKey, lens, lang, omit)
+        ? keepPreviousData(previous)
+        : undefined,
   });
   const { data: cachedData, error, isPending, isFetching, isPlaceholderData, refetch } = query;
   const invalidLens = error instanceof ApiError && error.code === "invalid_lens";
@@ -261,7 +269,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const siteRules = useSiteRules(
     videos
       ? videoSearchQuery({ q, time, lang }).queryKey
-      : searchQuery({ q, page, time, type, lens, lang }).queryKey,
+      : searchQuery({ q, page, time, type, lens, lang, omit }).queryKey,
     decisionKey,
   );
   // Keep the displayed infobox and its disclosure stable during background refreshes.
@@ -296,6 +304,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
     type ?? "",
     lens ?? "",
     lang ?? "",
+    omit ?? "",
   ]);
   const paywallChecksQ = useQuery({
     ...paywallChecksQuery(paywallHandles, paywallScope),
@@ -359,6 +368,11 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
       : error
         ? "Something went wrong while searching."
         : "";
+  const editQuery = () => {
+    searchBoxRef.current?.focus();
+  };
+  const omittedCount = data?.omitted ?? 0;
+
   const contents = (
     <div className="min-h-dvh">
       <h1 className="sr-only">Search results for &quot;{q}&quot;</h1>
@@ -368,7 +382,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
             <Logo />
           </div>
           <div className="min-w-0 flex-1 md:max-w-[44rem]">
-            <SearchBox key={q} initial={q} type={type} lens={lens} />
+            <SearchBox ref={searchBoxRef} key={q} initial={q} type={type} lens={lens} />
           </div>
           <div className="ml-auto">
             <SettingsLink />
@@ -385,6 +399,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
               time={time}
               lens={lens}
               lang={lang}
+              omit={omit}
               active={type ?? "web"}
               available={available}
               hidden={hidden}
@@ -396,7 +411,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 onChange={(v) =>
                   void navigate({
                     to: "/search",
-                    search: { q, time: v === "any" ? undefined : v, type, lens, lang },
+                    search: { q, time: v === "any" ? undefined : v, type, lens, lang, omit },
                   })
                 }
                 items={TIME_OPTIONS}
@@ -432,6 +447,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                     type,
                     lens,
                     lang: value === DEFAULT_LANGUAGE_VALUE ? undefined : value,
+                    omit,
                   },
                 })
               }
@@ -458,7 +474,14 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 onChange={(value) =>
                   void navigate({
                     to: "/search",
-                    search: { q, time, type, lens: value === "all" ? undefined : value, lang },
+                    search: {
+                      q,
+                      time,
+                      type,
+                      lens: value === "all" ? undefined : value,
+                      lang,
+                      omit,
+                    },
                   })
                 }
                 items={[
@@ -472,7 +495,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 }
               />
             )}
-            {lens && <SearchAllSites q={q} time={time} type={type} lang={lang} />}
+            {lens && <SearchAllSites q={q} time={time} type={type} lang={lang} omit={omit} />}
             {aiReady && web && !showAI && !page && data && data.results.length > 0 && (
               <button
                 type="button"
@@ -489,6 +512,34 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
               </span>
             )}
           </div>
+          {omittedHosts.length > 0 && (
+            <div
+              role="group"
+              aria-label="Excluded sites"
+              className="mb-3 flex flex-wrap items-center gap-2"
+            >
+              {omittedHosts.map((host) => (
+                <Link
+                  key={host}
+                  to="/search"
+                  search={{
+                    q,
+                    page,
+                    time: vertical.time ? time : undefined,
+                    type,
+                    lens,
+                    lang,
+                    omit: removeOmitHost(omit, host),
+                  }}
+                  className="inline-flex h-9 max-w-full items-center gap-1.5 rounded-lg border border-link/40 bg-link/8 px-3 text-sm font-medium text-link hover:border-link/60 pointer-coarse:min-h-11"
+                >
+                  <span className="min-w-0 truncate">Excluding {host}</span>
+                  <span className="sr-only">, remove</span>
+                  <X aria-hidden className="size-3.5 shrink-0" />
+                </Link>
+              ))}
+            </div>
+          )}
 
           {images ? (
             <ImageResults
@@ -536,8 +587,8 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
 
               {showAI && (
                 <AIAnswer
-                  key={JSON.stringify([q, time, lens, lang, aiModelKey, evidence])}
-                  params={{ q, time, lens, lang }}
+                  key={JSON.stringify([q, time, lens, lang, omit, aiModelKey, evidence])}
+                  params={{ q, time, lens, lang, omit }}
                   ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
                   evidence={evidence}
                   favicons={prefs.favicons}
@@ -595,11 +646,23 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                     )}
 
                     {data.results.length === 0 ? (
-                      data.degraded.length > 0 && !data.hidden ? (
+                      data.degraded.length > 0 && !data.hidden && !omittedCount ? (
                         <SourcesFailure
                           items={data.degraded}
                           onRetry={() => void refetch()}
                           retrying={isFetching}
+                        />
+                      ) : omittedCount > 0 ? (
+                        <OmittedEmpty
+                          q={q}
+                          page={page}
+                          time={time}
+                          type={type}
+                          lens={lens}
+                          lang={lang}
+                          hosts={omittedHosts}
+                          hasHidden={data.hidden > 0}
+                          onEditQuery={editQuery}
                         />
                       ) : data.hidden > 0 ? (
                         <p className="py-6 text-sm text-muted">
@@ -616,6 +679,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                           type={type}
                           lens={lens}
                           lang={lang}
+                          omit={omit}
                           name={activeLens?.name ?? "this lens"}
                         />
                       ) : maps ? (
@@ -625,7 +689,17 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                           <PlacesEmpty q={q} lang={lang} />
                         )
                       ) : (
-                        <EmptyState type={type} q={q} time={time} lang={lang} hasPage={!!page} />
+                        <EmptyState
+                          type={type}
+                          q={q}
+                          page={page}
+                          time={time}
+                          lang={lang}
+                          omit={omit}
+                          omittedHosts={omittedHosts}
+                          hasPage={!!page}
+                          onEditQuery={editQuery}
+                        />
                       )
                     ) : (
                       data.results.map((r) =>
@@ -677,11 +751,12 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                         time={time}
                         lens={lens}
                         lang={lang}
+                        omit={omit}
                         prev={data.prev}
                         next={data.next}
                       />
                     )}
-                    {(data.results.length > 0 || data.hidden > 0) && (
+                    {(data.results.length > 0 || data.hidden > 0 || omittedCount > 0) && (
                       <DegradedNote items={data.degraded} />
                     )}
                     <HiddenResultsNote hidden={data.hidden} />
@@ -710,14 +785,21 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
       query={q}
       siteRules={siteRules}
       disabled={stale || !prefsQ.data}
+      otherCoverage={
+        (web || type === "news") && newsAvailable
+          ? (result) => coverageSearchParams({ result, time, lang })
+          : undefined
+      }
+      onNavigateSearch={(search) => void navigate({ to: "/search", search })}
       findResult={(id) => {
         const index = data?.results.findIndex((row) => row.id === id) ?? -1;
         if (!data || index < 0) return;
         const result = data.results[index];
         const original = result.originalIndex;
-        // Hidden rows can explain a move up by at most their count.
+        // Hidden and omitted rows can explain a move up by at most their combined count.
         const moved =
-          original !== undefined && (index > original || original - index > data.hidden);
+          original !== undefined &&
+          (index > original || original - index > data.hidden + (data.omitted ?? 0));
         return { result, index: moved ? index : undefined };
       }}
     >
@@ -726,18 +808,76 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   );
 }
 
-function EmptyState({
+function OmittedEmpty({
   q,
+  page,
   time,
-  lang,
-  hasPage,
   type,
+  lens,
+  lang,
+  hosts,
+  hasHidden,
+  onEditQuery,
 }: {
   q: string;
+  page?: string;
+  time?: string;
+  type?: VerticalId;
+  lens?: string;
+  lang?: SearchLanguage;
+  hosts: string[];
+  hasHidden: boolean;
+  onEditQuery: () => void;
+}) {
+  const siteText = hosts.length === 1 ? hosts[0] : "excluded sites";
+  return (
+    <div className="py-6">
+      <p className="text-fg">
+        {hasHidden
+          ? "All remaining results on this page were from "
+          : "All results on this page were from "}
+        <span className="font-semibold">{siteText}</span>.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+        <Link
+          to="/search"
+          search={{ q, page, time, type, lens, lang }}
+          className="inline-flex min-h-11 items-center text-sm text-link hover:underline"
+        >
+          {hosts.length === 1 ? "Remove exclusion" : "Remove exclusions"}
+        </Link>
+        <button
+          type="button"
+          onClick={onEditQuery}
+          className="inline-flex min-h-11 cursor-pointer items-center text-sm text-link hover:underline"
+        >
+          {type === "news" ? "Edit headline" : "Edit search"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function EmptyState({
+  q,
+  page,
+  time,
+  lang,
+  omit,
+  omittedHosts,
+  hasPage,
+  type,
+  onEditQuery,
+}: {
+  q: string;
+  page?: string;
   time?: string;
   lang?: SearchLanguage;
+  omit?: string;
+  omittedHosts: string[];
   hasPage: boolean;
   type?: VerticalId;
+  onEditQuery: () => void;
 }) {
   return (
     <div className="py-6">
@@ -746,9 +886,37 @@ function EmptyState({
         <span className="font-semibold">“{q}”</span>
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
+        {omittedHosts.length > 0 && (
+          <>
+            <li>
+              <button
+                type="button"
+                onClick={onEditQuery}
+                className="cursor-pointer text-link hover:underline max-sm:min-h-11 pointer-coarse:min-h-11"
+              >
+                {type === "news" ? "Edit the headline" : "Edit the search"}
+              </button>{" "}
+              to try shorter or broader terms.
+            </li>
+            <li>
+              <Link
+                to="/search"
+                search={{ q, page, time, type, lang }}
+                className="inline-flex items-center text-link hover:underline max-sm:min-h-11 pointer-coarse:min-h-11"
+              >
+                {omittedHosts.length === 1 ? "Remove exclusion" : "Remove exclusions"}
+              </Link>{" "}
+              to include {omittedHosts.length === 1 ? omittedHosts[0] : "excluded sites"} again.
+            </li>
+          </>
+        )}
         {time && (
           <li>
-            <Link to="/search" search={{ q, type, lang }} className="text-link hover:underline">
+            <Link
+              to="/search"
+              search={{ q, type, lang, omit }}
+              className="text-link hover:underline"
+            >
               Search any time
             </Link>{" "}
             instead of the selected range.
@@ -756,7 +924,11 @@ function EmptyState({
         )}
         {lang && (
           <li>
-            <Link to="/search" search={{ q, type, time }} className="text-link hover:underline">
+            <Link
+              to="/search"
+              search={{ q, type, time, omit }}
+              className="text-link hover:underline"
+            >
               Use my default language
             </Link>{" "}
             instead of the selected language.
@@ -766,7 +938,11 @@ function EmptyState({
         <li>Check the spelling.</li>
         {type === "news" && (
           <li>
-            <Link to="/search" search={{ q, time, lang }} className="text-link hover:underline">
+            <Link
+              to="/search"
+              search={{ q, time, lang, omit }}
+              className="text-link hover:underline"
+            >
               Search Web
             </Link>
           </li>

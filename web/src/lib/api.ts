@@ -1,4 +1,5 @@
 import type { SearchLanguage } from "./languages";
+import { parseOmitParam } from "./omit";
 import type { VerticalId } from "./verticals";
 import type {
   AccessResponse,
@@ -277,6 +278,7 @@ export type SearchParams = {
   type?: VerticalId;
   lens?: string;
   lang?: SearchLanguage;
+  omit?: string;
 };
 
 declare global {
@@ -301,13 +303,18 @@ function takeBootRequest(
   const b = new URLSearchParams(boot.search);
   const langs = b.getAll("lang");
   const langMatch = p.lang ? langs.length === 1 && langs[0] === p.lang : !b.has("lang");
+  const omits = b.getAll("omit");
+  const omitMatch = p.omit
+    ? omits.length === 1 && parseOmitParam(omits[0]) === p.omit
+    : !b.has("omit");
   const same =
     b.get("q") === p.q &&
     (b.get("page") ?? "") === (p.page ?? "") &&
     (b.get("time") ?? "") === (p.time ?? "") &&
     (b.get("type") ?? "") === (p.type ?? "") &&
     (b.get("lens") ?? "") === (p.lens ?? "") &&
-    langMatch;
+    langMatch &&
+    omitMatch;
   if (!same) return undefined;
   const abort = () => boot.abort?.abort();
   if (signal?.aborted) abort();
@@ -322,6 +329,7 @@ export function searchQueryString(p: SearchParams): string {
   if (p.type) qs.set("type", p.type);
   if (p.lens) qs.set("lens", p.lens);
   if (p.lang) qs.set("lang", p.lang);
+  if (p.omit) qs.set("omit", p.omit);
   return qs.toString();
 }
 

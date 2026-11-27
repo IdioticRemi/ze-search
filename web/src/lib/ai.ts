@@ -428,7 +428,14 @@ export function useAIFollowUps(
     const fail = (message: string) => update({ ...f.turn, status: "error", message });
     update(f.turn);
     streamAIFollowUp(
-      { q: params.q, time: params.time ?? "", lens: params.lens, lang: params.lang, messages },
+      {
+        q: params.q,
+        time: params.time ?? "",
+        lens: params.lens,
+        lang: params.lang,
+        omit: params.omit,
+        messages,
+      },
       ctrl.signal,
       (e) => {
         // After Stop or a reset, this turn is settled and a newer one may be running.

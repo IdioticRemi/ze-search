@@ -30,6 +30,8 @@ import { Favicon } from "./favicon";
 export type SearchBoxHandle = {
   /** Activates a bang (shown as a chip) and focuses the field. */
   insertBang: (trigger: string) => void;
+  /** Focuses and selects the search input so the user can edit the query. */
+  focus: () => void;
 };
 
 type Props = {
@@ -252,6 +254,10 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
         if (bang) activateChip(bang, rest);
         else update(`!${trigger} ${rest}`);
       });
+    },
+    focus: () => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
     },
   }));
 
