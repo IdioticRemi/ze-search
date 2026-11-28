@@ -2,89 +2,130 @@
 
 # ze-search
 
-A private, self-hosted search aggregator with a fast, keyboard-friendly UI.
-It queries a [SearXNG](https://docs.searxng.org/) instance today and is built
-for more providers (YouTube, Spotify, Crunchyroll…) and OpenAI-compatible
-AI summaries later.
+ze-search is a private, self-hosted search front end built to be your daily default search engine. It ships as a single Go binary with the React web UI embedded, querying the search providers you choose from your own server. You can run it for yourself on a private network, or share one installation with family and friends using isolated, encrypted profiles—without query logs, third-party browser requests, or visual clutter.
 
-It ships as a **single Go binary** with the web UI embedded.
+![ze-search home page in light theme](docs/screenshots/home.png)
 
-- No query logging and no telemetry. Request logs never contain search terms.
-- No third-party requests from your browser: site icons are fetched and cached by the server.
-- Bangs (`!w`, `!yt`, `!gh`…) redirect instantly. OpenSearch and suggestions work in browser address bars.
-- Domain blocking, light/dark/black (OLED)/system themes, compact density, `/` and `j`/`k` keyboard navigation.
+![ze-search web search results with infobox and filter bar](docs/screenshots/results.png)
 
-## Run
+![ze-search grounded AI answer with inline citations in dark theme](docs/screenshots/ai-dark.png)
+
+## Features
+
+- **Five search tabs:** Search Web, Images, Maps (places with opening hours, "Open at" filtering, and links out to OpenStreetMap, Google Maps, Apple Maps, or your Android maps app), News, and Videos. Hide any tab except Web per device.
+- **Multiple search providers:** Query [SearXNG](https://docs.searxng.org/) (all five tabs plus autocomplete), [Brave Search](https://api-dashboard.search.brave.com/), [Mojeek](https://www.mojeek.com/services/search/web-search-api/), and [Marginalia](https://about.marginalia-search.com/article/api/) (Web). Reorder providers, set paid or backup engines to **Fallback** (queried only when primary providers fail or return no results), and check health and aggregate usage stats (today, 7-day, and 30-day counts—never queries or URLs).
+- **Bangs with an interactive chip:** Includes the Kagi community bang list (`!w`, `!yt`, `!gh`, `!r`, and thousands more) plus your own custom bangs. Typing `!yt ` turns the trigger into a chip with the site's name and icon; submitting redirects immediately.
+- **Lenses:** Save named sets of up to 10 domains (subdomains included) and narrow Web, Images, or News searches to just those sites. Includes one-click Forums and Docs starters.
+- **Site rules, tags, and reputation lists:** Pin, raise, lower, or block domains from any result's `⋯` menu, or omit a site for the current search only. Tag sites (`Paywall`, `Consent wall`, `Unreliable`, `Trusted`) and choose whether each tag labels, lowers, hides, or raises matching results. Optionally turn on bundled offline reputation lists (Wikipedia perennial sources, Bypass Paywalls Clean) or opt-in per-article paywall checks.
+- **Grounded AI answers:** Connect any OpenAI-compatible API (OpenAI, OpenRouter, Ollama, LiteLLM, etc.). Get streamed, cited answers automatically for queries ending in `?` (optional), or on demand via **Ask AI** and `!ai`, with follow-up questions and optional **Go deeper** page reading (reads up to the top 3 result pages on request).
+- **Private multi-user profiles (`ZE_AUTH=key`):** Give each user an independent 43-character account key with encrypted personal settings, home area, site rules, tags, lenses, and custom bangs—kept strictly separate from installation management (`/manage`). Or run in `ZE_AUTH=none` mode for a single owner on a trusted network.
+- **Instant answers, themes, and keyboard navigation:** Built-in client-side calculator, unit converter, and date/time tools (plus optional ECB currency conversion) answer as you type. Choose light, dark, black (OLED), or system themes, comfortable or compact density, press `/` to focus search, and use `j`/`k` to step through results.
+- **Browser default search:** Built-in OpenSearch discovery (`/opensearch.xml`) plus copyable Search (`/search?q=%s`) and Suggestions (`/suggest?q=%s`) URLs—and optional fragment-based auto-sign-in templates in `key` mode—for Chromium-based (Chrome, Brave, Edge, Helium) and Firefox-based (Firefox, Waterfox) browsers.
+- **Fast and gentle on upstreams:** Caches eligible search results for 10 minutes, deduplicates identical in-flight requests, caps concurrency per provider, respects rate-limit cooldowns, and never retries upstream errors.
+
+## Quick start
+
+The fastest way to try ze-search is with Docker Compose alongside SearXNG.
+
+1. Make sure your SearXNG `settings.yml` enables JSON output:
+
+   ```yaml
+   search:
+     formats:
+       - html
+       - json
+   ```
+
+2. Save a `compose.yaml` (see [`deploy/compose.yaml`](deploy/compose.yaml) for the commented template) and run:
+
+   ```yaml
+   services:
+     ze-search:
+       image: ghcr.io/idioticremi/ze-search:latest
+       restart: unless-stopped
+       environment:
+         ZE_AUTH: none
+         ZE_PUBLIC_URL: http://localhost:8080
+         ZE_SEARXNG_URL: http://searxng:8080
+       volumes:
+         - ze-data:/data
+       ports:
+         - "8080:8080"
+       depends_on:
+         - searxng
+
+     searxng:
+       image: searxng/searxng:latest
+       restart: unless-stopped
+       volumes:
+         - ./searxng:/etc/searxng
+
+   volumes:
+     ze-data:
+   ```
+
+   ```sh
+   docker compose up -d
+   ```
+
+3. Open `http://localhost:8080`. To make ze-search your default browser search engine, open **Settings → Browser setup**.
+
+For multi-user private profiles (`ZE_AUTH=key`), running without SearXNG, running the Go binary directly, reverse proxy/TLS setup, adding providers, backups, and upgrades, see the **[Install and Operations Guide](docs/DEPLOYMENT.md)**.
+
+## Configuration
+
+Deployment settings come from `ZE_*` environment variables (`ZE_AUTH`, `ZE_PUBLIC_URL`, `ZE_SECRET_KEY`, `ZE_SEARXNG_URL`, and friends). Everything else—providers, AI settings, site rules, lenses, bangs, and search preferences—is configured in the web UI and stored in SQLite (`ZE_DATA_DIR/ze-search.db`).
+
+See the full **[Environment variables reference](docs/DEPLOYMENT.md#environment-variables)** in the install guide.
+
+## Privacy
+
+ze-search never logs search terms, query strings, URLs, AI prompts, or AI answers, and includes no analytics or telemetry. Your browser talks only to your ze-search server—never to CDNs, font hosts, image hosts, or result sites.
+
+When data does leave your server, here is exactly where it goes:
+
+- **Search providers:** Your server sends your query (along with safe-search level, language, time range, and any active lens domains) to your enabled providers. SearXNG queries stay between your server and your SearXNG instance. Brave Search, Mojeek, and Marginalia receive queries directly from your server (Brave results are never cached or passed to AI answers, per Brave's terms).
+- **AI answers (opt-in):** Off by default. Only when you request an answer (or enable automatic answers on `?` queries) does your server send your question and the top results' titles, URLs, and snippets to your configured OpenAI-compatible endpoint. Providers that forbid AI grounding (such as Brave) are excluded. If **Go deeper** is enabled and you click it, your server downloads up to the top 3 result pages and sends relevant passages to your AI endpoint; those sites see your server's IP, not your browser's.
+- **Favicons and image proxy:** Site icons, image thumbnails, and full images are fetched by your server over HTTPS (with SSRF protections blocking private networks) and served from your own origin. Result and image hosts never see your browser. In `ZE_AUTH=key` mode, favicons are kept only in memory and never written to SQLite.
+- **Bangs:** Bang triggers are matched locally on your server and redirected straight to the destination site. Your browser navigates directly to that site with your search terms.
+- **Optional features (off by default in `ZE_AUTH=key` mode):**
+  - *Search suggestions* send unfinished queries to SearXNG autocomplete while you type.
+  - *Local place searches* send queries that look local to OpenStreetMap services via SearXNG.
+  - *Currency conversion* downloads the European Central Bank's daily reference rates XML from your server (no search terms or amounts are sent).
+  - *Per-article paywall checks* fetch up to 3 eligible result links per page from your server to inspect publisher markup; those sites see your server's IP even if you don't click the result.
+  - *Bundled reputation lists* are embedded in the binary and run completely offline.
+
+In `ZE_AUTH=key` mode, personal settings, site rules, tags, lenses, custom bangs, provider configs, and API keys are encrypted at rest with `ZE_SECRET_KEY`. See [Privacy promise and boundaries](docs/DEPLOYMENT.md#privacy-promise-and-boundaries) for the full threat model.
+
+## Development
+
+You need [Go](https://go.dev/dl/) (1.27+) and [Vite+](https://viteplus.dev) (`vp`, which manages Node and pnpm).
 
 ```sh
-ZE_AUTH=none \
-ZE_SEARXNG_URL=http://localhost:8888 \
-ZE_PUBLIC_URL=http://localhost:8080 \
-./bin/ze-search
-```
-
-This stores providers in `./data` (`ZE_DATA_DIR`) on first start; afterwards the database is the source of truth. For local development or testing, use the throwaway-database command under [Develop](#develop) instead.
-
-| Variable                      | Default                 | Meaning                                                                                                          |
-| ----------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `ZE_AUTH`                     | _(required)_            | `key` (multi-user private profiles, encrypted settings) or `none` (single-owner trusted network).                |
-| `ZE_PUBLIC_URL`               | `http://localhost:8080` | External canonical origin (`https://…` required in `key` mode). Used in OpenSearch and claim/invite links.       |
-| `ZE_LISTEN`                   | `:8080`                 | Listen address.                                                                                                  |
-| `ZE_DATA_DIR`                 | `./data`                | SQLite database location. Back up `ze-search.db` (and `ZE_SECRET_KEY` separately in `key` mode).                 |
-| `ZE_SEARXNG_URL`              |                         | Seeds the first SearXNG provider on an empty database.                                                           |
-| `ZE_SECRET_KEY`               |                         | Master secret (`openssl rand -base64 32`). Required (≥32 high-entropy chars) in `key` mode; seals keys & prefs.  |
-| `ZE_LEGACY_SECRET_KEY`        |                         | Optional pre-upgrade secret used once during `none` → `key` cutover when transitioning from a shorter/old key.   |
-| `ZE_ALLOW_INSECURE_HTTP`      | `false`                 | Loopback-only development exception allowing `http://localhost` or `http://127.0.0.1` in `key` mode.             |
-| `ZE_SUPPRESS_BOOTSTRAP_CLAIM` | `false`                 | In `key` mode, skip printing the initial 15-minute owner claim link to stdout (use CLI recovery instead).        |
-| `ZE_TRUSTED_PROXIES`          |                         | Comma-separated reverse-proxy CIDRs trusted for `X-Forwarded-For` per-client auth rate limiting (and future `proxy` auth mode). |
-
-Optional reputation lists (off by default):
-
-- Derived from [Wikipedia: Reliable sources/Perennial sources](https://en.wikipedia.org/wiki/Wikipedia:Reliable_sources/Perennial_sources) by Wikipedia contributors, CC BY-SA 4.0. The derived data file is under the same licence (`internal/reputation/data/LICENSE.wikipedia-rsp`).
-- Site list of [Bypass Paywalls Clean](https://gitflic.ru/project/magnolia1234/bypass-paywalls-chrome-clean) by magnolia1234, MIT licensed (`internal/reputation/data/LICENSE.bpc-paywalls`).
-
-SearXNG must have the `json` format enabled (`search.formats` in `settings.yml`).
-ze-search caches results for 10 minutes, deduplicates identical in-flight
-requests, limits concurrency to 4, and never retries upstream errors.
-
-### Docker
-
-Images are published to `ghcr.io/idioticremi/ze-search` (linux/amd64) by CI after every green build on `main` (`latest`, `sha-xxxxxxx`) and for version tags (`v1.2.3` → `1.2.3`, `1.2`). See [`deploy/compose.yaml`](deploy/compose.yaml) for a compose example next to SearXNG.
-
-- Data lives in `/data` (`ze-search.db`). The container runs as uid 65532, so chown bind mounts to `65532:65532`.
-- Container health check: `/ze-search healthcheck`. Version: `/ze-search version`.
-- Multi-user profile & management CLI (`ZE_AUTH=key`): `/ze-search accounts <list|invite|recover <profile-id>>` and `/ze-search management <take-key|rotate-key>`. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the full Docker upgrade, management pickup, recovery and backup/restore walkthrough.
-- GHCR creates packages as **private**. After the first publish, set it to Public once (GitHub → Packages → ze-search → Package settings → Change visibility). Otherwise anonymous pulls fail.
-
-### Use it as your default search engine
-
-Open **Settings → Browser setup** in the app. It shows the search URL
-(`/search?q=%s`), the suggestions URL (`/suggest?q=%s`), and steps for
-Chromium-based browsers (Helium) and Firefox-based ones (Waterfox).
-
-## Develop
-
-You need [Go](https://go.dev/dl/) and [Vite+](https://viteplus.dev) (`vp`, which manages Node and pnpm).
-
-```sh
-vp install                                                              # JS dependencies
-ZE_AUTH=none ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server # API on :8080 (no search provider; set ZE_SEARXNG_URL=http://127.0.0.1:<port> for a local stub)
+vp install                                                              # install JS dependencies and git hooks
+ZE_AUTH=none ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server # API on :8080 (fresh throwaway DB)
 vp run dev:web                                                          # UI with HMR on :5173 (proxies to :8080)
 
-vp run gen      # regenerate web/src/gen/api.ts from internal/api (Go → TS types)
+vp run gen      # regenerate web/src/gen/api.ts from internal/api
 vp run check    # codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck
-vp run build    # types → web → bin/ze-search (frontend embedded)
+vp run build    # codegen → web build → bin/ze-search (frontend embedded)
 ```
 
-Never point local development, manual checks or tests at the live `search.exor.be` instance (it runs behind the owner's home IP); always use a fresh `ZE_DATA_DIR` and a local stub or fixtures (see [AGENTS.md](AGENTS.md)).
+Read **[AGENTS.md](AGENTS.md)** before contributing—especially rule 5 on using a fresh throwaway `ZE_DATA_DIR` and local fixtures rather than hitting the maintainer's live instance during development.
 
-### Docs
+### Project docs
 
-- [AGENTS.md](AGENTS.md): conventions, invariants and checklists for contributors (human or AI)
-- [docs/VISION.md](docs/VISION.md): goals, roadmap, non-goals
-- [docs/DESIGN.md](docs/DESIGN.md): design philosophy and tokens
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it fits together
-- [docs/DECISIONS.md](docs/DECISIONS.md): decision log
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): `ZE_AUTH=key` deployment, Docker upgrade, recovery and backup/restore guide
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — install, configuration, multi-user operations, backup/restore, and upgrades
+- [AGENTS.md](AGENTS.md) — contributor conventions, invariants, and checklists
+- [docs/VISION.md](docs/VISION.md) — goals, roadmap, and non-goals
+- [docs/DESIGN.md](docs/DESIGN.md) — UI design philosophy and tokens
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system architecture and request flows
+- [docs/DECISIONS.md](docs/DECISIONS.md) — architectural decision log
 
-Bang data: [Kagi bangs](https://github.com/kagisearch/bangs), MIT licensed (`internal/bangs/data/LICENSE.kagi-bangs`).
+## Credits and licences
+
+Bundled third-party datasets embedded in the binary:
+
+- **Bang shortcuts:** [Kagi bangs](https://github.com/kagisearch/bangs), MIT licensed ([`internal/bangs/data/LICENSE.kagi-bangs`](internal/bangs/data/LICENSE.kagi-bangs)).
+- **Wikipedia perennial sources list (optional, off by default):** Derived from [Wikipedia: Reliable sources/Perennial sources](https://en.wikipedia.org/wiki/Wikipedia:Reliable_sources/Perennial_sources) by Wikipedia contributors, licensed under CC BY-SA 4.0 ([`internal/reputation/data/LICENSE.wikipedia-rsp`](internal/reputation/data/LICENSE.wikipedia-rsp)).
+- **Paywall site list (optional, off by default):** Site list of [Bypass Paywalls Clean](https://gitflic.ru/project/magnolia1234/bypass-paywalls-chrome-clean) by magnolia1234, MIT licensed ([`internal/reputation/data/LICENSE.bpc-paywalls`](internal/reputation/data/LICENSE.bpc-paywalls)).
