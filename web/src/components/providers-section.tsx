@@ -135,9 +135,32 @@ function isKnownType(type: string): boolean {
   return ADVANCED_BOUNDS.has(type);
 }
 
+/** Types whose instances choose which tabs they serve (each tab bills separately). */
+function hasTabChoice(type: string): boolean {
+  return type === "brave";
+}
+
+/** Tabs an instance serves. Mirrors the adapter: a missing choice means web only. */
+function servedVerticals(
+  type: string,
+  config: Record<string, unknown>,
+  types: ProviderType[],
+): string[] {
+  const supported = types.find((t) => t.type === type)?.verticals ?? [];
+  if (!hasTabChoice(type)) return supported;
+  const chosen = config.verticals;
+  if (!Array.isArray(chosen)) return ["web"];
+  return supported.filter((v) => chosen.includes(v));
+}
+
 function supportsWeb(instance: ProviderInstance, types: ProviderType[]): boolean {
-  const info = types.find((t) => t.type === instance.type);
-  return !info || info.verticals.includes("web");
+  if (!types.some((t) => t.type === instance.type)) return true;
+  return servedVerticals(instance.type, instance.config, types).includes("web");
+}
+
+function newConfig(type: string, types: ProviderType[]): Record<string, unknown> {
+  const info = types.find((t) => t.type === type);
+  return hasTabChoice(type) && info ? { verticals: [...info.verticals] } : {};
 }
 
 function isFallback(mode?: ProviderUseMode): boolean {
@@ -188,9 +211,13 @@ function impactMessage(action: "Disabling" | "Deleting", name: string, impact: W
   return `${action} ${name} leaves only fallback providers enabled — every web search will go to ${formatList(impact.names)}.`;
 }
 
+function verticalLabel(v: string): string {
+  return v[0].toUpperCase() + v.slice(1);
+}
+
 function formatVerticals(verticals: string[]): string {
   if (verticals.length === 1 && verticals[0] === "web") return "Web only";
-  return verticals.map((v) => v[0].toUpperCase() + v.slice(1)).join(", ");
+  return verticals.map(verticalLabel).join(", ");
 }
 
 function privacyLine(info: ProviderType): string {
@@ -343,6 +370,12 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
         const typeInfo = types.find((t) => t.type === p.type);
         const typeName = typeInfo?.name ?? p.type;
         const showTypeName = typeName.toLowerCase() !== p.name.trim().toLowerCase();
+        const typeLine = [
+          showTypeName ? typeName : "",
+          hasTabChoice(p.type) ? formatVerticals(servedVerticals(p.type, p.config, types)) : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
         const fallback = isFallback(p.useMode);
         const subtitle = rowSubtitle(p);
         const statusTone =
@@ -372,8 +405,8 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="min-w-0 truncate font-medium text-fg">{p.name}</span>
-                  {showTypeName && (
-                    <span className="shrink-0 text-[0.75rem] text-muted">{typeName}</span>
+                  {typeLine && (
+                    <span className="min-w-0 text-[0.75rem] text-muted">{typeLine}</span>
                   )}
                   {fallback && (
                     <span className="shrink-0 rounded-md border border-line bg-raised px-1.5 py-0.5 text-[0.72rem] leading-none font-medium text-muted">
@@ -703,7 +736,7 @@ function ProviderEditor({
       name: first?.name ?? "",
       enabled: true,
       useMode: defaultUseModeForNew(type, instances, types),
-      config: {},
+      config: newConfig(type, types),
       key: { mode: "keep" },
     };
   });
@@ -769,7 +802,7 @@ function ProviderEditor({
       type: nextType,
       name: keepName ? draft.name : (nextTypeInfo?.name ?? nextType),
       useMode: defaultUseModeForNew(nextType, instances, types),
-      config: {},
+      config: newConfig(nextType, types),
       key: { mode: "keep" },
     });
   }
@@ -778,14 +811,29 @@ function ProviderEditor({
     (p) => p.id !== instance?.id && p.enabled && !p.secretError && supportsWeb(p, types),
   );
   const otherAlwaysWeb = otherEnabledWeb.some((p) => !isFallback(p.useMode));
+  const otherFallbackWebNames = otherEnabledWeb
+    .filter((p) => isFallback(p.useMode))
+    .map((p) => p.name);
+  const draftServesWeb =
+    !typeInfo || servedVerticals(draft.type, draft.config, types).includes("web");
   const activeFallbackNames = [
-    ...(effectiveEnabled ? [draft.name.trim() || typeInfo?.name || "this provider"] : []),
-    ...otherEnabledWeb.filter((p) => isFallback(p.useMode)).map((p) => p.name),
+    ...(effectiveEnabled && draftServesWeb
+      ? [draft.name.trim() || typeInfo?.name || "this provider"]
+      : []),
+    ...otherFallbackWebNames,
   ];
   const fallbackDirectNote =
-    isFallback(draft.useMode) && !otherAlwaysWeb && activeFallbackNames.length > 0
+    isFallback(draft.useMode) && draftServesWeb && !otherAlwaysWeb && activeFallbackNames.length > 0
       ? ` No always-on web provider will remain enabled, so every web search will go to ${formatList(activeFallbackNames)}.`
       : "";
+  // Unchecking Web has the same impact as disabling the instance (see webRemovalImpact).
+  const webTabRemoved =
+    instance && !draftServesWeb ? webRemovalImpact(instance, instances, types) : null;
+  const webTabRemovedNote = !webTabRemoved
+    ? undefined
+    : webTabRemoved.kind === "none_left"
+      ? "No web provider will remain, so searches won't return web results."
+      : `No always-on web provider will remain, so every web search will go to ${formatList(webTabRemoved.names)}.`;
 
   const usingMarginaliaPublic =
     draft.type === "marginalia" &&
@@ -857,8 +905,13 @@ function ProviderEditor({
         <div className="space-y-1.5 border-y border-line py-2.5 text-[0.8rem]">
           {instance && <p className="pb-1 text-fg-soft">{typeInfo.description}</p>}
           <dl className="grid grid-cols-[4.5rem_1fr] gap-x-3 gap-y-1.5">
-            <dt className="font-medium text-fg-soft">Verticals</dt>
-            <dd className="min-w-0 text-muted">{formatVerticals(typeInfo.verticals)}</dd>
+            {/* Types with a tab choice list their tabs in the Tabs field instead. */}
+            {!hasTabChoice(typeInfo.type) && (
+              <>
+                <dt className="font-medium text-fg-soft">Verticals</dt>
+                <dd className="min-w-0 text-muted">{formatVerticals(typeInfo.verticals)}</dd>
+              </>
+            )}
             {typeInfo.pricingNote && (
               <>
                 <dt className="font-medium text-fg-soft">Cost</dt>
@@ -940,6 +993,15 @@ function ProviderEditor({
             save.reset();
             setDraft((d) => ({ ...d, key: nextKey }));
           }}
+        />
+      )}
+
+      {hasTabChoice(draft.type) && typeInfo && (
+        <TabsField
+          supported={typeInfo.verticals}
+          selected={servedVerticals(draft.type, draft.config, types)}
+          warning={webTabRemovedNote}
+          onChange={(next) => setConfig("verticals", next)}
         />
       )}
 
@@ -1264,6 +1326,67 @@ function AdvancedFields({
         </Field>
       </div>
     </details>
+  );
+}
+
+function TabsField({
+  supported,
+  selected,
+  warning,
+  onChange,
+}: {
+  supported: string[];
+  selected: string[];
+  warning?: string;
+  onChange: (next: string[]) => void;
+}) {
+  const hintId = useId();
+  return (
+    <fieldset aria-describedby={hintId}>
+      <legend className="mb-1.5 block text-sm text-fg-soft">Tabs</legend>
+      <div className="flex flex-wrap gap-1.5">
+        {supported.map((v) => {
+          const checked = selected.includes(v);
+          // Keep at least one tab: an instance serving nothing is just disabled.
+          const last = checked && selected.length === 1;
+          return (
+            <label
+              key={v}
+              className={[
+                "inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm transition-colors pointer-coarse:min-h-11",
+                "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-link has-[:disabled]:cursor-default",
+                checked
+                  ? "border-fg bg-surface text-fg"
+                  : "border-line bg-surface/60 text-fg-soft hover:border-line-strong hover:text-fg",
+              ].join(" ")}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={last}
+                onChange={(e) =>
+                  onChange(
+                    supported.filter((s) => (s === v ? e.target.checked : selected.includes(s))),
+                  )
+                }
+                className="shrink-0 accent-fg"
+              />
+              {verticalLabel(v)}
+            </label>
+          );
+        })}
+      </div>
+      <p id={hintId} className="mt-1 text-[0.78rem] text-muted">
+        Each tab sends its own searches to the API and is billed separately. At least one tab is
+        required.
+      </p>
+      {warning && (
+        <p className="mt-1.5 flex items-start gap-1.5 text-[0.78rem] text-warn">
+          <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0">{warning}</span>
+        </p>
+      )}
+    </fieldset>
   );
 }
 

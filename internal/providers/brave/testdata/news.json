@@ -1,0 +1,34 @@
+{
+  "type": "news",
+  "query": {
+    "original": "climate summit",
+    "spellcheck_off": false
+  },
+  "results": [
+    {
+      "type": "news_result",
+      "title": "Leaders reach <strong>climate</strong> deal &amp; set targets",
+      "url": "https://www.example-news.com/world/climate-deal?utm_source=brave",
+      "description": "Negotiators agreed on new <strong>emissions</strong> targets.",
+      "age": "3 hours ago",
+      "page_age": "2026-11-27T09:15:00",
+      "meta_url": {"scheme": "https", "netloc": "example-news.com", "hostname": "www.example-news.com", "path": "› world"},
+      "profile": {"name": "Example News", "url": "https://www.example-news.com/", "img": "https://imgs.search.brave.com/profile.png"},
+      "thumbnail": {"src": "https://imgs.search.brave.com/news-thumb.jpg", "original": "https://cdn.example-news.com/deal.jpg"},
+      "breaking": true
+    },
+    {
+      "type": "news_result",
+      "title": "Summit closes without a joint statement",
+      "url": "https://daily.example.org/summit-closes",
+      "description": "Delegates left without agreement.",
+      "age": "1 day ago",
+      "meta_url": {"hostname": "daily.example.org"}
+    },
+    {
+      "type": "news_result",
+      "title": "Unsupported scheme skipped",
+      "url": "javascript:alert(1)"
+    }
+  ]
+}

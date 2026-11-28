@@ -153,6 +153,12 @@ func TestGetCachesThumbnailsAndFailures(t *testing.T) {
 	if n := g.calls.Load(); n != 5 {
 		t.Errorf("fetches = %d, want 5", n)
 	}
+	// Brave-served thumbnails are Brave Search Results and must not be cached.
+	s.Get(ctx, Thumb, "https://imgs.search.brave.com/good.png")
+	s.Get(ctx, Thumb, "https://imgs.search.brave.com/good.png")
+	if n := g.calls.Load(); n != 7 {
+		t.Errorf("fetches = %d, want 7 (Brave thumbnails uncached)", n)
+	}
 }
 
 func TestPerHostConcurrencyCap(t *testing.T) {

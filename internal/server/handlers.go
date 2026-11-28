@@ -457,7 +457,7 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", img.ContentType)
-	if s.keyMode() {
+	if s.keyMode() || imgproxy.Uncacheable(raw) {
 		h.Set("Cache-Control", "private, no-store")
 	} else {
 		h.Set("Cache-Control", "private, max-age=86400")

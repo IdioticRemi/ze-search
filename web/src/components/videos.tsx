@@ -1,22 +1,25 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ImageOff } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { Result } from "../gen/api";
 import { ApiError } from "../lib/api";
 import { formatPublished } from "../lib/format";
 import type { SearchLanguage } from "../lib/languages";
 import { linkProps } from "../lib/links";
+import { sourceSummary } from "../lib/sources";
 import { videoSearchQuery } from "../lib/queries";
 import type { SiteRules } from "../lib/site-rules";
 import { MetadataDetail, ResultMetadata } from "./result-metadata";
 import { SiteMenuProvider, SiteRuleNotice } from "./site-menu";
 import {
+  AttributionNote,
   DegradedNote,
   ErrorState,
   HiddenResultsNote,
   ResultItem,
   ResultSkeleton,
+  SourcesButton,
   SourcesFailure,
 } from "./results";
 
@@ -207,6 +210,7 @@ export function VideoResults({
             )}
             {(items.length > 0 || hidden > 0) && <DegradedNote items={degraded} />}
             <HiddenResultsNote hidden={hidden} />
+            <AttributionNote results={items.slice(0, limit)} />
           </div>
         )}
       </main>
@@ -232,6 +236,9 @@ function VideoRow({
   favicons: boolean;
 }) {
   const [broken, setBroken] = useState(false);
+  const [showSources, setShowSources] = useState(false);
+  const sourcesId = useId();
+  const sources = sourceSummary(result);
   const video = result.video!;
   const age = result.published ? formatPublished(result.published) : "";
   const author =
@@ -286,8 +293,23 @@ function VideoRow({
                 {age && <MetadataDetail>{age}</MetadataDetail>}
               </>
             }
+            actions={
+              sources && (
+                <SourcesButton
+                  count={sources.count}
+                  expanded={showSources}
+                  controls={sourcesId}
+                  onToggle={() => setShowSources((v) => !v)}
+                />
+              )
+            }
           />
         </div>
+        {showSources && sources && (
+          <p id={sourcesId} className="mt-1 font-mono text-[0.75rem] text-muted">
+            via {sources.text}
+          </p>
+        )}
       </div>
     </article>
   );

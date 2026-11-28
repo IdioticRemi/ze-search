@@ -253,7 +253,7 @@ test("news puts publisher and age above titles and keeps pagination", async () =
         host: "other.com",
         displayUrl: "other.com/story",
         snippet: "",
-        sources: [],
+        sources: [{ provider: "brave" }],
       },
     ],
     answers: [],
@@ -276,6 +276,7 @@ test("news puts publisher and age above titles and keeps pagination", async () =
   expectNoPanel();
   expect(container.textContent).not.toContain("Ask AI");
   expect(container.textContent).not.toContain("Hidden infobox");
+  expect(container.textContent).toContain("Results include Brave Search.");
 });
 
 test.each(["empty", "degraded"])(
@@ -327,7 +328,7 @@ test("videos reveal twenty at a time and fetch only after exhausting the loaded 
     originalIndex: i,
     displayUrl: "youtube.com/watch",
     snippet: "Never show this snippet",
-    sources: [],
+    sources: i === 25 ? [{ provider: "searxng", engines: ["youtube"] }, { provider: "brave" }] : [],
     effect: i === 0 ? "pin" : i === 45 ? "raise" : i === 46 ? "lower" : undefined,
     effectTag: i === 45 ? "trusted" : undefined,
     tags: i === 45 ? ["trusted"] : [],
@@ -376,7 +377,17 @@ test("videos reveal twenty at a time and fetch only after exhausting the loaded 
   expect(container.querySelector("[data-result-link]")?.getAttribute("target")).toBe("_blank");
   expectNoPanel();
   expect(container.textContent).not.toContain("Ask AI");
+  expect(container.textContent).not.toContain("Results include");
   await act(async () => more().click());
+  expect(container.textContent).toContain("Results include Brave Search.");
+  const merged = [...container.querySelectorAll("article")].find((a) =>
+    a.textContent?.includes("Video 25"),
+  )!;
+  const sourcesBtn = [...merged.querySelectorAll("button")].find(
+    (b) => b.textContent === "2 sources",
+  )!;
+  await act(async () => sourcesBtn.click());
+  expect(merged.textContent).toContain("via SearXNG (youtube) · Brave Search");
   expect(container.querySelectorAll("article")).toHaveLength(40);
   expect(fetchSearch).not.toHaveBeenCalled();
   const navigation = mocks.navigate.mock.lastCall?.[0] as
@@ -1148,7 +1159,7 @@ function seedImages() {
     host: "example.com",
     displayUrl: "example.com",
     snippet: "",
-    sources: [],
+    sources: id === "two" ? [{ provider: "brave" }] : [],
     image: {
       thumbnail: `/img?u=${id}`,
       originalUrl: `https://cdn.example.com/${id}`,
@@ -1191,6 +1202,8 @@ test("the viewer opens from the URL, and unknown images are dropped from it", as
   expect(dialog.open).toBe(true);
   expect(dialog.textContent).toContain("Picture two");
   expect(dialog.textContent).toContain("2 / 2");
+  expect(dialog.textContent).toContain("via Brave Search");
+  expect(container.textContent).toContain("Results include Brave Search.");
   expect(mocks.navigate).not.toHaveBeenCalled();
 
   mocks.params = { q: "cats", type: "images", img: "gone" };
@@ -3972,7 +3985,7 @@ test("multi-provider source disclosure, quiet attribution footer, and SearXNG en
   expect(articles[2].textContent).toContain("via SearXNG (google, bing) · Mojeek");
 
   // Quiet attribution footer appears once when Brave results are visible.
-  expect(container.textContent).toContain("Web results include Brave Search.");
+  expect(container.textContent).toContain("Results include Brave Search.");
 
   // Degraded SearXNG engine colliding with a provider name is disambiguated.
   expect(container.textContent).toContain("SearXNG › brave (suspended: too many requests)");
@@ -4001,5 +4014,5 @@ test("multi-provider source disclosure, quiet attribution footer, and SearXNG en
       tookMs: 8,
     });
   });
-  expect(container.textContent).not.toContain("Web results include");
+  expect(container.textContent).not.toContain("Results include");
 });

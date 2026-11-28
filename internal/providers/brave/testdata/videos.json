@@ -1,0 +1,42 @@
+{
+  "type": "videos",
+  "query": {
+    "original": "go generics"
+  },
+  "extra": {"might_be_offensive": false},
+  "results": [
+    {
+      "type": "video_result",
+      "title": "Go generics in &amp; 10 minutes",
+      "url": "https://www.youtube.com/watch?v=abc123",
+      "description": "A quick tour of <strong>type parameters</strong>.",
+      "age": "February 3, 2026",
+      "page_age": "2026-02-03T10:00:00",
+      "video": {
+        "duration": "10:42",
+        "views": 125000,
+        "creator": "Gopher Academy",
+        "publisher": "YouTube",
+        "author": {"name": "gopheracademy", "url": "https://www.youtube.com/@gopheracademy"}
+      },
+      "meta_url": {"hostname": "www.youtube.com"},
+      "thumbnail": {"src": "https://imgs.search.brave.com/video-thumb.jpg", "original": "https://i.ytimg.com/vi/abc123/hqdefault.jpg"}
+    },
+    {
+      "type": "video_result",
+      "title": "Generics deep dive",
+      "url": "https://vimeo.com/123456",
+      "video": {
+        "duration": "1:02:03",
+        "author": {"name": "Conference Talks"}
+      },
+      "thumbnail": {"src": "http://insecure.example.com/thumb.jpg"}
+    },
+    {
+      "type": "video_result",
+      "title": "Malformed metadata stays unknown",
+      "url": "https://videos.example.net/watch/9",
+      "video": {"duration": "about ten minutes", "views": "lots"}
+    }
+  ]
+}

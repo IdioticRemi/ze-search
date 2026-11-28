@@ -9,49 +9,7 @@ import { convert, describeQuery, type CurrencyQuery } from "../lib/instant/curre
 import type { SearchLanguage } from "../lib/languages";
 import { linkProps } from "../lib/links";
 import type { VerticalId } from "../lib/verticals";
-
-// Matches built-in provider display names; Degraded.provider may also be a custom instance name in none mode.
-const PROVIDER_LABELS = new Map<string, string>([
-  ["searxng", "SearXNG"],
-  ["mojeek", "Mojeek"],
-  ["brave", "Brave Search"],
-  ["marginalia", "Marginalia"],
-]);
-
-function providerLabel(id: string): string {
-  return PROVIDER_LABELS.get(id.toLowerCase()) ?? id;
-}
-
-/** Summarizes contributing providers/engines; returns null for single-source results. */
-function sourceSummary(r: Result): { count: number; text: string } | null {
-  const groups = new Map<string, string[]>();
-  for (const s of r.sources) {
-    const key = s.provider;
-    let list = groups.get(key);
-    if (!list) {
-      list = [];
-      groups.set(key, list);
-    }
-    for (const e of s.engines ?? []) {
-      if (!list.includes(e)) list.push(e);
-    }
-  }
-  let count = 0;
-  for (const list of groups.values()) {
-    count += Math.max(1, list.length);
-  }
-  if (count <= 1) return null;
-  if (groups.size === 1) {
-    const [engines] = groups.values();
-    return { count, text: engines.join(" · ") };
-  }
-  const parts: string[] = [];
-  for (const [provider, engines] of groups) {
-    const label = providerLabel(provider);
-    parts.push(engines.length > 0 ? `${label} (${engines.join(", ")})` : label);
-  }
-  return { count, text: parts.join(" · ") };
-}
+import { PROVIDER_LABELS, providerLabel, sourceSummary } from "../lib/sources";
 
 export function ResultItem({
   result,
@@ -110,15 +68,12 @@ export function ResultItem({
             }
             actions={
               sources && (
-                <button
-                  type="button"
-                  aria-expanded={showSources}
-                  aria-controls={sourcesId}
-                  onClick={() => setShowSources((v) => !v)}
-                  className="relative z-10 min-h-6 shrink-0 rounded-md px-1.5 py-0.5 text-[0.75rem] text-muted hover:bg-raised hover:text-fg max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                >
-                  {`${sources.count} sources`}
-                </button>
+                <SourcesButton
+                  count={sources.count}
+                  expanded={showSources}
+                  controls={sourcesId}
+                  onToggle={() => setShowSources((v) => !v)}
+                />
               )
             }
           />
@@ -154,6 +109,25 @@ export function ResultItem({
         </p>
       )}
     </article>
+  );
+}
+
+export function SourcesButton(props: {
+  count: number;
+  expanded: boolean;
+  controls: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={props.expanded}
+      aria-controls={props.controls}
+      onClick={props.onToggle}
+      className="relative z-10 min-h-6 shrink-0 rounded-md px-1.5 py-0.5 text-[0.75rem] text-muted hover:bg-raised hover:text-fg max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+    >
+      {`${props.count} sources`}
+    </button>
   );
 }
 
@@ -449,7 +423,7 @@ export function AttributionNote({ results }: { results: Result[] }) {
     Boolean,
   ) as string[];
   if (names.length === 0) return null;
-  return <p className="text-[0.8rem] text-muted">Web results include {names.join(" and ")}.</p>;
+  return <p className="text-[0.8rem] text-muted">Results include {names.join(" and ")}.</p>;
 }
 
 function degradedNames(items: Degraded[]) {

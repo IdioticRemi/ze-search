@@ -791,7 +791,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                       <DegradedNote items={data.degraded} />
                     )}
                     <HiddenResultsNote hidden={data.hidden} />
-                    {web && <AttributionNote results={data.results} />}
+                    {!maps && <AttributionNote results={data.results} />}
                   </div>
                 )}
               </main>
