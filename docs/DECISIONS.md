@@ -7,7 +7,7 @@ one.
 ## 2026-11-14: Single Go binary with an embedded SPA
 
 Go (net/http, modernc SQLite, `embed`) over Bun-compile or Rust. It's stable
-for long-running home-server use, has low memory use and cross-compiles easily.
+for long-running self-hosted use, has low memory use and cross-compiles easily.
 The frontend is built with Vite+ and embedded. Agreed with an independent
 reviewer (GPT-6.1 Sol).
 
@@ -37,8 +37,8 @@ modelled separately from provider config when Spotify and friends land.
 
 ## 2026-11-14: Auth modes `none` | `password` | `proxy`; only `none` implemented
 
-The deployment is Tailscale-only. `ZE_AUTH` must be set explicitly; the other
-modes fail fast until they're implemented.
+Initially targets trusted-network deployments without a login layer. `ZE_AUTH`
+must be set explicitly; the other modes fail fast until they're implemented.
 
 ## 2026-11-14: Bangs come from Kagi's list (MIT), not Helium's service (AGPL)
 
@@ -89,8 +89,7 @@ suites. Those only pay off at a larger scale.
 
 ## 2026-11-15: AI answers: Kagi-style `?` trigger (reverses the earlier "no `?` trigger")
 
-This reverses the earlier decision against a `?` trigger, at the owner's
-request.
+This reverses the earlier decision against a `?` trigger.
 
 **How answers are triggered:**
 - A query ending in `?` gets an AI answer automatically, as on Kagi. The
@@ -173,10 +172,10 @@ preserves relative order. Blocks remove results. Images only apply blocks; maps
 ignore site rules. The step otherwise works for any vertical. We never fetch
 extra pages to promote a site across page boundaries. AI uses this same order.
 
-## 2026-11-17: Reputation is the owner's tags; no automatic detection
+## 2026-11-17: Reputation is the user's tags; no automatic detection
 
-Reliability is a judgement, and this private tool's owner is the authority.
-Paywall, Cookie wall, Unreliable and Trusted are the owner's notes. We do not
+Reliability is a judgement, so each user is the authority. Paywall, Cookie wall,
+Unreliable and Trusted are user notes. We do not
 fetch result pages to detect these properties. Third-party lists require a
 separate opt-in decision and are not part of this feature.
 
@@ -214,7 +213,7 @@ rather than calling the device weekday “Today” in an unknown place time zone
 
 A pure client classifier recognises short proximity, address and venue-plus-place
 queries and vetoes quoted, scoped, question and technical queries. Only these
-queries, with the owner’s places preference on, incur a cached Maps lookup.
+queries, with the user’s places preference on, incur a cached Maps lookup.
 Cards use the side column at xl and a fixed 224px slot below xl from the first
 render. Empty/error lookups remove the slot; this one shift is accepted when
 web results won the race. After 2.5 seconds following web results, layout gives
@@ -226,7 +225,7 @@ One named home area is a server preference, shared by devices. Browser
 geolocation would prompt per device and expose metre-level precision, while
 SearXNG's map engines accept text. Only the home name is appended to Maps
 near-me queries; coordinates stay local until an explicit maps hand-off.
-The capped 15-request Ghent experiment selected “in”: 60 results within 10 km,
+A capped 15-request local-query experiment selected “in”: 60 results within 10 km,
 versus 57 for “near” and 18 for a plain suffix. Extra explicit location targets
 win over home. Web queries never change. A response hint handles missing home.
 
@@ -261,7 +260,7 @@ have the injected site suffix removed on copies; ambiguous site syntax is omitte
 ## 2026-11-17: AI follow-up conversations live in browser memory only
 
 A follow-up thread is history, and the vision says no history unless the
-owner opts in. So the server keeps no session, table or cache for it: the
+user opts in. So the server keeps no session, table or cache for it: the
 browser sends the whole thread with each question (`POST /api/ai/followup`,
 a POST because a conversation does not belong in a URL, and so it passes the
 same-origin check). The thread sits in the in-memory query cache next to the
@@ -269,10 +268,11 @@ first answer, so Back restores it and a reload or new search drops it.
 
 The browser never sends sources. The server rebuilds them from the same cached
 search, so citation numbers match the first answer and a request cannot inject
-evidence. Earlier answers are text the browser sends back; with one owner on a
-private network that is acceptable, and the server still validates and clips
-them. At most five follow-ups, sharing the AI concurrency cap; follow-up answers
-are not cached, because the key would be the whole thread.
+evidence. Earlier answers are text the browser sends back; for a trusted
+single-user or authenticated-profile session that is acceptable, and the server
+still validates and clips them. At most five follow-ups, sharing the AI
+concurrency cap; follow-up answers are not cached, because the key would be the
+whole thread.
 
 The field's row is reserved from the first render, like the panel body, so it
 appearing when the answer finishes does not move the results.
@@ -281,14 +281,14 @@ appearing when the answer finishes does not move the results.
 
 Reading result pages is slower and makes the server contact result sites, so
 it is opt-in in Settings (off by default) and, even when on, runs only when
-the owner presses **Go deeper** on a finished answer. Automatic answers stay
+the user presses **Go deeper** on a finished answer. Automatic answers stay
 snippet-based and fast.
 
 - **Fetching:** only through `internal/fetch` (https, public addresses, size,
   time and redirect caps), at most the top 3 https sources, one GET each,
   never retried. A failed page is skipped and its snippet still used; failures
   are remembered for 10 minutes. The user agent is the server's usual honest one.
-- **No robots.txt:** this is one user-initiated fetch of a page the owner is
+- **No robots.txt:** this is one user-initiated fetch of a page the user is
   about to open, not a crawl, so we don't consult robots.txt.
 - **Extraction is deliberately simple:** `golang.org/x/net/html` tokeniser, no
   readability library and no JavaScript. Drop non-content and hidden elements,
@@ -300,7 +300,7 @@ snippet-based and fast.
 
 ## 2026-11-17: Bundled reputation lists: Wikipedia RSP and Bypass Paywalls Clean
 
-Chosen by the owner after the research on #18. Both are embedded, regenerated
+Chosen after the research on #18. Both are embedded, regenerated
 by hand with `tools/reputation-update`, never fetched at runtime and off by
 default.
 
@@ -318,13 +318,13 @@ default.
   its licence changes.
 - **Not bundled:** domain-quality ratings (Lin et al.), the Lasser list, Iffy,
   MBFC and NewsGuard, for missing or proprietary licences. Cookie wall stays
-  owner-only: no maintained list has a usable licence.
+  user-only: no maintained list has a usable licence.
 
-The owner always wins: their tags are kept, an opposite owner tag suppresses
+The user always wins: their tags are kept, an opposite user tag suppresses
 a list's tag, and a dismissal suppresses the tag from every list for the
 domain and its subdomains. Dismissals live in their own table,
 `domain_tag_dismissals`: a binary from before lists reads every `domain_tags`
-row as an owner tag, so a rollback would otherwise turn "not trusted" into
+row as a user tag, so a rollback would otherwise turn "not trusted" into
 "trusted".
 
 ## 2026-11-18: Result metadata reserves touch targets
@@ -365,7 +365,7 @@ the same domain.
   or on a direct `hasPart` `WebPageElement`. Truncated prefixes require a
   closed `</script>` and an explicit URL match (no identifier-less fallback).
   No keyword matching, banner heuristics or JavaScript execution.
-- **Kind to publishers and the home IP:** Process-wide non-blocking concurrency
+- **Kind to publishers and the server IP:** Process-wide non-blocking concurrency
   caps (4 global, 1 per normalized host), in-flight URL coalescing on a
   server-owned timeout, deterministic highest-ranked admission per host, and
   in-memory LRU caching (1,024 URL digests: 1 hour for completed/deterministic
@@ -377,7 +377,7 @@ the same domain.
 
 To share one ze-search installation across people and devices without email,
 usernames, passwords, OAuth or query history, we add explicit `ZE_AUTH=key`
-mode while preserving `ZE_AUTH=none` for unconverted single-owner volumes.
+mode while preserving `ZE_AUTH=none` for unconverted single-user volumes.
 
 - **One permanent account key per profile + independent management handle:**
   Each profile has one active 32-byte random base64url key (43 chars) stored
@@ -501,3 +501,18 @@ in UTC (`requests`, `errors`, `rate_limited`, `auth_errors`, `fallback_used`,
   in-memory map; a background goroutine flushes every 30 s, prunes rows older
   than 90 days on startup and daily rollover, and graceful shutdown flushes
   once after HTTP handlers drain.
+
+## 2026-11-28: Bring-your-own providers per tab; no scrapers
+
+Each installation chooses its own providers per tab—free APIs, paid API credits,
+or a self-hosted SearXNG—rather than relying on a single fixed upstream.
+
+- **No scrapers:** ze-search writes no scrapers of its own. Providers are
+  official APIs or a SearXNG instance, and SearXNG stays a first-class provider
+  rather than something to replace.
+- **Fallback for paid or rate-limited providers:** put paid or tightly
+  rate-limited providers behind `fallback` mode so primary providers handle
+  ordinary traffic and quotas last.
+- **Small, deliberate set:** add providers people actually need, keep the
+  compiled-in set small, and give every adapter `testdata/` fixtures and
+  settings copy explaining what leaves the server.
