@@ -32,6 +32,7 @@ export default defineConfig({
     proxy: {
       "/api": backend,
       "/manage/api": backend,
+      "/setup/api": backend,
       "/suggest": backend,
       "/opensearch.xml": backend,
       "/fav": backend,

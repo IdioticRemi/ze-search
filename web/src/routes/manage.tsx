@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { AIAdminSection } from "../components/ai-section";
 import { Logo } from "../components/chrome";
 import { ProvidersSection } from "../components/providers-section";
+import { TabsSection } from "../components/tabs-section";
 import {
   ApiError,
   getManageSession,
@@ -14,8 +15,10 @@ import {
   manageDeleteProvider,
   manageDiscoverAIModels,
   manageGetAIConfig,
+  manageGetTabs,
   manageListProviders,
   managePutAIConfig,
+  managePutTabs,
   manageReorderProviders,
   manageTestProvider,
   manageUpdateProvider,
@@ -32,6 +35,12 @@ const manageProvidersApi = {
   remove: manageDeleteProvider,
   reorder: manageReorderProviders,
   test: manageTestProvider,
+};
+
+const manageTabsApi = {
+  queryKey: ["manage", "tabs"] as const,
+  get: manageGetTabs,
+  put: managePutTabs,
 };
 
 const manageAIApi = {
@@ -269,6 +278,10 @@ export function ManagePage() {
 
       <div className="space-y-10">
         <ProvidersSection api={manageProvidersApi} />
+        <TabsSection
+          api={manageTabsApi}
+          description="Turned-off tabs are hidden for every profile. Each device can still hide more."
+        />
         <AIAdminSection
           api={manageAIApi}
           description="Shared OpenAI-compatible AI endpoint available to profiles that choose to use AI answers. Never exposes profile searches or personal settings."

@@ -31,17 +31,16 @@ export function BackLink({ label }: { label: string }) {
 export function Logo({
   size = "sm",
   wordmark = "responsive",
+  link = true,
 }: {
   size?: "sm" | "lg";
   wordmark?: "responsive" | "always";
+  /** False renders a plain mark (pages where home is not reachable yet). */
+  link?: boolean;
 }) {
   const lg = size === "lg";
-  return (
-    <Link
-      to="/"
-      aria-label="ze-search home"
-      className="relative inline-flex shrink-0 items-center gap-2.5 rounded-lg pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:min-h-11 pointer-coarse:before:min-w-11 pointer-coarse:before:h-full pointer-coarse:before:w-full pointer-coarse:before:-translate-1/2"
-    >
+  const mark = (
+    <>
       <span
         aria-hidden
         className={[
@@ -62,6 +61,22 @@ export function Logo({
         <span className="font-[750]">ze</span>
         <span className="font-[350] text-fg-soft">-search</span>
       </span>
+    </>
+  );
+  if (!link) {
+    return (
+      <span role="img" aria-label="ze-search" className="inline-flex shrink-0 items-center gap-2.5">
+        {mark}
+      </span>
+    );
+  }
+  return (
+    <Link
+      to="/"
+      aria-label="ze-search home"
+      className="relative inline-flex shrink-0 items-center gap-2.5 rounded-lg pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:min-h-11 pointer-coarse:before:min-w-11 pointer-coarse:before:h-full pointer-coarse:before:w-full pointer-coarse:before:-translate-1/2"
+    >
+      {mark}
     </Link>
   );
 }

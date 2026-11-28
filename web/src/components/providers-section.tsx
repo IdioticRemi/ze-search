@@ -158,8 +158,14 @@ function supportsWeb(instance: ProviderInstance, types: ProviderType[]): boolean
   return servedVerticals(instance.type, instance.config, types).includes("web");
 }
 
-function newConfig(type: string, types: ProviderType[]): Record<string, unknown> {
+function newConfig(
+  type: string,
+  types: ProviderType[],
+  setup?: ProvidersSetupOptions,
+): Record<string, unknown> {
   const info = types.find((t) => t.type === type);
+  // First-run setup prefills SearXNG with ZE_SEARXNG_URL.
+  if (type === "searxng" && setup?.searxngUrl) return { url: setup.searxngUrl };
   return hasTabChoice(type) && info ? { verticals: [...info.verticals] } : {};
 }
 
@@ -245,18 +251,44 @@ function useProviderMutation<T>(
       // Provider changes invalidate cached result pages.
       invalidateResults(qc);
       void qc.invalidateQueries({ queryKey: ["verticals"] });
+      // Which tabs can be switched on depends on the providers (Settings, /manage, setup).
+      void qc.invalidateQueries({ predicate: (q) => q.queryKey.at(-1) === "tabs" });
       onDone?.();
     },
   });
 }
 
-export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) {
+/** Options used by first-run setup. */
+export type ProvidersSetupOptions = {
+  /** Prefills a new SearXNG provider (ZE_SEARXNG_URL). */
+  searxngUrl?: string;
+  /** Adding or saving needs a connection test of the current form first. */
+  requireTest?: boolean;
+  /** Reports whether an editor is open, so the caller can avoid losing a draft. */
+  onEditingChange?: (editing: boolean) => void;
+};
+
+export function ProvidersSection({
+  api = DEFAULT_API,
+  setupOptions,
+}: {
+  api?: ProvidersApi;
+  setupOptions?: ProvidersSetupOptions;
+}) {
+  const embedded = setupOptions !== undefined;
   const { data, isPending, isError } = useQuery({
     queryKey: api.queryKey,
     queryFn: api.list,
     refetchInterval: 30_000,
   });
-  const [editing, setEditing] = useState<number | "new" | null>(null);
+  const [editing, setEditingState] = useState<number | "new" | null>(null);
+  const setEditing = (next: number | "new" | null) => {
+    setEditingState(next);
+    setupOptions?.onEditingChange?.(next !== null);
+  };
+  // Leaving the section (e.g. Back in setup) closes any open editor.
+  const onEditingChange = setupOptions?.onEditingChange;
+  useEffect(() => () => onEditingChange?.(false), [onEditingChange]);
   const [confirmDisable, setConfirmDisable] = useState<{
     id: number;
     impact: WebImpact;
@@ -360,6 +392,7 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
       title="Providers"
       description="Where results come from, merged in this order. Fallback providers are only asked when the others come up empty."
       status={status}
+      embedded={embedded}
     >
       {isPending && <p className="py-4 text-sm text-muted">Loading…</p>}
       {isError && <p className="py-4 text-sm text-danger">Couldn't load providers.</p>}
@@ -540,6 +573,7 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
                 instances={instances}
                 encryptionAvailable={encryptionAvailable}
                 instance={p}
+                setupOptions={setupOptions}
                 onSaved={() => {
                   markSaved();
                   setEditing(null);
@@ -562,6 +596,7 @@ export function ProvidersSection({ api = DEFAULT_API }: { api?: ProvidersApi }) 
             types={types}
             instances={instances}
             encryptionAvailable={encryptionAvailable}
+            setupOptions={setupOptions}
             onSaved={() => {
               markSaved();
               setEditing(null);
@@ -703,6 +738,7 @@ function ProviderEditor({
   instances,
   encryptionAvailable,
   instance,
+  setupOptions,
   onSaved,
   onDeleted,
   onCancel,
@@ -712,6 +748,7 @@ function ProviderEditor({
   instances: ProviderInstance[];
   encryptionAvailable: boolean;
   instance?: ProviderInstance;
+  setupOptions?: ProvidersSetupOptions;
   onSaved: () => void;
   onDeleted: () => void;
   onCancel: () => void;
@@ -736,7 +773,7 @@ function ProviderEditor({
       name: first?.name ?? "",
       enabled: true,
       useMode: defaultUseModeForNew(type, instances, types),
-      config: newConfig(type, types),
+      config: newConfig(type, types, setupOptions),
       key: { mode: "keep" },
     };
   });
@@ -802,7 +839,7 @@ function ProviderEditor({
       type: nextType,
       name: keepName ? draft.name : (nextTypeInfo?.name ?? nextType),
       useMode: defaultUseModeForNew(nextType, instances, types),
-      config: newConfig(nextType, types),
+      config: newConfig(nextType, types, setupOptions),
       key: { mode: "keep" },
     });
   }
@@ -847,6 +884,16 @@ function ProviderEditor({
         ? "Testing uses the shared public key's 1 req / 5 s limit."
         : null;
 
+  // Setup asks for a test of exactly this form before adding; a failed test
+  // still allows "Add anyway" (the server may come up later).
+  const needsTest = !!setupOptions?.requireTest && !test.data;
+  const submitLabel = instance
+    ? test.data && !test.data.ok && setupOptions?.requireTest
+      ? "Save anyway"
+      : "Save"
+    : test.data && !test.data.ok && setupOptions?.requireTest
+      ? "Add anyway"
+      : "Add provider";
   const deleteImpact = instance ? webRemovalImpact(instance, instances, types) : null;
   const error = save.error ?? remove.error;
 
@@ -860,7 +907,8 @@ function ProviderEditor({
       className="-mx-4 mt-3 space-y-4 bg-raised/60 px-4 py-4 sm:mx-0 sm:rounded-xl sm:border sm:border-line sm:bg-bg sm:p-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(draft);
+        if (needsTest) test.mutate(draft);
+        else save.mutate(draft);
       }}
     >
       {!instance && types.length > 1 && (
@@ -1080,19 +1128,22 @@ function ProviderEditor({
 
       <div className="space-y-2 pt-1">
         <div className="flex flex-wrap items-center gap-2">
+          {!needsTest && (
+            <button
+              type="submit"
+              disabled={save.isPending || saveBlockedByEncryption}
+              className={primaryBtn}
+            >
+              {save.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
+              {submitLabel}
+            </button>
+          )}
           <button
-            type="submit"
-            disabled={save.isPending || saveBlockedByEncryption}
-            className={primaryBtn}
-          >
-            {save.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
-            {instance ? "Save" : "Add provider"}
-          </button>
-          <button
-            type="button"
-            onClick={() => test.mutate(draft)}
+            // While a test is required it is the primary action, and Enter runs it.
+            type={needsTest ? "submit" : "button"}
+            onClick={needsTest ? undefined : () => test.mutate(draft)}
             disabled={test.isPending || testBlockedByEncryption}
-            className={secondaryBtn}
+            className={needsTest ? primaryBtn : secondaryBtn}
           >
             {test.isPending ? (
               <Loader2 aria-hidden className="size-4 animate-spin" />
@@ -1116,6 +1167,11 @@ function ProviderEditor({
             </button>
           )}
         </div>
+        {needsTest && !test.isPending && (
+          <p className="text-[0.76rem] text-muted">
+            Test the connection before {instance ? "saving" : "adding"}.
+          </p>
+        )}
         {testCostHint && <p className="text-[0.76rem] text-muted">{testCostHint}</p>}
       </div>
 

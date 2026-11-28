@@ -10,6 +10,8 @@ import { useHiddenTabs } from "../lib/device";
 import { VERTICALS, supportsLens, supportsOmit, type VerticalId } from "../lib/verticals";
 import { LensEmpty, SearchAllSites } from "../components/lens-state";
 import { VerticalTabs } from "../components/vertical-tabs";
+import { SetupGapState } from "../components/setup-gaps";
+import { isSetupGap } from "../lib/api";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Clock, Languages, Sparkles, X } from "lucide-react";
@@ -635,7 +637,10 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 <SiteRuleNotice siteRules={siteRules} />
                 {(isPending || !aiDecided) && <ResultSkeleton />}
 
-                {error && !data && aiDecided && (
+                {error && !data && aiDecided && isSetupGap(error) && (
+                  <SetupGapState error={error} q={q} type={type} />
+                )}
+                {error && !data && aiDecided && !isSetupGap(error) && (
                   <ErrorState
                     title={invalidLens ? "This lens is unavailable" : undefined}
                     message={errMsg}

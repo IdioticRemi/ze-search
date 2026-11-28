@@ -12,8 +12,8 @@ export function RootLayout() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const isManage = pathname.startsWith("/manage");
-  // Installation management (/manage) stays completely isolated from personal profile state.
+  const isManage = pathname.startsWith("/manage") || pathname.startsWith("/setup");
+  // Installation management (/manage) and first-run setup stay isolated from personal profile state.
   useAuthCoordinator(!isManage);
   const rotatedKey = usePendingRotatedKey();
   if (rotatedKey && !isManage) {
