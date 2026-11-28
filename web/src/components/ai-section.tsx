@@ -1,7 +1,7 @@
 import { Autocomplete } from "@base-ui/react/autocomplete";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, KeyRound, Loader2, Search as SearchIcon, TriangleAlert } from "lucide-react";
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import type { AIConfig, AIConfigInput, AIModelsRequest, AIModelsResponse } from "../gen/api";
 import { aiConfigQuery, aiStatusQuery } from "../lib/ai";
 import { ApiError, discoverAIModels, getAIConfig, putAIConfig } from "../lib/api";
@@ -31,9 +31,14 @@ const DEFAULT_AI_API: AIAdminApi = {
 export function AIAdminSection({
   api = DEFAULT_AI_API,
   description = "Answers grounded on search results, from any OpenAI-compatible API (OpenAI, OpenRouter, Ollama, LiteLLM…).",
+  embedded = false,
+  onDirtyChange,
 }: {
   api?: AIAdminApi;
   description?: string;
+  embedded?: boolean;
+  /** Reports unsaved edits (first-run setup warns before moving on). */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { data: cfg, isError } = useQuery({
     queryKey: api.queryKey,
@@ -41,9 +46,9 @@ export function AIAdminSection({
     staleTime: 5 * 60_000,
   });
   return (
-    <Section id="ai" title="AI answers" description={description}>
+    <Section id="ai" title="AI answers" description={description} embedded={embedded}>
       {isError && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
-      {cfg && <AIForm cfg={cfg} api={api} />}
+      {cfg && <AIForm cfg={cfg} api={api} onDirtyChange={onDirtyChange} />}
     </Section>
   );
 }
@@ -118,7 +123,15 @@ export function AISection() {
   );
 }
 
-function AIForm({ cfg, api }: { cfg: AIConfig; api: AIAdminApi }) {
+function AIForm({
+  cfg,
+  api,
+  onDirtyChange,
+}: {
+  cfg: AIConfig;
+  api: AIAdminApi;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const qc = useQueryClient();
   const ids = { base: useId(), key: useId(), model: useId(), tokens: useId() };
   const [baseUrl, setBaseUrl] = useState(cfg.baseUrl);
@@ -163,6 +176,10 @@ function AIForm({ cfg, api }: { cfg: AIConfig; api: AIAdminApi }) {
     readPages !== cfg.readPages ||
     (maxTokens ? Number(maxTokens) : 0) !== cfg.maxTokens ||
     apiKey !== undefined;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   return (
     <form onSubmit={onSubmit} className="space-y-4 py-4">

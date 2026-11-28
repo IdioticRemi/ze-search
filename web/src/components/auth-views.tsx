@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   TriangleAlert,
 } from "lucide-react";
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { IssuedKeyResponse } from "../gen/api";
 import { ApiError, loginWithKey } from "../lib/api";
 import {
@@ -336,12 +336,19 @@ export function IssuedKeyCard({
   subtitle,
   signedOutAfterRotation = false,
   onContinueSignIn,
+  actions,
+  titleAs: Title = "h1",
+  privacyNote = true,
 }: {
   issued: IssuedKeyResponse;
   title: string;
   subtitle: string;
   signedOutAfterRotation?: boolean;
   onContinueSignIn?: () => void;
+  /** Replaces the default buttons (first-run setup supplies its own). */
+  actions?: ReactNode;
+  titleAs?: "h1" | "h2";
+  privacyNote?: boolean;
 }) {
   const keyInputRef = useRef<HTMLInputElement>(null);
   const [copiedKey, setCopiedKey] = useState(false);
@@ -374,7 +381,7 @@ export function IssuedKeyCard({
       <div className="flex items-start gap-3">
         <ShieldCheck aria-hidden className="mt-0.5 size-5 shrink-0 text-ok" />
         <div>
-          <h1 className="text-lg font-semibold text-fg">{title}</h1>
+          <Title className="text-lg font-semibold text-fg">{title}</Title>
           <p className="mt-1 text-sm text-muted">{subtitle}</p>
         </div>
       </div>
@@ -451,35 +458,39 @@ export function IssuedKeyCard({
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-2.5 pt-2">
-        {signedOutAfterRotation ? (
-          <button
-            type="button"
-            onClick={onContinueSignIn}
-            className="inline-flex h-10 items-center justify-center rounded-xl bg-fg px-4 text-sm font-medium text-bg pointer-coarse:min-h-11"
-          >
-            Sign in with new key
-          </button>
-        ) : (
-          <>
-            <Link
-              to="/"
+      {actions === null ? null : (
+        <div className="flex flex-wrap gap-2.5 pt-2">
+          {actions !== undefined ? (
+            actions
+          ) : signedOutAfterRotation ? (
+            <button
+              type="button"
+              onClick={onContinueSignIn}
               className="inline-flex h-10 items-center justify-center rounded-xl bg-fg px-4 text-sm font-medium text-bg pointer-coarse:min-h-11"
             >
-              Start searching
-            </Link>
-            <Link
-              to="/settings"
-              hash="browser"
-              className="inline-flex h-10 items-center justify-center rounded-xl border border-line-strong px-4 text-sm font-medium text-fg hover:bg-raised pointer-coarse:min-h-11"
-            >
-              Set up browser search
-            </Link>
-          </>
-        )}
-      </div>
+              Sign in with new key
+            </button>
+          ) : (
+            <>
+              <Link
+                to="/"
+                className="inline-flex h-10 items-center justify-center rounded-xl bg-fg px-4 text-sm font-medium text-bg pointer-coarse:min-h-11"
+              >
+                Start searching
+              </Link>
+              <Link
+                to="/settings"
+                hash="browser"
+                className="inline-flex h-10 items-center justify-center rounded-xl border border-line-strong px-4 text-sm font-medium text-fg hover:bg-raised pointer-coarse:min-h-11"
+              >
+                Set up browser search
+              </Link>
+            </>
+          )}
+        </div>
+      )}
 
-      <PrivacyLimitsNote />
+      {privacyNote && <PrivacyLimitsNote />}
     </div>
   );
 }

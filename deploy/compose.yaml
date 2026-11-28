@@ -5,9 +5,9 @@ services:
     image: ghcr.io/idioticremi/ze-search:latest # or pin a version (e.g. 1.2) or sha-xxxxxxx tag
     restart: unless-stopped
     environment:
-      ZE_AUTH: none # use `key` for multi-user private profiles (see docs/DEPLOYMENT.md)
+      ZE_AUTH: none # or `key` for multi-user private profiles; omit to choose in first-run setup (see docs/DEPLOYMENT.md)
       ZE_PUBLIC_URL: http://localhost:8080 # set to your canonical https:// origin in key mode
-      ZE_SEARXNG_URL: http://searxng:8080 # seeds the first SearXNG provider on an empty database
+      ZE_SEARXNG_URL: http://searxng:8080 # prefills the first provider in first-run setup (seeds it directly with ZE_SKIP_SETUP or on pre-wizard installs)
       # ZE_SECRET_KEY: ${ZE_SECRET_KEY} # required in key mode, or to store provider/AI API keys (openssl rand -base64 32)
       # ZE_TRUSTED_PROXIES: 172.16.0.0/12 # reverse-proxy CIDR(s) for per-client auth rate limiting
       # ZE_LEGACY_SECRET_KEY: ${ZE_LEGACY_SECRET_KEY} # only during first cutover from a shorter/older secret

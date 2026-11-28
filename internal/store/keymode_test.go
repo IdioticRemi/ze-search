@@ -194,6 +194,12 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if err := legacy.SetSetting(ctx, "rates", map[string]any{"rates": map[string]any{"base": "EUR"}}); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := legacy.SetDisabledVerticals(ctx, []api.Vertical{api.VerticalNews}); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.MarkSetupCompleted(ctx); err != nil {
+			t.Fatal(err)
+		}
 		if err := legacy.PutFavicon(ctx, canaryFaviconHost, Favicon{ContentType: "image/png", Data: []byte("fakeicon"), FetchedAt: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
@@ -273,11 +279,18 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if err := converted.Setting(ctx, "imgproxy", &imgCfg); err != nil || !bytes.Equal(imgCfg.Key, origImgKey) {
 			t.Fatalf("migrated imgproxy key mismatch: %v", err)
 		}
+		// Installation tabs and the setup marker survive the upgrade.
+		if off, err := converted.DisabledVerticals(ctx); err != nil || len(off) != 1 || off[0] != api.VerticalNews {
+			t.Fatalf("migrated tabs = %v %v", off, err)
+		}
 		// Legacy favicon cache excluded.
 		if _, err := converted.Favicon(ctx, canaryFaviconHost); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expected legacy favicon excluded, got err=%v", err)
 		}
 		converted.Close()
+		if st, err := ReadDirState(ctx, dir); err != nil || !st.SetupCompleted || st.AuthMode != "key" {
+			t.Fatalf("dir state after upgrade = %+v %v", st, err)
+		}
 
 		// Scan every file in the active volume for any plaintext canary (DB, WAL, SHM, temp files).
 		scanDirForCanaries(t, dir, []string{

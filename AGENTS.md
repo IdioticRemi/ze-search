@@ -67,7 +67,7 @@ explicit developer preferences can override.
 | Task | Command |
 |------|---------|
 | Install JS deps (also installs the git hook) | `vp install` |
-| Run the API on :8080 (no provider / local stub) | `ZE_AUTH=none ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server` (use `ZE_SEARXNG_URL=http://127.0.0.1:<port>` for a local fixture stub; **never** `search.exor.be`) |
+| Run the API on :8080 (no provider / local stub) | `ZE_AUTH=none ZE_SKIP_SETUP=1 ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server` (use `ZE_SEARXNG_URL=http://127.0.0.1:<port>` for a local fixture stub; **never** `search.exor.be`; drop `ZE_SKIP_SETUP` to walk the first-run wizard) |
 | Run the UI with HMR on :5173 (proxies to :8080) | `vp run dev:web` |
 | Regenerate TS types from `internal/api` | `vp run gen` |
 | **Before you finish** | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck |

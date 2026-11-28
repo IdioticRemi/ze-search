@@ -11,6 +11,7 @@ import { ManagePage } from "./routes/manage";
 import { NotFound } from "./routes/not-found";
 import { SearchPage } from "./routes/search";
 import { SettingsPage } from "./routes/settings";
+import { SetupPage } from "./routes/setup";
 
 const rootRoute = createRootRoute({
   component: RootLayout,
@@ -104,6 +105,12 @@ const manageRoute = createRoute({
   component: ManagePage,
 });
 
+const setupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/setup",
+  component: SetupPage,
+});
+
 const routeTree = rootRoute.addChildren([
   homeRoute,
   searchRoute,
@@ -113,6 +120,7 @@ const routeTree = rootRoute.addChildren([
   inviteRoute,
   recoverRoute,
   manageRoute,
+  setupRoute,
 ]);
 
 export const router = createRouter({

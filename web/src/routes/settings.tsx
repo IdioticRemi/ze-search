@@ -6,17 +6,7 @@ import { useHiddenTabs, setTabHidden } from "../lib/device";
 import { invalidateResults } from "../lib/ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  Check,
-  Circle,
-  Copy,
-  Loader2,
-  Monitor,
-  Moon,
-  Sun,
-  Trash2,
-  TriangleAlert,
-} from "lucide-react";
+import { Check, Circle, Copy, Monitor, Moon, Sun, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
 import { AccountSection, RotatedKeyLostNotice } from "../components/account-section";
@@ -26,7 +16,8 @@ import { BackLink } from "../components/chrome";
 import { BangsSection } from "../components/bangs-section";
 import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
-import { Section } from "../components/settings-section";
+import { SaveStatus, Section } from "../components/settings-section";
+import { TabsSection } from "../components/tabs-section";
 import type { DomainAction } from "../gen/api";
 import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
 import {
@@ -55,6 +46,7 @@ const NONE_SECTIONS = [
   { id: "appearance", label: "Appearance" },
   { id: "search", label: "Search" },
   { id: "providers", label: "Providers" },
+  { id: "tabs", label: "Search tabs" },
   { id: "ai", label: "AI answers" },
   { id: "domains", label: "Site rules" },
   { id: "lenses", label: "Lenses" },
@@ -267,6 +259,7 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           <AppearanceSection />
           <SearchSection />
           {!keyMode && <ProvidersSection />}
+          {!keyMode && <TabsSection />}
           <AISection />
           <DomainsSection />
           <LensesSection />
@@ -301,7 +294,7 @@ function AppearanceSection() {
           },
         ]}
       />
-      <div className="py-3 text-sm font-medium">Search tabs</div>
+      <div className="py-3 text-sm font-medium">Tabs on this device</div>
       <div className="flex justify-between py-3 text-sm">
         <span>Web</span>
         <span className="text-muted">Always on (locked)</span>
@@ -345,52 +338,6 @@ function AppearanceSection() {
       />
     </Section>
   );
-}
-
-function SaveStatus({
-  state,
-  savedAt,
-  onRetry,
-}: {
-  state: "idle" | "pending" | "success" | "error";
-  savedAt: number;
-  onRetry: () => void;
-}) {
-  // Hide "Saved" a moment after each successful save.
-  const [hiddenAt, setHiddenAt] = useState(0);
-  useEffect(() => {
-    if (state !== "success") return;
-    const t = setTimeout(() => setHiddenAt(savedAt), 1800);
-    return () => clearTimeout(t);
-  }, [state, savedAt]);
-  const showSaved = hiddenAt !== savedAt;
-
-  if (state === "pending")
-    return (
-      <span className="inline-flex items-center gap-1 text-muted">
-        <Loader2 aria-hidden className="size-3.5 animate-spin" /> Saving…
-      </span>
-    );
-  if (state === "error")
-    return (
-      <span className="inline-flex items-center gap-1.5 text-danger">
-        <TriangleAlert aria-hidden className="size-3.5" /> Couldn't save.
-        <button
-          type="button"
-          onClick={onRetry}
-          className="font-medium underline underline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-        >
-          Retry
-        </button>
-      </span>
-    );
-  if (state === "success" && showSaved)
-    return (
-      <span className="inline-flex items-center gap-1 text-ok">
-        <Check aria-hidden className="size-3.5" /> Saved
-      </span>
-    );
-  return null;
 }
 
 function SearchSection() {
@@ -680,7 +627,14 @@ function CopyField({ label, value }: { label: string; value: string }) {
   );
 }
 
-function BrowserSection({ keyMode }: { keyMode: boolean }) {
+export function BrowserSection({
+  keyMode,
+  embedded = false,
+}: {
+  keyMode: boolean;
+  /** Inside first-run setup, which shows its own heading. */
+  embedded?: boolean;
+}) {
   const origin = window.location.origin;
   const [showKeyed, setShowKeyed] = useState(false);
   const [localKey, setLocalKey] = useState("");
@@ -691,6 +645,7 @@ function BrowserSection({ keyMode }: { keyMode: boolean }) {
     <Section
       id="browser"
       title="Browser setup"
+      embedded={embedded}
       description={
         keyMode
           ? "Make ze-search your default search engine. Recommended: use the ordinary cookie-backed URL below (contains no credential)."

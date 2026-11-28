@@ -7,17 +7,19 @@ export function Switch({
   onChange,
   label,
   description,
+  disabled,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
   description?: string;
+  disabled?: boolean;
 }) {
   const id = useId();
   return (
     <div className="flex items-start justify-between gap-6 py-3">
       <div>
-        <label htmlFor={id} className="text-[0.95rem] text-fg">
+        <label htmlFor={id} className={`text-[0.95rem] ${disabled ? "text-muted" : "text-fg"}`}>
           {label}
         </label>
         {description && <p className="mt-0.5 text-[0.82rem] text-muted">{description}</p>}
@@ -25,6 +27,7 @@ export function Switch({
       <SwitchButton
         id={id}
         checked={checked}
+        disabled={disabled}
         onChange={onChange}
         label={label}
         className="mt-0.5"

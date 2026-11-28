@@ -28,6 +28,10 @@ import type {
   ProviderTestResult,
   Rates,
   SearchResponse,
+  SetupProgressInput,
+  SetupState,
+  TabSettings,
+  TabSettingsInput,
   TagList,
   VerticalsResponse,
 } from "../gen/api";
@@ -40,6 +44,14 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+/** Search errors that settings fix, not retries: no provider, or a tab turned off. */
+export function isSetupGap(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === "no_providers" || error.code === "vertical_disabled")
+  );
 }
 
 const networkError = () =>
@@ -269,6 +281,54 @@ export const managePutAIConfig = (c: AIConfigInput) =>
 export const manageDiscoverAIModels = (r: AIModelsRequest) =>
   request<AIModelsResponse>("/manage/api/ai/models", { method: "POST", body: JSON.stringify(r) });
 
+export const manageGetTabs = () => request<TabSettings>("/manage/api/tabs");
+export const managePutTabs = (t: TabSettingsInput) =>
+  request<TabSettings>("/manage/api/tabs", { method: "PUT", body: JSON.stringify(t) });
+
+// ---- first-run setup (/setup/api/*) ----
+
+export const openSetupLink = (token: string) =>
+  request<void>("/setup/api/session", { method: "POST", body: JSON.stringify({ token }) });
+export const getSetupState = () => request<SetupState>("/setup/api/state");
+export const chooseSetupAuthMode = (mode: "none" | "key") =>
+  request<void>("/setup/api/auth-mode", { method: "POST", body: JSON.stringify({ mode }) });
+export const issueSetupProfileKey = (replace = false) =>
+  request<IssuedKeyResponse>("/setup/api/profile", {
+    method: "POST",
+    body: JSON.stringify(replace ? { replace } : {}),
+  });
+export const putSetupProgress = (p: SetupProgressInput) =>
+  request<SetupState>("/setup/api/progress", { method: "PUT", body: JSON.stringify(p) });
+export const completeSetup = () => request<void>("/setup/api/complete", { method: "POST" });
+export const setupListProviders = () => request<ProvidersResponse>("/setup/api/providers");
+export const setupCreateProvider = (p: ProviderInput) =>
+  request<ProvidersResponse>("/setup/api/providers", { method: "POST", body: JSON.stringify(p) });
+export const setupUpdateProvider = (id: number, p: ProviderInput) =>
+  request<ProvidersResponse>(`/setup/api/providers/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(p),
+  });
+export const setupDeleteProvider = (id: number) =>
+  request<ProvidersResponse>(`/setup/api/providers/${id}`, { method: "DELETE" });
+export const setupReorderProviders = (ids: number[]) =>
+  request<ProvidersResponse>("/setup/api/providers/order", {
+    method: "PUT",
+    body: JSON.stringify({ ids }),
+  });
+export const setupTestProvider = (p: ProviderInput & { id?: number }) =>
+  request<ProviderTestResult>("/setup/api/providers/test", {
+    method: "POST",
+    body: JSON.stringify(p),
+  });
+export const setupGetTabs = () => request<TabSettings>("/setup/api/tabs");
+export const setupPutTabs = (t: TabSettingsInput) =>
+  request<TabSettings>("/setup/api/tabs", { method: "PUT", body: JSON.stringify(t) });
+export const setupGetAIConfig = () => request<AIConfig>("/setup/api/ai/config");
+export const setupPutAIConfig = (c: AIConfigInput) =>
+  request<AIConfig>("/setup/api/ai/config", { method: "PUT", body: JSON.stringify(c) });
+export const setupDiscoverAIModels = (r: AIModelsRequest) =>
+  request<AIModelsResponse>("/setup/api/ai/models", { method: "POST", body: JSON.stringify(r) });
+
 // ---- search ----
 
 export type SearchParams = {
@@ -450,6 +510,11 @@ export const reorderProviders = (ids: number[]) =>
   });
 export const testProvider = (p: ProviderInput & { id?: number }) =>
   request<ProviderTestResult>("/api/providers/test", { method: "POST", body: JSON.stringify(p) });
+
+/** Installation-wide search tabs (none mode; key mode uses /manage). */
+export const getTabs = () => request<TabSettings>("/api/tabs");
+export const putTabs = (t: TabSettingsInput) =>
+  request<TabSettings>("/api/tabs", { method: "PUT", body: JSON.stringify(t) });
 
 /** Resolves an exact bang trigger (or alias); null when unknown. */
 export async function lookupBang(trigger: string, signal?: AbortSignal): Promise<Bang | null> {

@@ -16,6 +16,8 @@ import {
   HiddenResultsNote,
   SourcesFailure,
 } from "./results";
+import { SetupGapState } from "./setup-gaps";
+import { isSetupGap } from "../lib/api";
 import { LensEmpty } from "./lens-state";
 
 type Props = {
@@ -149,7 +151,8 @@ export function ImageResults({ q, time, lens, lensName, lang, img, ip, newTab }:
           </div>
         )}
         {isPending && <ImageSkeleton />}
-        {((error && !data) || invalidLens) && (
+        {error && !data && isSetupGap(error) && <SetupGapState error={error} q={q} type="images" />}
+        {((error && !data && !isSetupGap(error)) || invalidLens) && (
           <ErrorState
             title={invalidLens ? "This lens is unavailable" : undefined}
             message={invalidLens?.message ?? errMsg}

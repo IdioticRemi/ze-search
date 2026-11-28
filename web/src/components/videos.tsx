@@ -12,6 +12,8 @@ import { videoSearchQuery } from "../lib/queries";
 import type { SiteRules } from "../lib/site-rules";
 import { MetadataDetail, ResultMetadata } from "./result-metadata";
 import { SiteMenuProvider, SiteRuleNotice } from "./site-menu";
+import { SetupGapState } from "./setup-gaps";
+import { isSetupGap } from "../lib/api";
 import {
   AttributionNote,
   DegradedNote,
@@ -99,7 +101,8 @@ export function VideoResults({
           {isPending ? "Searching…" : `${Math.min(limit, items.length)} videos`}
         </p>
         {isPending && <ResultSkeleton />}
-        {error && !data && (
+        {error && !data && isSetupGap(error) && <SetupGapState error={error} q={q} type="videos" />}
+        {error && !data && !isSetupGap(error) && (
           <ErrorState
             message={
               error instanceof ApiError ? error.message : "Something went wrong while searching."

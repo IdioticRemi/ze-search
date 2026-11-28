@@ -693,3 +693,93 @@ export interface ManagementSession {
   authenticated: boolean;
   expiresAt?: string /* RFC3339 */;
 }
+/**
+ * TabSettings is the installation-wide set of search tabs. Turned-off tabs are
+ * hidden for everyone; each device can still hide more. Web is always on.
+ */
+export interface TabSettings {
+  disabled: Vertical[];
+  /**
+   * Served lists the tabs some enabled provider serves (read-only).
+   */
+  served: Vertical[];
+}
+export interface TabSettingsInput {
+  disabled: Vertical[];
+}
+/**
+ * SetupStep is a first-run setup wizard step.
+ */
+export type SetupStep = string;
+export const SetupStepAuth: SetupStep = "auth";
+export const SetupStepProfile: SetupStep = "profile";
+export const SetupStepProviders: SetupStep = "providers";
+export const SetupStepTabs: SetupStep = "tabs";
+export const SetupStepAI: SetupStep = "ai";
+export const SetupStepDone: SetupStep = "done";
+/**
+ * SetupEnvIssue is an environment variable that blocks ZE_AUTH=key.
+ */
+export interface SetupEnvIssue {
+  var: string;
+  problem: string;
+}
+/**
+ * SetupState is the first-run setup progress, stored on the server so a
+ * refresh or restart resumes where it left off.
+ */
+export interface SetupState {
+  /**
+   * AuthMode is "none" or "key", or "" until chosen in the wizard.
+   */
+  authMode: string;
+  /**
+   * AuthFromEnv is set when ZE_AUTH chose the mode (the step is skipped).
+   */
+  authFromEnv: boolean;
+  /**
+   * KeyModeIssues lists what ZE_AUTH=key still needs (only while choosing).
+   */
+  keyModeIssues: SetupEnvIssue[];
+  step: SetupStep;
+  /**
+   * Key mode: the owner profile handle and whether its key was issued and saved.
+   */
+  ownerProfileId?: string;
+  profileClaimed: boolean;
+  keySaved: boolean;
+  /**
+   * SearxngURL prefills the first provider from ZE_SEARXNG_URL.
+   */
+  searxngUrl?: string;
+  /**
+   * SessionExpiresAt is when this browser's setup session ends.
+   */
+  sessionExpiresAt: string /* RFC3339 */;
+}
+/**
+ * SetupSessionRequest exchanges the one-time link token from /setup#t=….
+ */
+export interface SetupSessionRequest {
+  token: string;
+}
+/**
+ * SetupAuthModeRequest chooses the auth mode when ZE_AUTH is unset.
+ */
+export interface SetupAuthModeRequest {
+  mode: string;
+}
+/**
+ * SetupProfileRequest issues the owner's account key. Replace must be set to
+ * revoke a key that was already issued.
+ */
+export interface SetupProfileRequest {
+  replace?: boolean;
+}
+/**
+ * SetupProgressInput moves the wizard and records the "I've saved it" check.
+ */
+export interface SetupProgressInput {
+  step: SetupStep;
+  keySaved?: boolean;
+}

@@ -12,7 +12,7 @@ This guide walks you through installing ze-search for the first time, choosing a
 
 ## 2. Choose an authentication mode
 
-ze-search requires `ZE_AUTH` to be set explicitly to either `none` or `key`.
+Set `ZE_AUTH` to `none` or `key`, or leave it unset and choose in the [first-run setup wizard](#first-run-the-setup-wizard), which stores the choice in the database.
 
 | Mode | Best for | What you get |
 | --- | --- | --- |
@@ -45,6 +45,7 @@ Only operational metadata needed to run the database stays unencrypted:
 - Provider row metadata (`id`, `type`, `enabled`, `position`) — provider names, URLs, configs, and secrets are encrypted
 - Aggregate daily provider usage counters (request/error counts and latency totals — never queries or URLs)
 - Public ECB currency reference rate snapshot (`app_settings["rates"]`) and embedded public bangs/reputation lists
+- Which search tabs are turned off for the installation (`app_settings["tabs"]`), and first-run setup progress until setup finishes
 
 Visited favicon hosts are **never** written to SQLite in `ZE_AUTH=key` mode; favicons use a bounded in-memory transient cache and the legacy `favicons` table is excluded during upgrade.
 
@@ -112,7 +113,7 @@ volumes:
   ze-data:
 ```
 
-> `ZE_SEARXNG_URL` only seeds the first SearXNG provider when the database is empty. After the first start, SQLite is the source of truth—edit or add providers in the web UI.
+> On a fresh data directory, `ZE_SEARXNG_URL` prefills the first provider in the setup wizard (with `ZE_SKIP_SETUP=1` it seeds it directly). Afterwards SQLite is the source of truth—edit or add providers in the web UI.
 
 Start the stack:
 
@@ -143,9 +144,26 @@ volumes:
   ze-data:
 ```
 
-After starting the container, add your providers through `/manage` (in `key` mode) or **Settings → Providers** (in `none` mode).
+After starting the container, open the one-time setup link from its logs (`docker compose logs ze-search`) and follow the [setup wizard](#first-run-the-setup-wizard).
 
 > If you are running in `ZE_AUTH=none` mode on a trusted network, change `ZE_AUTH` to `none` and `ZE_PUBLIC_URL` to your server's URL (for example `http://localhost:8080`). Keep `ZE_SECRET_KEY` set if you want to store API keys for Brave, Mojeek, Marginalia, or an AI provider.
+
+### First run: the setup wizard
+
+A brand-new data directory starts in **setup mode**. The server prints a one-time link to stdout (never to the structured log):
+
+```text
+ze-search needs to be set up. Open this one-time link in your browser
+  https://search.example.com/setup#t=<token>
+```
+
+- The link opens once and expires after an hour. Opening it gives that browser a setup session (24 hours, survives restarts). `ze-search setup link` (`docker compose exec -T ze-search /ze-search setup link`) prints a new link and ends any earlier link or session.
+- Until setup finishes, every page redirects to `/setup` and the APIs answer `503`. `/healthz` keeps working.
+- The wizard walks through: access mode (skipped when `ZE_AUTH` is set), your profile (key mode), providers (`ZE_SEARXNG_URL` is prefilled), search tabs, optional AI answers, and browser setup.
+- **Access mode:** choosing **Private profiles** needs `ZE_SECRET_KEY` and an https `ZE_PUBLIC_URL` in the environment first; the wizard shows what to set and never generates the secret itself. Set them and restart: if only the secret was missing, continue in the same tab; a new `ZE_PUBLIC_URL` prints a new setup link to open instead. The chosen mode is stored in the database, so later starts don't need `ZE_AUTH`. When `ZE_AUTH` is set it always wins, and a stored `key` is never downgraded to `none`.
+- **Profile (key mode):** the wizard issues your account key and signs you in, so fresh installs going through setup print **no** 15-minute owner claim link. CLI recovery (`accounts recover`) is unchanged. The management key is still picked up with `management take-key`.
+- Finishing setup closes it for good: `/setup` redirects home and its API answers `404`. Change things afterwards in Settings (`none`) or `/manage` (`key`).
+- Existing data directories never enter setup. Restoring a backup into a directory where setup has already started? Delete `ze-search.setup` as well, or the wizard opens on the restored data. For scripted installs or CI, `ZE_SKIP_SETUP=1` (with `ZE_AUTH` set) starts a fresh directory exactly as before, including the claim link below.
 
 ---
 
@@ -212,11 +230,12 @@ This is the complete reference for all deployment environment variables (`intern
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ZE_AUTH` | *(required)* | Authentication mode: `key` (multi-user private profiles, encrypted settings) or `none` (single owner on a trusted network). |
+| `ZE_AUTH` | *(chosen in setup)* | Authentication mode: `key` (multi-user private profiles, encrypted settings) or `none` (single owner on a trusted network). Wins over the mode stored by first-run setup. |
 | `ZE_PUBLIC_URL` | `http://localhost:8080` (`none` mode only) | External canonical origin. Required in `key` mode and must be a bare `https://` origin (no path, query, fragment, or trailing slash). Used in OpenSearch and claim/invite/recovery links. |
 | `ZE_LISTEN` | `:8080` (`127.0.0.1:8080` when `ZE_ALLOW_INSECURE_HTTP=1` in `key` mode) | TCP address the HTTP server binds to. |
 | `ZE_DATA_DIR` | `./data` (`/data` in Docker) | Directory holding `ze-search.db`. Back up `ze-search.db` (and `ZE_SECRET_KEY` separately). |
-| `ZE_SEARXNG_URL` | *(empty)* | Seeds the first SearXNG provider when starting against an empty database. Ignored once providers exist in SQLite. |
+| `ZE_SEARXNG_URL` | *(empty)* | Prefills the first SearXNG provider in first-run setup. With `ZE_SKIP_SETUP`, or on databases created before the wizard, it seeds that provider on an empty database instead. |
+| `ZE_SKIP_SETUP` | `false` | Start a fresh data directory without the setup wizard (scripted installs, CI). Needs `ZE_AUTH`. |
 | `ZE_SECRET_KEY` | *(empty)* | Master encryption secret (`openssl rand -base64 32`). Required (≥32 high-entropy characters) in `key` mode; seals keys and all encrypted profile/install data. Optional in `none` mode, but required there to store provider or AI API keys. |
 | `ZE_LEGACY_SECRET_KEY` | *(empty)* | Optional pre-upgrade secret (≥16 characters) used once during a `none` → `key` cutover when transitioning from a shorter or older `ZE_SECRET_KEY`. Remove after verifying the upgrade. |
 | `ZE_ALLOW_INSECURE_HTTP` | `false` | Loopback-only development exception allowing `http://localhost`, `http://127.0.0.1`, or `http://[::1]` in `key` mode (`1`/`true`/`yes`/`on`). |
@@ -227,7 +246,7 @@ This is the complete reference for all deployment environment variables (`intern
 
 ## 6. First start, owner claim, and profile management (`ZE_AUTH=key`)
 
-If you chose `ZE_AUTH=none`, skip ahead to [Adding search providers](#7-adding-search-providers-and-optional-ai-answers).
+If you chose `ZE_AUTH=none`, skip ahead to [Adding search providers](#7-adding-search-providers-and-optional-ai-answers). If you went through the setup wizard, it already issued your account key: skip to [Pick up the installation management key](#pick-up-the-installation-management-key).
 
 In `ZE_AUTH=key` mode, `ZE_SECRET_KEY` is validated before ze-search binds its port, seeds providers, or modifies data—missing, weak, or mismatched keys fail closed immediately.
 
@@ -239,7 +258,7 @@ Inspect container stdout once after first initialization:
 docker compose logs ze-search
 ```
 
-On first initialization only (never on ordinary restarts), ze-search prints:
+On first initialization only (never on ordinary restarts, and not when a fresh install goes through [first-run setup](#first-run-the-setup-wizard)), ze-search prints:
 
 - Your non-secret **Owner profile ID** (`prf_…`)
 - A **single-use, 15-minute owner claim link**: `https://search.example.com/claim#t=<token>`
