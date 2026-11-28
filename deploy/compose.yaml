@@ -1,31 +1,37 @@
-# Example: ze-search next to SearXNG in the same compose project.
-# ze-search talks to SearXNG over the internal network.
+# Example: ze-search alongside SearXNG in the same Docker Compose project.
+# ze-search talks to SearXNG over the internal Compose network.
 services:
   ze-search:
-    image: ghcr.io/idioticremi/ze-search:latest # or pin a version / sha-xxxxxxx tag
+    image: ghcr.io/idioticremi/ze-search:latest # or pin a version (e.g. 1.2) or sha-xxxxxxx tag
     restart: unless-stopped
     environment:
-      ZE_AUTH: none # set to `key` for multi-user private profiles (see docs/DEPLOYMENT.md)
-      ZE_PUBLIC_URL: https://ze-search.example.ts.net # canonical https:// origin (required in key mode)
-      ZE_SEARXNG_URL: http://searxng:8080 # only used to seed the provider on first start
-      ZE_SECRET_KEY: ${ZE_SECRET_KEY} # required (openssl rand -base64 32) in key mode; back up separately from /data
-      # ZE_LEGACY_SECRET_KEY: ${ZE_LEGACY_SECRET_KEY} # optional: only during first cutover from a shorter/older secret
-      # ZE_SUPPRESS_BOOTSTRAP_CLAIM: "1" # optional: suppress printing the 15-minute owner claim link to stdout
+      ZE_AUTH: none # use `key` for multi-user private profiles (see docs/DEPLOYMENT.md)
+      ZE_PUBLIC_URL: http://localhost:8080 # set to your canonical https:// origin in key mode
+      ZE_SEARXNG_URL: http://searxng:8080 # seeds the first SearXNG provider on an empty database
+      # ZE_SECRET_KEY: ${ZE_SECRET_KEY} # required in key mode, or to store provider/AI API keys (openssl rand -base64 32)
+      # ZE_TRUSTED_PROXIES: 172.16.0.0/12 # reverse-proxy CIDR(s) for per-client auth rate limiting
+      # ZE_LEGACY_SECRET_KEY: ${ZE_LEGACY_SECRET_KEY} # only during first cutover from a shorter/older secret
+      # ZE_SUPPRESS_BOOTSTRAP_CLAIM: "1" # skip printing the initial 15-minute owner claim link to stdout
     volumes:
-      - ze-data:/data # bind mount instead? chown it to 65532:65532 first
+      - ze-data:/data # using a bind mount instead? chown it to 65532:65532 first
     ports:
-      - "8080:8080"
+      - "8080:8080" # bind to 127.0.0.1:8080:8080 when running behind a reverse proxy on the same host
     healthcheck:
       test: ["CMD", "/ze-search", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
-    depends_on:
-      - searxng
+    # Uncomment if you define the `searxng` service below in this same file:
+    # depends_on:
+    #   - searxng
 
+  # Uncomment if you don't already run a SearXNG service in this Compose project.
+  # Ensure `search.formats` includes `json` in your SearXNG `settings.yml`.
   # searxng:
   #   image: searxng/searxng:latest
-  #   ...  # your existing service; `search.formats` must include `json`
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./searxng:/etc/searxng
 
 volumes:
   ze-data:
