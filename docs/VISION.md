@@ -45,8 +45,8 @@ mainstream desktop or mobile browser.
 | ✅ Videos | SearXNG video rows, proxied thumbnails, explicit batches; no embeds. |
 | ✅ Lenses | Saved, editable sets of sites; scoped Web and Images searches and AI grounding. |
 | ✅ Private profiles | `ZE_AUTH=key` multi-user mode: one 32-byte account key per profile, encrypted settings, separate `/manage` installation management, fragment `/access` bootstrap, staged upgrade and container CLI. |
-| ✅ Multi-provider | Brave Search, Mojeek and Marginalia web providers alongside SearXNG; `always` and `fallback` routing, cooldowns, source attribution and daily usage counters. |
-| Next | **Vertical providers:** provider coverage for every tab, starting with Brave News, Videos and Images (#70), then candidates such as YouTube Data API and SepiaSearch for Videos, and Geoapify for Maps. |
+| ✅ Multi-provider | Brave Search (Web, News, Videos and Images, chosen per provider), Mojeek and Marginalia alongside SearXNG; `always` and `fallback` routing, cooldowns, source attribution and daily usage counters. |
+| Next | **Vertical providers:** provider coverage for every tab, with candidates such as YouTube Data API and SepiaSearch for Videos, and Geoapify for Maps. |
 | Next | **Onboarding:** first-run setup in the browser (#71). |
 | Next | **Docs:** user-oriented README and install guide (#69). |
 | Later | Rich provider integrations with their own result kinds and renderers: Spotify (track/album, OAuth per user), Crunchyroll (series) and similar. |
