@@ -11,7 +11,7 @@ const TYPES: ProviderType[] = [
     type: "brave",
     name: "Brave Search",
     description: "Independent web index via the Brave Search API.",
-    verticals: ["web"],
+    verticals: ["web", "images", "news", "videos"],
     pricingNote: "Pay-as-you-go; free credit requires attribution.",
     privacyNote: "Queries are sent to Brave. Results are not cached or sent to AI answers.",
     keyUrl: "https://api-dashboard.search.brave.com/",
@@ -599,4 +599,126 @@ test("reordering providers swaps order and calls reorder API", async () => {
       .click();
   });
   expect(api.reorder.mock.calls[0][0]).toEqual([2, 1]);
+});
+
+test("Brave tab choice: new instances preselect every tab, existing ones stay web-only until changed", async () => {
+  const newsOnlyBrave: ProviderInstance = {
+    ...BRAVE_FALLBACK,
+    id: 4,
+    name: "Brave news",
+    useMode: "always",
+    config: { verticals: ["news"] },
+  };
+  const api = makeApi({
+    types: TYPES,
+    instances: [SEARX, BRAVE_FALLBACK, newsOnlyBrave],
+    encryptionAvailable: true,
+  });
+  await renderSection(api);
+
+  // Rows show which tabs each Brave instance serves; a legacy row has no choice saved.
+  const rows = [...container.querySelectorAll<HTMLElement>("div.py-3")];
+  expect(rows.find((r) => r.textContent?.includes("Brave Search"))?.textContent).toContain(
+    "Web only",
+  );
+  expect(rows.find((r) => r.textContent?.includes("Brave news"))?.textContent).toContain(
+    "Brave Search · News",
+  );
+
+  // A news-only Brave is not a web provider, so disabling SearXNG leaves no web provider.
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('button[aria-label="Enable SearXNG"]')!.click();
+  });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "only fallback providers enabled",
+  );
+  await act(async () => {
+    [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Cancel")!
+      .click();
+  });
+
+  // Editing the legacy instance: only Web is checked and it can't be unchecked.
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('button[aria-label="Edit Brave Search"]')!.click();
+  });
+  const tabBox = (label: string) =>
+    [...container.querySelectorAll<HTMLLabelElement>("fieldset label")]
+      .find((l) => l.textContent === label)!
+      .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(tabBox("Web").checked).toBe(true);
+  expect(tabBox("Web").disabled).toBe(true);
+  expect(tabBox("News").checked).toBe(false);
+  expect(container.textContent).toContain("billed separately");
+
+  await act(async () => tabBox("News").click());
+  expect(tabBox("Web").disabled).toBe(false);
+  await act(async () => {
+    container
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(api.update).toHaveBeenCalledWith(
+    2,
+    expect.objectContaining({ config: { verticals: ["web", "news"] } }),
+  );
+  expect(container.textContent).toContain("Web, News");
+
+  // A new Brave instance preselects all four tabs.
+  await act(async () => {
+    [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent?.includes("Add provider"))!
+      .click();
+  });
+  await act(async () =>
+    container.querySelector<HTMLInputElement>('input[type="radio"][value="brave"]')!.click(),
+  );
+  for (const label of ["Web", "Images", "News", "Videos"]) {
+    expect(tabBox(label).checked).toBe(true);
+  }
+  await setInput(container.querySelector<HTMLInputElement>('input[type="password"]')!, "k");
+  await act(async () => {
+    container
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(api.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "brave",
+      config: { verticals: ["web", "images", "news", "videos"] },
+    }),
+  );
+});
+
+test("unchecking Web on the last always-on web provider warns, and a non-web fallback is never named for web", async () => {
+  const braveAlways: ProviderInstance = {
+    ...BRAVE_FALLBACK,
+    useMode: "always",
+    config: { verticals: ["web", "news"] },
+  };
+  const api = makeApi({
+    types: TYPES,
+    instances: [{ ...SEARX, enabled: false }, braveAlways],
+    encryptionAvailable: true,
+  });
+  await renderSection(api);
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('button[aria-label="Edit Brave Search"]')!.click();
+  });
+  const webBox = [...container.querySelectorAll<HTMLLabelElement>("fieldset label")]
+    .find((l) => l.textContent === "Web")!
+    .querySelector<HTMLInputElement>("input")!;
+  expect(container.textContent).not.toContain("No web provider will remain");
+  await act(async () => webBox.click());
+  expect(container.textContent).toContain(
+    "No web provider will remain, so searches won't return web results.",
+  );
+
+  // As a news-only fallback it no longer handles web, so it is not named for web searches.
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('[aria-label="Fallback only"]')!.click();
+  });
+  expect(container.textContent).not.toContain("every web search will go to Brave Search");
+  // Switching to fallback in the same edit still leaves no web provider.
+  expect(container.textContent).toContain("No web provider will remain");
 });

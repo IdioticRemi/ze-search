@@ -1,10 +1,12 @@
-// Package brave adapts the Brave Search Web API to the provider contract.
-// Per Brave's Terms of Use (updated 1 Sep 2026), results opt out of server-side
-// caching and AI grounding via provider.Policy.
+// Package brave adapts the Brave Search web, news, videos and images APIs to
+// the provider contract. Per Brave's Terms of Use (updated 1 Sep 2026), results
+// opt out of server-side caching and AI grounding via provider.Policy.
 package brave
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,16 +34,42 @@ const (
 	maxConcCap       = 8
 	pageSize         = 20
 	maxOffset        = 9
+	// Brave's image search has no pagination; one larger page fills the grid.
+	imagePageSize    = 100
 	defaultRetryWait = 30 * time.Second
 )
 
+// endpoints lists the verticals Brave can serve, in provider.KnownVerticals order.
+var endpoints = []struct {
+	vertical provider.Vertical
+	path     string
+}{
+	{provider.VerticalWeb, "/res/v1/web/search"},
+	{provider.VerticalImages, "/res/v1/images/search"},
+	{provider.VerticalNews, "/res/v1/news/search"},
+	{provider.VerticalVideos, "/res/v1/videos/search"},
+}
+
+func endpointPath(v provider.Vertical) string {
+	for _, e := range endpoints {
+		if e.vertical == v {
+			return e.path
+		}
+	}
+	return ""
+}
+
 func init() {
+	verticals := make([]string, len(endpoints))
+	for i, e := range endpoints {
+		verticals[i] = string(e.vertical)
+	}
 	provider.Register(api.ProviderType{
 		Type:        Type,
 		Name:        "Brave Search",
-		Description: "Independent web index via the Brave Search API.",
-		Verticals:   []string{string(provider.VerticalWeb)},
-		PricingNote: "$5 per 1,000 requests, with $5/month free credit (about 1,000 searches). Card required. Free credit requires attribution.",
+		Description: "Independent search index via the Brave Search API.",
+		Verticals:   verticals,
+		PricingNote: "$5 per 1,000 requests, with $5/month free credit (about 1,000 searches). Each tab you enable bills its own searches. Card required. Free credit requires attribution.",
 		PrivacyNote: "Query logs kept 90 days; zero retention is Enterprise only. Results are not cached or sent to AI answers to comply with Brave's terms.",
 		KeyURL:      "https://api-dashboard.search.brave.com/",
 	}, func(cfg, sec json.RawMessage) (provider.Provider, error) {
@@ -65,6 +94,10 @@ type Config struct {
 	TimeoutMs int `json:"timeoutMs,omitempty"`
 	// MaxConcurrent bounds in-flight upstream requests (1-8). Default 2.
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
+	// Verticals are the tabs this instance serves; each bills its own requests.
+	// Absent means web only, so instances created before tabs existed never
+	// start billing for other tabs after an upgrade.
+	Verticals []string `json:"verticals,omitempty"`
 }
 
 type Secrets struct {
@@ -72,11 +105,33 @@ type Secrets struct {
 }
 
 type Client struct {
-	base   *url.URL
-	apiKey string
-	http   *http.Client
-	sem    chan struct{}
-	now    func() time.Time
+	base      *url.URL
+	apiKey    string
+	http      *http.Client
+	sem       chan struct{}
+	now       func() time.Time
+	verticals []provider.Vertical
+}
+
+func parseVerticals(in []string) ([]provider.Vertical, error) {
+	if in == nil {
+		return []provider.Vertical{provider.VerticalWeb}, nil
+	}
+	for _, v := range in {
+		if endpointPath(provider.Vertical(v)) == "" {
+			return nil, fmt.Errorf("brave: unsupported tab %q", v)
+		}
+	}
+	var out []provider.Vertical
+	for _, e := range endpoints {
+		if slices.Contains(in, string(e.vertical)) {
+			out = append(out, e.vertical)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("brave: choose at least one tab")
+	}
+	return out, nil
 }
 
 func New(c Config, s Secrets) (*Client, error) {
@@ -100,13 +155,18 @@ func newWithBaseURL(baseURL string, c Config, s Secrets) (*Client, error) {
 	if c.MaxConcurrent > maxConcCap {
 		return nil, fmt.Errorf("brave: at most %d concurrent requests", maxConcCap)
 	}
+	verticals, err := parseVerticals(c.Verticals)
+	if err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(strings.TrimRight(baseURL, "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.New("brave: invalid base url")
 	}
 	return &Client{
-		base:   u,
-		apiKey: key,
+		base:      u,
+		verticals: verticals,
+		apiKey:    key,
 		http: &http.Client{
 			Timeout: time.Duration(c.TimeoutMs) * time.Millisecond,
 			// Never follow redirects: Go forwards X-Subscription-Token to redirect targets.
@@ -118,7 +178,7 @@ func newWithBaseURL(baseURL string, c Config, s Secrets) (*Client, error) {
 }
 
 func (c *Client) Verticals() []provider.Vertical {
-	return []provider.Vertical{provider.VerticalWeb}
+	return slices.Clone(c.verticals)
 }
 
 // Cacheable returns false: Brave's Terms of Use prohibit caching Search Results
@@ -130,13 +190,18 @@ func (c *Client) Cacheable() bool { return false }
 func (c *Client) AllowAI() bool { return false }
 
 func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Response, error) {
-	if q.Vertical != "" && q.Vertical != provider.VerticalWeb {
+	vert := q.Vertical
+	if vert == "" {
+		vert = provider.VerticalWeb
+	}
+	if !slices.Contains(c.verticals, vert) {
 		return nil, fmt.Errorf("brave: %w: %q", provider.ErrUnsupportedVertical, q.Vertical)
 	}
+	images := vert == provider.VerticalImages
 	offset := 0
 	if q.Cursor != "" {
 		n, err := strconv.Atoi(q.Cursor)
-		if err != nil || n < 0 || n > maxOffset {
+		if err != nil || n < 0 || n > maxOffset || images {
 			return nil, fmt.Errorf("brave: invalid cursor %q", q.Cursor)
 		}
 		offset = n
@@ -144,23 +209,29 @@ func (c *Client) Search(ctx context.Context, q provider.Query) (*provider.Respon
 
 	v := url.Values{}
 	v.Set("q", q.Text)
-	v.Set("count", strconv.Itoa(pageSize))
-	if offset > 0 {
-		v.Set("offset", strconv.Itoa(offset))
-	}
-	v.Set("safesearch", mapSafeSearch(q.SafeSearch))
 	if lang := mapSearchLang(q.Language); lang != "" {
 		v.Set("search_lang", lang)
 	}
-	if f := mapFreshness(q.TimeRange); f != "" {
-		v.Set("freshness", f)
+	if images {
+		// Image search has no offset or freshness and only off/strict filtering.
+		v.Set("count", strconv.Itoa(imagePageSize))
+		v.Set("safesearch", mapImageSafeSearch(q.SafeSearch))
+	} else {
+		v.Set("count", strconv.Itoa(pageSize))
+		if offset > 0 {
+			v.Set("offset", strconv.Itoa(offset))
+		}
+		v.Set("safesearch", mapSafeSearch(q.SafeSearch))
+		if f := mapFreshness(q.TimeRange); f != "" {
+			v.Set("freshness", f)
+		}
 	}
 
 	var raw rawResponse
-	if err := c.getJSON(ctx, "/res/v1/web/search", v, &raw); err != nil {
+	if err := c.getJSON(ctx, endpointPath(vert), v, &raw); err != nil {
 		return nil, err
 	}
-	return c.toResponse(&raw, offset), nil
+	return c.toResponse(vert, &raw, offset), nil
 }
 
 // Test verifies the Brave Search subscription token with one single-result request.
@@ -248,16 +319,26 @@ func (c *Client) getJSON(ctx context.Context, path string, v url.Values, dst *ra
 	return nil
 }
 
-func (c *Client) toResponse(raw *rawResponse, offset int) *provider.Response {
+func (c *Client) toResponse(vert provider.Vertical, raw *rawResponse, offset int) *provider.Response {
+	items := raw.Results
+	if vert == provider.VerticalWeb {
+		items = raw.Web.Results
+	}
 	out := &provider.Response{
-		Results:     make([]api.Result, 0, len(raw.Web.Results)),
+		Results:     make([]api.Result, 0, len(items)),
 		Answers:     []api.Answer{},
 		Suggestions: []string{},
 		Corrections: []string{},
 		Degraded:    []api.Degraded{},
 	}
 	now := c.now()
-	for _, item := range raw.Web.Results {
+	for _, item := range items {
+		if vert == provider.VerticalImages {
+			if r, ok := imageResult(item); ok {
+				out.Results = append(out.Results, r)
+			}
+			continue
+		}
 		n, err := urlnorm.Parse(item.URL)
 		if err != nil {
 			continue
@@ -279,15 +360,135 @@ func (c *Client) toResponse(raw *rawResponse, offset int) *provider.Response {
 		if t, ok := parsePageAge(item.PageAge, now); ok {
 			r.Published = &t
 		}
+		switch vert {
+		case provider.VerticalNews:
+			r.Publisher = cleanSnippet(item.Profile.Name)
+		case provider.VerticalVideos:
+			author := cleanSnippet(item.Video.Creator)
+			if author == "" {
+				author = cleanSnippet(item.Video.Author.Name)
+			}
+			r.Kind = api.ResultKindVideo
+			r.Video = &api.VideoInfo{
+				Thumbnail:   httpsURL(item.Thumbnail.Src),
+				DurationSec: parseDuration(item.Video.Duration),
+				Author:      author,
+				Views:       parseCount(item.Video.Views),
+			}
+		}
 		out.Results = append(out.Results, r)
 	}
-	if raw.Query.MoreResultsAvailable && len(out.Results) > 0 && offset < maxOffset {
+	if vert == provider.VerticalImages {
+		return out
+	}
+	// News and videos don't report more_results_available; a full page is the
+	// only hint that another exists.
+	more := raw.Query.MoreResultsAvailable
+	if vert != provider.VerticalWeb {
+		more = len(items) >= pageSize
+	}
+	if more && len(out.Results) > 0 && offset < maxOffset {
 		out.Next = strconv.Itoa(offset + 1)
 	}
 	if offset > 0 {
 		out.Prev = strconv.Itoa(offset - 1)
 	}
 	return out
+}
+
+// imageResult maps an image hit. The grid needs an https thumbnail (the image
+// proxy only fetches https); an http original is only offered as a link.
+func imageResult(item rawItem) (api.Result, bool) {
+	page, err := urlnorm.Parse(item.URL)
+	if err != nil {
+		return api.Result{}, false
+	}
+	thumb := httpsURL(item.Thumbnail.Src)
+	if thumb == "" {
+		return api.Result{}, false
+	}
+	original := strings.TrimSpace(item.Properties.URL)
+	if u, err := url.Parse(original); err != nil || len(original) > 2048 || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		original = ""
+	}
+	info := &api.ImageInfo{Thumbnail: thumb, Src: httpsURL(original), OriginalURL: original}
+	if info.OriginalURL == "" {
+		info.OriginalURL = thumb
+	}
+	if item.Properties.Width > 0 && item.Properties.Height > 0 {
+		info.Width, info.Height = item.Properties.Width, item.Properties.Height
+	}
+	title := cleanSnippet(item.Title)
+	if title == "" {
+		title = page.Host
+	}
+	// Identity is the exact image URL, as for SearXNG: several images often
+	// share one page.
+	sum := sha256.Sum256([]byte(info.OriginalURL))
+	return api.Result{
+		ID:         "i" + hex.EncodeToString(sum[:8]),
+		Kind:       api.ResultKindImage,
+		Title:      title,
+		URL:        page.URL,
+		Host:       page.Host,
+		DisplayURL: page.Display,
+		Sources:    []api.Source{{Provider: Type}},
+		Image:      info,
+	}, true
+}
+
+// httpsURL returns s if it is an absolute https URL without credentials.
+func httpsURL(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 2048 {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return s
+}
+
+func scalarText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func parseCount(raw json.RawMessage) int64 {
+	n, err := strconv.ParseInt(scalarText(raw), 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// parseDuration reads integer seconds, "m:ss" or "h:mm:ss". Malformed values
+// stay unknown rather than failing the page.
+func parseDuration(raw json.RawMessage) int {
+	s := scalarText(raw)
+	if s == "" || s == "null" {
+		return 0
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) > 3 {
+		return 0
+	}
+	var seconds int64
+	for i, p := range parts {
+		n, err := strconv.ParseInt(p, 10, 32)
+		if err != nil || n < 0 || (i > 0 && n >= 60) || strings.HasPrefix(p, "+") {
+			return 0
+		}
+		seconds = seconds*60 + n
+		if seconds > 1<<31-1 {
+			return 0
+		}
+	}
+	return int(seconds)
 }
 
 func mapSafeSearch(level int) string {
@@ -299,6 +500,14 @@ func mapSafeSearch(level int) string {
 	default:
 		return "off"
 	}
+}
+
+// mapImageSafeSearch maps moderate to strict: image search only has off/strict.
+func mapImageSafeSearch(level int) string {
+	if level <= 0 {
+		return "off"
+	}
+	return "strict"
 }
 
 func mapFreshness(tr api.TimeRange) string {
@@ -456,12 +665,35 @@ type rawResponse struct {
 		Original             string `json:"original"`
 		MoreResultsAvailable bool   `json:"more_results_available"`
 	} `json:"query"`
+	// Web search nests results under "web"; news, videos and images don't.
 	Web struct {
-		Results []struct {
-			Title       string `json:"title"`
-			URL         string `json:"url"`
-			Description string `json:"description"`
-			PageAge     string `json:"page_age"`
-		} `json:"results"`
+		Results []rawItem `json:"results"`
 	} `json:"web"`
+	Results []rawItem `json:"results"`
+}
+
+type rawItem struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	PageAge     string `json:"page_age"`
+	Profile     struct {
+		Name string `json:"name"`
+	} `json:"profile"`
+	Thumbnail struct {
+		Src string `json:"src"`
+	} `json:"thumbnail"`
+	Properties struct {
+		URL    string `json:"url"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	} `json:"properties"`
+	Video struct {
+		Duration json.RawMessage `json:"duration"`
+		Views    json.RawMessage `json:"views"`
+		Creator  string          `json:"creator"`
+		Author   struct {
+			Name string `json:"name"`
+		} `json:"author"`
+	} `json:"video"`
 }

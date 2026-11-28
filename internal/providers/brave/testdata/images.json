@@ -1,0 +1,36 @@
+{
+  "type": "images",
+  "query": {
+    "original": "aurora borealis",
+    "spellcheck_off": false
+  },
+  "extra": {"might_be_offensive": false},
+  "results": [
+    {
+      "type": "image_result",
+      "title": "Aurora over &amp; Tromsø",
+      "url": "https://photos.example.com/aurora/tromso?ref=brave",
+      "source": "photos.example.com",
+      "page_fetched": "2026-11-20T08:00:00Z",
+      "thumbnail": {"src": "https://imgs.search.brave.com/aurora-thumb.jpg", "width": 500, "height": 333},
+      "properties": {"url": "https://cdn.photos.example.com/aurora-full.jpg", "placeholder": "https://imgs.search.brave.com/aurora-ph.jpg", "width": 4000, "height": 2667},
+      "meta_url": {"hostname": "photos.example.com"},
+      "confidence": "high"
+    },
+    {
+      "type": "image_result",
+      "title": "",
+      "url": "https://blog.example.org/northern-lights",
+      "source": "blog.example.org",
+      "thumbnail": {"src": "https://imgs.search.brave.com/blog-thumb.jpg"},
+      "properties": {"url": "http://blog.example.org/lights.png"}
+    },
+    {
+      "type": "image_result",
+      "title": "No usable thumbnail",
+      "url": "https://nothumb.example.com/page",
+      "thumbnail": {"src": "http://imgs.example.com/insecure.jpg"},
+      "properties": {"url": "https://nothumb.example.com/full.jpg"}
+    }
+  ]
+}

@@ -5,10 +5,17 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import type { Result } from "../gen/api";
 import { ApiError } from "../lib/api";
 import { flattenImages, tileRatio, type ImageItem } from "../lib/images";
+import { sourceText } from "../lib/sources";
 import type { SearchLanguage } from "../lib/languages";
 import { linkProps } from "../lib/links";
 import { imageSearchQuery, sameResultScope, searchQuery } from "../lib/queries";
-import { DegradedNote, ErrorState, HiddenResultsNote, SourcesFailure } from "./results";
+import {
+  AttributionNote,
+  DegradedNote,
+  ErrorState,
+  HiddenResultsNote,
+  SourcesFailure,
+} from "./results";
 import { LensEmpty } from "./lens-state";
 
 type Props = {
@@ -195,6 +202,7 @@ export function ImageResults({ q, time, lens, lensName, lang, img, ip, newTab }:
             )}
             {(items.length > 0 || hidden > 0) && <DegradedNote items={first.degraded} />}
             <HiddenResultsNote hidden={hidden} />
+            <AttributionNote results={items.map((it) => it.result)} />
           </div>
         )}
       </main>
@@ -550,7 +558,7 @@ function ViewerDetails({ result, newTab }: { result: Result; newTab: boolean }) 
   const im = result.image;
   const dims = im?.width && im.height ? `${im.width} × ${im.height}` : "";
   const meta = [dims, im?.format].filter(Boolean).join(" · ");
-  const engines = [...new Set(result.sources.flatMap((s) => s.engines ?? []))];
+  const via = result.sources.length > 0 ? sourceText(result).text : "";
   return (
     <div className="max-h-[45dvh] shrink-0 overflow-y-auto border-t border-line px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:max-h-none md:w-80 md:border-t-0 md:border-l md:px-5 md:pt-16 md:pb-5">
       <p className="truncate text-[0.8125rem] leading-[1.125rem] font-medium text-fg-soft">
@@ -578,9 +586,7 @@ function ViewerDetails({ result, newTab }: { result: Result; newTab: boolean }) 
           </a>
         )}
       </div>
-      {engines.length > 0 && (
-        <p className="mt-4 font-mono text-[0.75rem] text-muted">via {engines.join(" · ")}</p>
-      )}
+      {via && <p className="mt-4 font-mono text-[0.75rem] text-muted">via {via}</p>}
     </div>
   );
 }

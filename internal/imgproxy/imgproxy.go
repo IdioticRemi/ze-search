@@ -24,6 +24,7 @@ import (
 	_ "image/png"  // register decoder for DecodeConfig
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -192,6 +193,13 @@ func proxyable(raw string) bool {
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
+// Uncacheable reports images served by Brave's own image proxy: Brave's
+// terms forbid caching Search Results beyond transient operation.
+func Uncacheable(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && strings.EqualFold(u.Hostname(), "imgs.search.brave.com")
+}
+
 // Verify checks a proxy request's parameters.
 func (s *Service) Verify(m Mode, raw, sig string) error {
 	return s.VerifyScoped("", m, raw, sig)
@@ -268,7 +276,7 @@ func (s *Service) run(ctx context.Context, fl *flight, key, scope string, m Mode
 	img, err := s.fetch(ctx, scope, m, raw)
 	switch {
 	case err == nil:
-		if m == Thumb && len(img.Data) <= cacheableBytes {
+		if m == Thumb && len(img.Data) <= cacheableBytes && !Uncacheable(raw) {
 			s.cache.Set(key, img, cacheTTL)
 		}
 	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, ErrBusy):

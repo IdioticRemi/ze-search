@@ -27,9 +27,13 @@ type stubProvider struct {
 	mu      sync.Mutex
 	seen    []provider.Query
 	fn      func(context.Context, provider.Query) (*provider.Response, error)
+	verts   []provider.Vertical // defaults to web and news
 }
 
 func (s *stubProvider) Verticals() []provider.Vertical {
+	if s.verts != nil {
+		return s.verts
+	}
 	return []provider.Vertical{provider.VerticalWeb, provider.VerticalNews}
 }
 
@@ -1219,6 +1223,36 @@ func TestUseModeFallback(t *testing.T) {
 		}
 		if primary.calls.Load() != 1 || fb.calls.Load() != 1 {
 			t.Fatalf("calls primary=%d fb=%d, want 1/1", primary.calls.Load(), fb.calls.Load())
+		}
+	})
+
+	t.Run("fallback per tab only asks instances serving that tab", func(t *testing.T) {
+		// SearXNG fails on News; a web-only Brave fallback must not be asked,
+		// a News-enabled one must.
+		primary := &stubProvider{fn: func(_ context.Context, q provider.Query) (*provider.Response, error) {
+			if q.Vertical == provider.VerticalNews {
+				return nil, provider.ErrUnavailable
+			}
+			return &provider.Response{Results: []api.Result{res("p1", "p.com", "x")}}, nil
+		}}
+		webOnly := &stubProvider{verts: []provider.Vertical{provider.VerticalWeb}, results: []api.Result{res("w1", "w.com", "y")}}
+		withNews := &stubProvider{verts: []provider.Vertical{provider.VerticalWeb, provider.VerticalNews}, results: []api.Result{res("n1", "n.com", "z")}}
+		s := NewService([]provider.Instance{
+			{ID: 1, Name: "SearXNG", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: primary},
+			{ID: 2, Name: "Brave web", Type: "brave", UseMode: api.ProviderUseFallback, Provider: webOnly},
+			{ID: 3, Name: "Brave news", Type: "brave", UseMode: api.ProviderUseFallback, Provider: withNews},
+		})
+		resp, err := s.Search(context.Background(), Request{Text: "q", Vertical: provider.VerticalNews})
+		if err != nil || ids(resp.Results) != "n1" {
+			t.Fatalf("news resp=%+v err=%v", resp, err)
+		}
+		if webOnly.calls.Load() != 0 || withNews.calls.Load() != 1 {
+			t.Fatalf("news calls webOnly=%d withNews=%d, want 0/1", webOnly.calls.Load(), withNews.calls.Load())
+		}
+		// Web still answers from SearXNG without billing either fallback.
+		resp, err = s.Search(context.Background(), web("q"))
+		if err != nil || ids(resp.Results) != "p1" || webOnly.calls.Load() != 0 || withNews.calls.Load() != 1 {
+			t.Fatalf("web resp=%+v err=%v calls=%d/%d", resp, err, webOnly.calls.Load(), withNews.calls.Load())
 		}
 	})
 

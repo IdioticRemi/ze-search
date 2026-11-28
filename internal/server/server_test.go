@@ -106,7 +106,7 @@ func (f *fakeProvider) Suggest(_ context.Context, text string) ([]string, error)
 type fakeImages struct{}
 
 func (fakeImages) Get(_ context.Context, u string) ([]byte, http.Header, error) {
-	if !strings.HasPrefix(u, "https://img.example.com/") {
+	if !strings.HasPrefix(u, "https://img.example.com/") && !strings.HasPrefix(u, "https://imgs.search.brave.com/") {
 		return nil, nil, errors.New("unreachable")
 	}
 	var buf bytes.Buffer
@@ -554,6 +554,14 @@ func TestImageSearchIsProxied(t *testing.T) {
 	w := do(h, "GET", thumb, "", map[string]string{"Sec-Fetch-Site": "same-origin"})
 	if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox") {
 		t.Fatalf("proxy: %d %v", w.Code, w.Header())
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "private, max-age=86400" {
+		t.Errorf("thumbnail Cache-Control = %q", cc)
+	}
+	// Brave-served thumbnails are Brave Search Results: never cached, even by the browser.
+	brave := imgproxy.New([]byte(strings.Repeat("k", 32)), nil, nil).URL(imgproxy.Thumb, "https://imgs.search.brave.com/t.png")
+	if w := do(h, "GET", brave, "", map[string]string{"Sec-Fetch-Site": "same-origin"}); w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Errorf("brave thumbnail: %d Cache-Control=%q", w.Code, w.Header().Get("Cache-Control"))
 	}
 	for name, c := range map[string]struct {
 		target string
