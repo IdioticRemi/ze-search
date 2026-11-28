@@ -44,7 +44,7 @@ func main() {
 		case "version", "--version", "-v":
 			fmt.Println(version)
 			return
-		case "accounts", "management":
+		case "accounts", "management", "setup":
 			os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
 		default:
 			printCLIUsage(os.Stderr)
@@ -53,19 +53,40 @@ func main() {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	slog.Info("starting ze-search", "version", version)
-	if err := run(); err != nil {
-		slog.Error("fatal", "err", err)
-		os.Exit(1)
+	for {
+		err := run()
+		if errors.Is(err, errRestart) {
+			slog.Info("restarting with the auth mode chosen in setup")
+			continue
+		}
+		if err != nil {
+			slog.Error("fatal", "err", err)
+			os.Exit(1)
+		}
+		return
 	}
 }
 
+// errRestart asks main to run the server again (after the setup wizard
+// recorded the auth mode, so the store and config are reloaded).
+var errRestart = errors.New("restart")
+
 func run() error {
-	cfg, err := config.Load()
+	base, err := config.Load()
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	plan, err := planStart(ctx, base, time.Now())
+	if err != nil {
+		return err
+	}
+	if plan.chooseAuth {
+		return runChooseAuth(ctx, plan)
+	}
+	cfg := plan.cfg
 
 	var (
 		st   *store.Store
@@ -74,10 +95,11 @@ func run() error {
 	)
 	if cfg.Auth == config.AuthKey {
 		st, boot, err = store.OpenKeyMode(ctx, store.KeyModeOptions{
-			DataDir:                cfg.DataDir,
-			SecretKey:              cfg.SecretKey,
-			LegacySecretKey:        cfg.LegacySecretKey,
-			SuppressBootstrapClaim: cfg.SuppressBootstrapClaim,
+			DataDir:         cfg.DataDir,
+			SecretKey:       cfg.SecretKey,
+			LegacySecretKey: cfg.LegacySecretKey,
+			// The wizard issues the owner key on fresh installs instead of a claim link.
+			SuppressBootstrapClaim: cfg.SuppressBootstrapClaim || plan.setup,
 		})
 		if err != nil {
 			return err
@@ -99,14 +121,25 @@ func run() error {
 	}
 	defer st.Close()
 
-	if err := seedProviders(ctx, cfg, st); err != nil {
-		return err
+	if plan.setup {
+		// The wizard prefills ZE_SEARXNG_URL instead of seeding it.
+		if !st.KeyMode() {
+			if err := st.RecordAuthModeNone(ctx); err != nil {
+				return err
+			}
+		}
+	} else if !plan.setupCompleted {
+		// After setup the database is the only source of providers, so a
+		// skipped provider stays skipped.
+		if err := seedProviders(ctx, cfg, st); err != nil {
+			return err
+		}
 	}
 	instances, err := server.LoadInstances(ctx, st, box)
 	if err != nil {
 		return err
 	}
-	if len(instances) == 0 {
+	if len(instances) == 0 && !plan.setup {
 		slog.Warn("no search providers configured; set ZE_SEARXNG_URL on first start")
 	}
 
@@ -132,6 +165,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if plan.setup {
+		srv.EnableSetup(server.SetupOptions{DataDir: cfg.DataDir, AuthFromEnv: plan.authFromEnv})
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           srv.Handler(),
@@ -146,8 +182,11 @@ func run() error {
 
 	// Emit the one-time owner claim notice only after initialization succeeded
 	// and the listener is bound. Ordinary restarts emit no credential or claim.
-	printBootstrapHandoff(os.Stdout, cfg, boot)
-	if cfg.Auth == config.AuthKey && (boot == nil || !boot.Initialized) {
+	printSetupNotice(os.Stdout, plan)
+	if !plan.setup {
+		printBootstrapHandoff(os.Stdout, cfg, boot)
+	}
+	if cfg.Auth == config.AuthKey && !plan.setup && (boot == nil || !boot.Initialized) {
 		if unclaimed, err := st.HasUnclaimedOwner(ctx); err == nil && unclaimed {
 			slog.Warn("initial owner profile is still unclaimed; if you missed the initial claim link, run `ze-search accounts list` and `ze-search accounts recover <profile-id>`")
 		}
@@ -184,6 +223,91 @@ func run() error {
 		return shutErr
 	}
 	return nil
+}
+
+// runChooseAuth serves only the setup page until the operator picks an auth
+// mode, then returns errRestart so main starts again with it. The setup file
+// keeps the browser session valid across the restart.
+func runChooseAuth(ctx context.Context, plan startPlan) error {
+	cfg := plan.cfg
+	restart := make(chan struct{}, 1)
+	srv := server.NewSetupOnly(cfg, webui.FS(), server.SetupOptions{
+		DataDir: cfg.DataDir,
+		ChooseAuth: func(ctx context.Context, mode config.AuthMode) error {
+			return recordAuthMode(ctx, cfg.DataDir, mode)
+		},
+		Restart: func() {
+			select {
+			case restart <- struct{}{}:
+			default:
+			}
+		},
+	})
+	httpSrv := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	printSetupNotice(os.Stdout, plan)
+	errc := make(chan error, 1)
+	go func() {
+		slog.Info("listening for first-run setup", "addr", cfg.Listen)
+		errc <- httpSrv.Serve(ln)
+	}()
+	shutdown := func() error {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return httpSrv.Shutdown(shutCtx)
+	}
+	select {
+	case err := <-errc:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		slog.Info("shutting down")
+		return shutdown()
+	case <-restart:
+		if err := shutdown(); err != nil {
+			return err
+		}
+		return errRestart
+	}
+}
+
+// recordAuthMode creates the database for the mode chosen in setup. Key mode
+// needs ZE_SECRET_KEY and ZE_PUBLIC_URL from the environment (checked by the
+// caller); the secret is never generated or stored here.
+func recordAuthMode(ctx context.Context, dataDir string, mode config.AuthMode) error {
+	switch mode {
+	case config.AuthNone:
+		st, err := store.Open(ctx, dataDir)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		return st.RecordAuthModeNone(ctx)
+	case config.AuthKey:
+		cfg, err := config.ForAuth(config.AuthKey)
+		if err != nil {
+			return err
+		}
+		st, _, err := store.OpenKeyMode(ctx, store.KeyModeOptions{
+			DataDir: dataDir, SecretKey: cfg.SecretKey, SuppressBootstrapClaim: true,
+		})
+		if err != nil {
+			return err
+		}
+		return st.Close()
+	default:
+		return fmt.Errorf("unsupported auth mode %q", mode)
+	}
 }
 
 // seedProviders creates the first SearXNG instance on an empty database.

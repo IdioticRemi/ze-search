@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/config"
+	"github.com/IdioticRemi/ze-search/internal/setup"
 	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
@@ -25,13 +26,29 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if args[0] == "setup" {
+		return runSetupCLI(ctx, cfg, args[1:], stdout, stderr)
+	}
+	if cfg.Auth == "" {
+		// Installs set up in the browser store their auth mode.
+		state, err := store.ReadDirState(ctx, cfg.DataDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		if state.AuthMode == string(config.AuthKey) {
+			if cfg, err = config.ForAuth(config.AuthKey); err != nil {
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 1
+			}
+		}
+	}
 	if cfg.Auth != config.AuthKey {
 		fmt.Fprintf(stderr, "error: CLI account and management commands require ZE_AUTH=key\n")
 		return 1
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
 	st, _, err := store.OpenKeyMode(ctx, store.KeyModeOptions{
 		DataDir:      cfg.DataDir,
 		SecretKey:    cfg.SecretKey,
@@ -151,8 +168,49 @@ func runManagementCLI(ctx context.Context, st *store.Store, args []string, stdou
 	}
 }
 
+// runSetupCLI handles `setup link`: a new one-time setup link while first-run
+// setup is in progress. It never starts setup on an existing install.
+func runSetupCLI(ctx context.Context, cfg *config.Config, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 || args[0] != "link" {
+		fmt.Fprintln(stderr, "usage: ze-search setup link")
+		return 2
+	}
+	pending, err := setup.Pending(cfg.DataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	state, err := store.ReadDirState(ctx, cfg.DataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if !pending || state.SetupCompleted {
+		if store.DataDirFresh(cfg.DataDir) && !pending {
+			fmt.Fprintln(stderr, "error: setup hasn't started; start the server first")
+		} else {
+			fmt.Fprintln(stderr, "error: setup is already complete; change settings in Settings or /manage")
+		}
+		return 1
+	}
+	pub := cfg.PublicURL
+	if cfg.Auth == "" && state.AuthMode != "" {
+		if c, err := config.ForAuth(config.AuthMode(state.AuthMode)); err == nil {
+			pub = c.PublicURL
+		}
+	}
+	token, exp, err := setup.IssueLink(cfg.DataDir, pub.String(), time.Now())
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "One-time setup link (expires %s; any earlier setup link or session stops working):\n", exp.Local().Format(time.RFC3339))
+	fmt.Fprintf(stdout, "%s/setup#t=%s\n", strings.TrimRight(pub.String(), "/"), token)
+	return 0
+}
+
 func printCLIUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: ze-search [healthcheck|version|accounts <list|invite|recover <profile-id>>|management <take-key|rotate-key>]")
+	fmt.Fprintln(w, "usage: ze-search [healthcheck|version|accounts <list|invite|recover <profile-id>>|management <take-key|rotate-key>|setup link]")
 	fmt.Fprintln(w, "(configuration is read from ZE_* environment variables)")
 }
 

@@ -783,6 +783,10 @@ type legacySnapshot struct {
 	imgProxyRaw   json.RawMessage
 	hasRates      bool
 	ratesRaw      json.RawMessage
+	hasTabs       bool
+	tabsRaw       json.RawMessage
+	// setupCompleted carries first-run setup's completion marker across.
+	setupCompleted bool
 }
 
 type legacyBang struct {
@@ -996,6 +1000,9 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 			case "rates":
 				snap.hasRates = true
 				snap.ratesRaw = json.RawMessage(v)
+			case tabsSettingKey:
+				snap.hasTabs = true
+				snap.tabsRaw = json.RawMessage(v)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -1003,6 +1010,15 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 			return nil, err
 		}
 		rows.Close()
+	}
+	if hasTable("store_meta") {
+		var v string
+		switch err := db.QueryRowContext(ctx, `SELECT value FROM store_meta WHERE key = ?`, metaSetupCompleted).Scan(&v); {
+		case err == nil:
+			snap.setupCompleted = true
+		case !errors.Is(err, sql.ErrNoRows):
+			return nil, fmt.Errorf("read legacy store_meta: %w", err)
+		}
 	}
 
 	// 2. Prefs (preserve exact values including disabled settings).
@@ -1446,6 +1462,18 @@ func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacy
 			return nil, fmt.Errorf("migrate rates: %w", err)
 		}
 	}
+	if snap.hasTabs {
+		if err := st.SetSetting(ctx, tabsSettingKey, snap.tabsRaw); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate tabs: %w", err)
+		}
+	}
+	if snap.setupCompleted {
+		if err := st.MarkSetupCompleted(ctx); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate setup marker: %w", err)
+		}
+	}
 
 	// Validate every migrated record in staging before committing cutover.
 	if err := validateStagedMigration(ctx, st, snap, ownerPrefs); err != nil {
@@ -1681,6 +1709,12 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 		var raw json.RawMessage
 		if err := st.Setting(ctx, "rates", &raw); err != nil || !jsonEqual(raw, snap.ratesRaw) {
 			return fmt.Errorf("readback rates mismatch: %v", err)
+		}
+	}
+	if snap.hasTabs {
+		var raw json.RawMessage
+		if err := st.Setting(ctx, tabsSettingKey, &raw); err != nil || !jsonEqual(raw, snap.tabsRaw) {
+			return fmt.Errorf("readback tabs mismatch: %v", err)
 		}
 	}
 	return nil

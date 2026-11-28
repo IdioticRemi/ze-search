@@ -208,6 +208,10 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 			return in, false
 		}
 	}
+	if s.tabDisabled(in.vertical) {
+		writeError(w, http.StatusNotFound, "vertical_disabled", "this tab is turned off on this installation")
+		return in, false
+	}
 	if code, msg := checkSearchText(in); code != "" {
 		writeError(w, http.StatusBadRequest, code, msg)
 		return in, false
@@ -801,5 +805,11 @@ func stripAIBang(q string) (string, bool) {
 
 func (s *Server) handleVerticals(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, api.VerticalsResponse{Verticals: s.search.AvailableVerticals()})
+	out := make([]api.Vertical, 0)
+	for _, v := range s.search.AvailableVerticals() {
+		if !s.tabDisabled(v) {
+			out = append(out, v)
+		}
+	}
+	writeJSON(w, http.StatusOK, api.VerticalsResponse{Verticals: out})
 }

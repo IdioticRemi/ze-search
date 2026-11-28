@@ -109,14 +109,20 @@ jobs:
             sleep 1
           done
           [ "$ok" = 1 ] || { docker logs ze; exit 1; }
+          # A fresh volume waits for first-run setup: link on stdout, APIs closed.
+          docker logs ze 2>&1 | grep -q "http://localhost:8080/setup#t=" || { echo "missing setup link: $(docker logs ze 2>&1)"; exit 1; }
+          code=$(curl -s -o /dev/null -w "%{http_code}" "localhost:8080/api/search?q=x")
+          [ "$code" = 503 ] || { echo "search during setup returned $code, want 503"; exit 1; }
           docker rm -f ze
 
-          # ZE_AUTH=key containerized smoke test: bootstrap handoff, shell-free CLI,
-          # one-use management pickup, rotation, and clean restart without re-printing claims.
+          # ZE_AUTH=key containerized smoke test, as a scripted install without the
+          # setup wizard: bootstrap handoff, shell-free CLI, one-use management
+          # pickup, rotation, and clean restart without re-printing claims.
           kd=$(mktemp -d) && chmod 777 "$kd"
           KEY="k9xQ2mP7vL4nR8wT1yB6cF3hJ5dS0aZ9uE4iO7pW2qX"
           docker run -d --name ze-key -p 8081:8080 \
             -e ZE_AUTH=key \
+            -e ZE_SKIP_SETUP=1 \
             -e ZE_PUBLIC_URL=https://search.example \
             -e ZE_SECRET_KEY="$KEY" \
             -v "$kd:/data" "$TAG"

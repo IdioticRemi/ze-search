@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -48,24 +49,55 @@ type Config struct {
 	// SuppressBootstrapClaim skips printing the initial 15-minute owner claim
 	// link to stdout on key-mode initialization (use CLI recovery instead).
 	SuppressBootstrapClaim bool
+	// SkipSetup starts a fresh data directory without the first-run setup
+	// wizard (the pre-wizard behaviour; ZE_AUTH must then be set).
+	SkipSetup bool
 }
 
-func Load() (*Config, error) {
+// ErrAuthUnset is returned when ZE_AUTH is unset and the data directory is
+// neither fresh nor has a stored auth mode.
+var ErrAuthUnset = fmt.Errorf("ZE_AUTH must be set explicitly: %q, %q (trusted network only), %q or %q", AuthKey, AuthNone, AuthPassword, AuthProxy)
+
+// EnvIssue is one environment variable that blocks an auth mode.
+type EnvIssue struct {
+	Var     string
+	Problem string
+}
+
+// Load reads deployment configuration. An unset ZE_AUTH is not an error here:
+// Auth is then "" and the caller resolves it from the stored mode or first-run
+// setup (ForAuth). PublicURL defaults as in none mode so the setup link prints.
+func Load() (*Config, error) { return load(AuthMode(env("ZE_AUTH", ""))) }
+
+// ForAuth loads configuration as if ZE_AUTH were mode (used for the auth mode
+// stored in the database when ZE_AUTH is unset).
+func ForAuth(mode AuthMode) (*Config, error) { return load(mode) }
+
+// KeyModeIssues lists what the environment is missing for ZE_AUTH=key, without
+// failing, so first-run setup can explain it. Empty means key mode would start.
+func KeyModeIssues() []EnvIssue {
+	c := &Config{Listen: env("ZE_LISTEN", ":8080"), AllowInsecureHTTP: envBool("ZE_ALLOW_INSECURE_HTTP"), SecretKey: os.Getenv("ZE_SECRET_KEY")}
+	rawPub, hasPub := os.LookupEnv("ZE_PUBLIC_URL")
+	return keyIssues(c, strings.TrimSpace(rawPub), hasPub)
+}
+
+func load(mode AuthMode) (*Config, error) {
 	c := &Config{
 		Listen:                 env("ZE_LISTEN", ":8080"),
 		DataDir:                env("ZE_DATA_DIR", "./data"),
-		Auth:                   AuthMode(env("ZE_AUTH", "")),
+		Auth:                   mode,
 		SearXNGURL:             env("ZE_SEARXNG_URL", ""),
 		SecretKey:              os.Getenv("ZE_SECRET_KEY"),
 		LegacySecretKey:        os.Getenv("ZE_LEGACY_SECRET_KEY"),
 		AllowInsecureHTTP:      envBool("ZE_ALLOW_INSECURE_HTTP"),
 		SuppressBootstrapClaim: envBool("ZE_SUPPRESS_BOOTSTRAP_CLAIM"),
+		SkipSetup:              envBool("ZE_SKIP_SETUP"),
 	}
 
 	rawPub, hasPub := os.LookupEnv("ZE_PUBLIC_URL")
 	rawPub = strings.TrimSpace(rawPub)
 	switch c.Auth {
-	case AuthNone:
+	case AuthNone, "":
 		pub := rawPub
 		if pub == "" {
 			pub = "http://localhost:8080"
@@ -76,36 +108,12 @@ func Load() (*Config, error) {
 		}
 		c.PublicURL = u
 	case AuthKey:
-		if !hasPub || rawPub == "" {
-			return nil, fmt.Errorf("ZE_PUBLIC_URL must be set explicitly in ZE_AUTH=key mode (canonical https:// origin)")
-		}
-		u, err := parseCanonicalOrigin(rawPub)
-		if err != nil {
-			return nil, fmt.Errorf("ZE_PUBLIC_URL: %w", err)
-		}
-		if u.Scheme == "http" {
-			if !c.AllowInsecureHTTP || !isLoopbackHost(u.Hostname()) {
-				return nil, fmt.Errorf("ZE_PUBLIC_URL must use https:// in ZE_AUTH=key mode (for loopback development only, set ZE_ALLOW_INSECURE_HTTP=1 with localhost/127.0.0.1/::1)")
-			}
-			// Keep loopback dev mode off non-loopback interfaces.
-			if rawListen, set := os.LookupEnv("ZE_LISTEN"); !set || strings.TrimSpace(rawListen) == "" {
-				c.Listen = "127.0.0.1:8080"
-			} else {
-				host, _, err := net.SplitHostPort(c.Listen)
-				if err != nil || host == "" || !isLoopbackHost(host) {
-					return nil, fmt.Errorf("ZE_LISTEN must bind a loopback address when ZE_ALLOW_INSECURE_HTTP=1, got %q", c.Listen)
-				}
-			}
-		}
-		c.PublicURL = u
-		if err := secrets.ValidateMasterKey(c.SecretKey); err != nil {
-			return nil, fmt.Errorf("ZE_AUTH=key requires a high-entropy ZE_SECRET_KEY: %w", err)
+		if issues := keyIssues(c, rawPub, hasPub); len(issues) > 0 {
+			return nil, errors.New(issues[0].Problem)
 		}
 		if c.LegacySecretKey != "" && len(c.LegacySecretKey) < secrets.MinKeyLen {
 			return nil, fmt.Errorf("ZE_LEGACY_SECRET_KEY must be at least %d characters", secrets.MinKeyLen)
 		}
-	case "":
-		return nil, fmt.Errorf("ZE_AUTH must be set explicitly: %q, %q (trusted network only), %q or %q", AuthKey, AuthNone, AuthPassword, AuthProxy)
 	case AuthPassword, AuthProxy:
 		return nil, fmt.Errorf("ZE_AUTH=%s is not implemented yet; use %q or %q", c.Auth, AuthKey, AuthNone)
 	default:
@@ -120,6 +128,49 @@ func Load() (*Config, error) {
 		c.TrustedProxies = append(c.TrustedProxies, p)
 	}
 	return c, nil
+}
+
+// keyIssues validates the key-mode public URL, listen address and master
+// secret, filling c.PublicURL and c.Listen. Problems are reported per variable.
+func keyIssues(c *Config, rawPub string, hasPub bool) []EnvIssue {
+	var out []EnvIssue
+	if err := keyPublicURL(c, rawPub, hasPub); err != nil {
+		v := "ZE_PUBLIC_URL"
+		if strings.HasPrefix(err.Error(), "ZE_LISTEN") {
+			v = "ZE_LISTEN"
+		}
+		out = append(out, EnvIssue{Var: v, Problem: err.Error()})
+	}
+	if err := secrets.ValidateMasterKey(c.SecretKey); err != nil {
+		out = append(out, EnvIssue{Var: "ZE_SECRET_KEY", Problem: fmt.Sprintf("ZE_AUTH=key requires a high-entropy ZE_SECRET_KEY: %v", err)})
+	}
+	return out
+}
+
+func keyPublicURL(c *Config, rawPub string, hasPub bool) error {
+	if !hasPub || rawPub == "" {
+		return fmt.Errorf("ZE_PUBLIC_URL must be set explicitly in ZE_AUTH=key mode (canonical https:// origin)")
+	}
+	u, err := parseCanonicalOrigin(rawPub)
+	if err != nil {
+		return fmt.Errorf("ZE_PUBLIC_URL: %w", err)
+	}
+	if u.Scheme == "http" {
+		if !c.AllowInsecureHTTP || !isLoopbackHost(u.Hostname()) {
+			return fmt.Errorf("ZE_PUBLIC_URL must use https:// in ZE_AUTH=key mode (for loopback development only, set ZE_ALLOW_INSECURE_HTTP=1 with localhost/127.0.0.1/::1)")
+		}
+		// Keep loopback dev mode off non-loopback interfaces.
+		if rawListen, set := os.LookupEnv("ZE_LISTEN"); !set || strings.TrimSpace(rawListen) == "" {
+			c.Listen = "127.0.0.1:8080"
+		} else {
+			host, _, err := net.SplitHostPort(c.Listen)
+			if err != nil || host == "" || !isLoopbackHost(host) {
+				return fmt.Errorf("ZE_LISTEN must bind a loopback address when ZE_ALLOW_INSECURE_HTTP=1, got %q", c.Listen)
+			}
+		}
+	}
+	c.PublicURL = u
+	return nil
 }
 
 func parseCanonicalOrigin(raw string) (*url.URL, error) {

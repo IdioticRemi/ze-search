@@ -3,6 +3,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
@@ -46,6 +49,9 @@ type Server struct {
 	authLimiter *authRateLimiter
 	shell       []byte // index.html, nil when the frontend is not built
 	csp         string
+	setup       *setupState                    // nil unless started in first-run setup mode
+	tabsOff     atomic.Pointer[[]api.Vertical] // installation-wide disabled tabs
+	tabsMu      sync.Mutex
 }
 
 func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, rs *rates.Service, pg *pages.Reader, pw *paywall.Service, assets fs.FS) (*Server, error) {
@@ -61,10 +67,18 @@ func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Servi
 		s.shell = shell
 	}
 	s.csp = buildCSP(shell)
+	off, err := st.DisabledVerticals(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("load tab settings: %w", err)
+	}
+	s.tabsOff.Store(&off)
 	return s, nil
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.store == nil {
+		return s.setupOnlyHandler()
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -136,6 +150,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /manage/api/ai/config", s.requireManagement(s.handleGetAIConfig))
 	mux.HandleFunc("PUT /manage/api/ai/config", s.requireManagement(s.handlePutAIConfig))
 	mux.HandleFunc("POST /manage/api/ai/models", s.requireManagement(s.handleAIModels))
+	mux.HandleFunc("GET /manage/api/tabs", s.requireManagement(s.handleGetTabs))
+	mux.HandleFunc("PUT /manage/api/tabs", s.requireManagement(s.handlePutTabs))
 	mux.HandleFunc("/manage/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
 	})
@@ -152,7 +168,11 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("PUT /api/providers/{id}", s.handleUpdateProvider)
 		mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
 		mux.HandleFunc("POST /api/providers/test", s.handleTestProvider)
+		mux.HandleFunc("GET /api/tabs", s.handleGetTabs)
+		mux.HandleFunc("PUT /api/tabs", s.handlePutTabs)
 	}
+
+	s.registerSetupRoutes(mux)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
@@ -160,7 +180,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("/", s.handleStatic)
 
-	return recoverer(logRequests(s.securityHeaders(s.sameOriginMiddleware(mux))))
+	return recoverer(logRequests(s.securityHeaders(s.sameOriginMiddleware(s.setupGate(mux)))))
 }
 
 // ---- SPA shell & static assets ----

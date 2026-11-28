@@ -634,3 +634,75 @@ type ManagementSession struct {
 	Authenticated bool       `json:"authenticated"`
 	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
 }
+
+// TabSettings is the installation-wide set of search tabs. Turned-off tabs are
+// hidden for everyone; each device can still hide more. Web is always on.
+type TabSettings struct {
+	Disabled []Vertical `json:"disabled"`
+	// Served lists the tabs some enabled provider serves (read-only).
+	Served []Vertical `json:"served"`
+}
+
+type TabSettingsInput struct {
+	Disabled []Vertical `json:"disabled"`
+}
+
+// SetupStep is a first-run setup wizard step.
+type SetupStep string
+
+const (
+	SetupStepAuth      SetupStep = "auth"
+	SetupStepProfile   SetupStep = "profile"
+	SetupStepProviders SetupStep = "providers"
+	SetupStepTabs      SetupStep = "tabs"
+	SetupStepAI        SetupStep = "ai"
+	SetupStepDone      SetupStep = "done"
+)
+
+// SetupEnvIssue is an environment variable that blocks ZE_AUTH=key.
+type SetupEnvIssue struct {
+	Var     string `json:"var"`
+	Problem string `json:"problem"`
+}
+
+// SetupState is the first-run setup progress, stored on the server so a
+// refresh or restart resumes where it left off.
+type SetupState struct {
+	// AuthMode is "none" or "key", or "" until chosen in the wizard.
+	AuthMode string `json:"authMode"`
+	// AuthFromEnv is set when ZE_AUTH chose the mode (the step is skipped).
+	AuthFromEnv bool `json:"authFromEnv"`
+	// KeyModeIssues lists what ZE_AUTH=key still needs (only while choosing).
+	KeyModeIssues []SetupEnvIssue `json:"keyModeIssues"`
+	Step          SetupStep       `json:"step"`
+	// Key mode: the owner profile handle and whether its key was issued and saved.
+	OwnerProfileID string `json:"ownerProfileId,omitempty"`
+	ProfileClaimed bool   `json:"profileClaimed"`
+	KeySaved       bool   `json:"keySaved"`
+	// SearxngURL prefills the first provider from ZE_SEARXNG_URL.
+	SearxngURL string `json:"searxngUrl,omitempty"`
+	// SessionExpiresAt is when this browser's setup session ends.
+	SessionExpiresAt time.Time `json:"sessionExpiresAt"`
+}
+
+// SetupSessionRequest exchanges the one-time link token from /setup#t=….
+type SetupSessionRequest struct {
+	Token string `json:"token"`
+}
+
+// SetupAuthModeRequest chooses the auth mode when ZE_AUTH is unset.
+type SetupAuthModeRequest struct {
+	Mode string `json:"mode"`
+}
+
+// SetupProfileRequest issues the owner's account key. Replace must be set to
+// revoke a key that was already issued.
+type SetupProfileRequest struct {
+	Replace bool `json:"replace,omitempty"`
+}
+
+// SetupProgressInput moves the wizard and records the "I've saved it" check.
+type SetupProgressInput struct {
+	Step     SetupStep `json:"step"`
+	KeySaved *bool     `json:"keySaved,omitempty"`
+}
