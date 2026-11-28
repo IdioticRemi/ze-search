@@ -38,7 +38,8 @@ modelled separately from provider config when Spotify and friends land.
 ## 2026-11-14: Auth modes `none` | `password` | `proxy`; only `none` implemented
 
 Initially targets trusted-network deployments without a login layer. `ZE_AUTH`
-must be set explicitly; the other modes fail fast until they're implemented.
+must be set explicitly, or chosen once in first-run setup (see 2026-11-28);
+the other modes fail fast until they're implemented.
 
 ## 2026-11-14: Bangs come from Kagi's list (MIT), not Helium's service (AGPL)
 
@@ -524,3 +525,37 @@ or a self-hosted SearXNG—rather than relying on a single fixed upstream.
 - **Small, deliberate set:** add providers people actually need, keep the
   compiled-in set small, and give every adapter `testdata/` fixtures and
   settings copy explaining what leaves the server.
+
+## 2026-11-28: First-run setup wizard, stored auth mode, no claim link on wizard installs
+
+A fresh install is configured in the browser instead of through env vars.
+
+- **Fresh means no database.** Setup starts only when the data directory has
+  no `ze-search.db` (and no key-mode cutover artifacts). The setup file is
+  written before the database exists and is the only thing that keeps setup
+  open, so a database alone can never reopen it; a `setup_completed` marker in
+  `store_meta` makes a stray file harmless. Don't "detect" freshness from empty
+  tables: an operator who deleted every provider must not get a takeover page.
+- **Link, then session.** The printed link token is single-use and lives an
+  hour; opening it trades it for a 24-hour `Path=/setup` session cookie, so a
+  restart to add `ZE_SECRET_KEY` doesn't break the tab, while a leaked log line
+  is useless once opened. Only hashes are stored. `ze-search setup link`
+  replaces both.
+- **The server never generates `ZE_SECRET_KEY`.** Storing the master secret in
+  the database it protects would defeat database-only disclosure. Key mode
+  waits until the operator sets it and restarts.
+- **Stored auth mode.** Setup records `auth_mode` in `store_meta`; an unset
+  `ZE_AUTH` uses it. `ZE_AUTH` always wins, and the existing rule still refuses
+  `none` on a key-mode store. Older `none` databases without a stored mode keep
+  the "ZE_AUTH must be set" error rather than being guessed.
+- **Owner key comes from the wizard.** Fresh installs that go through setup
+  print no 15-minute claim link (the setup link already gates the install, so
+  a second credential in the logs adds risk without value); the wizard
+  issues the owner key through the existing recovery-claim path. CLI recovery
+  is unchanged. `ZE_SKIP_SETUP=1` keeps the old start for CI and scripts.
+- **`ZE_SEARXNG_URL` only prefills the wizard.** Once setup has finished it
+  never seeds a provider, so skipping or deleting the prefilled SearXNG
+  survives restarts.
+- **Installation tabs are a disabled list** in plaintext `app_settings["tabs"]`
+  (not personal, so not sealed). Web can't be turned off. Per-device hiding
+  still applies on top.

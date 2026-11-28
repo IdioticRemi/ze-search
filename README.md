@@ -68,7 +68,7 @@ The fastest way to try ze-search is with Docker Compose alongside SearXNG.
    docker compose up -d
    ```
 
-3. Open `http://localhost:8080`. To make ze-search your default browser search engine, open **Settings → Browser setup**.
+3. Open the one-time setup link from `docker compose logs ze-search`. The wizard walks through providers (SearXNG is prefilled), search tabs, optional AI answers and browser setup. Lost the link? Run `docker compose exec -T ze-search /ze-search setup link`.
 
 For multi-user private profiles (`ZE_AUTH=key`), running without SearXNG, running the Go binary directly, reverse proxy/TLS setup, adding providers, backups, and upgrades, see the **[Install and Operations Guide](docs/DEPLOYMENT.md)**.
 
@@ -103,7 +103,7 @@ You need [Go](https://go.dev/dl/) (1.27+) and [Vite+](https://viteplus.dev) (`vp
 
 ```sh
 vp install                                                              # install JS dependencies and git hooks
-ZE_AUTH=none ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server # API on :8080 (fresh throwaway DB)
+ZE_AUTH=none ZE_SKIP_SETUP=1 ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server # API on :8080 (fresh throwaway DB; drop ZE_SKIP_SETUP to walk the setup wizard)
 vp run dev:web                                                          # UI with HMR on :5173 (proxies to :8080)
 
 vp run gen      # regenerate web/src/gen/api.ts from internal/api
