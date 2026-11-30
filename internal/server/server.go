@@ -62,7 +62,7 @@ func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Servi
 	s := &Server{cfg: cfg, store: st, box: box, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, rates: rs, pages: pg, paywalls: pw, authLimiter: newAuthRateLimiter()}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
-		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use the Vite dev server")
+		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use `vp run dev`")
 	} else {
 		s.shell = shell
 	}
@@ -187,7 +187,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) serveShell(w http.ResponseWriter) {
 	if s.shell == nil {
-		http.Error(w, "frontend not built: run `vp run build:web`, or use the Vite dev server on :5173 during development", http.StatusServiceUnavailable)
+		http.Error(w, "frontend not built: run `vp run build:web`, or use `vp run dev` during development", http.StatusServiceUnavailable)
 		return
 	}
 	h := w.Header()
@@ -202,7 +202,7 @@ func (s *Server) serveShell(w http.ResponseWriter) {
 
 func (s *Server) serveShellNoStore(w http.ResponseWriter) {
 	if s.shell == nil {
-		http.Error(w, "frontend not built: run `vp run build:web`, or use the Vite dev server on :5173 during development", http.StatusServiceUnavailable)
+		http.Error(w, "frontend not built: run `vp run build:web`, or use `vp run dev` during development", http.StatusServiceUnavailable)
 		return
 	}
 	h := w.Header()

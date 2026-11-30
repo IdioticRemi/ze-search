@@ -9,6 +9,12 @@
       "runOnWorktreeCreate": true
     },
     {
+      "name": "Dev",
+      "command": "vp run dev",
+      "icon": "play",
+      "stopOnSettle": true
+    },
+    {
       "name": "Check",
       "command": "vp run check",
       "icon": "test"

@@ -81,9 +81,24 @@ reliable:
 
 - One shared `AGENTS.md`; `CLAUDE.md` just imports it.
 - One local gate, `vp run check`, which is the same thing CI runs.
-- A pre-commit hook (`vp staged`).
-- Invariants are encoded as tests in `internal/archtest` instead of prose.
+- A pre-commit hook (`vp staged`) that only formats, lints and typechecks.
+  Tests stay in the gate so commits stay fast.
+- Invariants are encoded as tests in `internal/archtest`, or as built-in lint
+  rules when a parser is needed (only `lib/api.ts` calls `fetch`), instead of
+  prose.
 - Docs only record decisions and traps, never file catalogs.
+- The safe way to run the app is the easy one (updated 2026-11-30). `vp run
+  dev` (`tools/dev`) always uses a fixture stub and a throwaway data dir. It
+  picks free loopback ports so parallel worktrees never proxy to each other's
+  API, and it owns its process tree so killing its PID (not SIGKILL on Unix)
+  leaves nothing behind.
+  It generates a throwaway `ZE_SECRET_KEY` and allows loopback HTTP, so key
+  mode works locally and no real deployment's key reaches a dev process.
+  There is deliberately no plain `dev:server` script: one would default to
+  `./data` and whatever `ZE_SEARXNG_URL` the shell has.
+- Worktree setup runs in the background (T3 runs `runOnWorktreeCreate`
+  scripts async by default) and reports through `.t3/setup-*` markers, so the
+  agent can start reading while dependencies install and caches warm.
 
 **Rejected for now:** a custom lint plugin, a context-budget CI check and eval
 suites. Those only pay off at a larger scale.

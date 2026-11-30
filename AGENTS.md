@@ -22,6 +22,7 @@ explicit developer preferences can override.
    `internal/archtest` enforces this.
 2. **Make the browser contact third parties.** No CDNs, remote fonts or
    hotlinked images. Proxy through the server with `internal/fetch`.
+   `internal/archtest` checks `web/index.html` and the stylesheets.
 3. **Fetch untrusted URLs without `internal/fetch`** (SSRF). Only `internal/fetch`
    and `internal/providers/*` may build HTTP clients. `internal/archtest`
    enforces this.
@@ -31,16 +32,14 @@ explicit developer preferences can override.
 5. **Hit the live instance (`search.exor.be`) or point dev runs at existing data.**
    `search.exor.be` runs behind the owner's home IP with its limiter off, so
    extra traffic risks getting it banned from upstream search providers.
-   - Never point dev runs, manual checks, browser walkthroughs, screenshots,
-     Settings → Providers (even **Test connection** hits `/config` and runs a
-     live `/search`) or tests at `search.exor.be`.
-   - Always use a fresh throwaway `ZE_DATA_DIR` (never `./data`, a reused
-     directory or a copied DB — stored provider rows override `ZE_SEARXNG_URL`),
-     explicitly clear `ZE_SEARXNG_URL=`, and check Settings → Providers before
-     searching.
-   - For local search or provider checks, point `ZE_SEARXNG_URL` at a local HTTP
-     stub on `127.0.0.1` serving `internal/providers/searxng/testdata/`
-     (`/search` → `testdata/*.json`, `/autocompleter` → `[]`, `/config` → `{}`).
+   - Develop, test, browse and screenshot against `vp run dev`: a fresh data
+     dir and a SearXNG stub serving `internal/providers/searxng/testdata/`.
+   - Never add `search.exor.be` in Settings → Providers. Even **Test
+     connection** hits `/config` and runs a live `/search`.
+   - If you start the server any other way, use a fresh `ZE_DATA_DIR` (never
+     `./data`, a reused dir or a copied DB: stored provider rows override
+     `ZE_SEARXNG_URL`). Set `ZE_SEARXNG_URL` empty or to a loopback stub,
+     because a fresh dir seeds its provider from it.
    - Only hit `search.exor.be` if local reproduction is completely exhausted
      (e.g. an upstream wire-format question fixtures cannot answer). Send the
      bare minimum of direct, one-off requests (never drive the interactive UI,
@@ -55,7 +54,7 @@ explicit developer preferences can override.
    Never log AI prompts or answers.
 9. **Add inline scripts or styles to `index.html`.** The CSP allows `'self'` plus
    the hash of the single `#ze-boot` script, computed at startup. Editing that
-   script is fine; adding others is not.
+   script is fine; adding others is not (`internal/archtest`).
 10. **Kill processes by pattern.** Never `pkill -f`, `pgrep | kill`,
     `Stop-Process -Name`, `taskkill /IM`, or kill a PID found by matching a
     name, path or worktree string. This machine runs T3 Code and other dev
@@ -67,10 +66,9 @@ explicit developer preferences can override.
 | Task | Command |
 |------|---------|
 | Install JS deps (also installs the git hook) | `vp install` |
-| Run the API on :8080 (no provider / local stub) | `ZE_AUTH=none ZE_SKIP_SETUP=1 ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server` (use `ZE_SEARXNG_URL=http://127.0.0.1:<port>` for a local fixture stub; **never** `search.exor.be`; drop `ZE_SKIP_SETUP` to walk the first-run wizard) |
-| Run the UI with HMR on :5173 (proxies to :8080) | `vp run dev:web` |
+| Run the app (fixture stub, throwaway data dir, API + UI with HMR on free loopback ports; it prints the URLs) | `vp run dev` · `-setup` walks the first-run wizard · `-auth key` for key mode · `-api-only` skips the UI |
 | Regenerate TS types from `internal/api` | `vp run gen` |
-| **Before you finish** | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck |
+| **Before you finish** | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck/tests |
 | Fast loops | `go test ./internal/<pkg>/` · `vp run check:web` |
 
 `vp run check` passing locally should mean CI passes. CI additionally runs
@@ -80,25 +78,23 @@ explicit developer preferences can override.
   `t3.json`) in the background on creation (`vp install`, Go module download,
   warm build). While `.t3/setup-running` names a live PID, wait for it instead
   of running `vp install` yourself. It ends with `.t3/setup-done` or
-  `.t3/setup-failed`. No marker at all means setup never ran here: run it
-  yourself.
+  `.t3/setup-failed` (with the output tail). If setup failed, the PID is dead,
+  or there is no marker at all, read the output and run setup yourself.
 - **Process lifecycle:** Start dev servers and builds from your own shell so
   they exit with your session — never detach with `nohup`, `setsid`, `tmux`, or
-  `Start-Process` unless asked. Stop background tasks with your harness's own
-  stop (`vp` does not always forward termination to child Vite/server processes).
+  `Start-Process` unless asked. `vp run dev` prints its PID; killing that PID
+  (on Unix with plain `kill`, not `-9`) stops the whole stack. `vp` itself
+  doesn't always forward termination to children, so stop other background
+  tasks with your harness's own stop.
 
-## Where code lives
+## Where things live
 
-- `cmd/ze-search`: wiring, graceful shutdown, first-run provider seeding.
-- `internal/api`: wire types, the source of truth for TS types (`vp run gen`).
-- `internal/server`: HTTP routes, auth, CSP/CSRF, the SPA shell.
-- `internal/search`: fan-out, merge, deduplication, cache, health.
-- `internal/provider` + `internal/providers/*`: provider contracts and adapters.
-- `internal/store`: SQLite and migrations.
-- `internal/archtest`: repo invariants as tests.
-- `web/src/`: `routes` (pages), `components` (UI), `lib` (API client, queries,
-  device prefs, formatting), `gen` (generated).
-- `tools/`: one-off Go utilities (`gofmt-check`, `gen-check`, updaters, worktree setup).
+- `internal/api` is the source of truth for wire types; `web/src/gen` is
+  generated from it.
+- The SPA is embedded from `internal/webui/dist` (`vp run build:web`). In
+  development Vite serves the UI and proxies API routes (`web/vite.config.ts`).
+- `internal/archtest` holds repo invariants as tests. Add one there when a
+  rule here can be checked mechanically.
 
 ## Hit every surface (checklists)
 
@@ -141,7 +137,7 @@ which entries applied:
   `testdata/`. No `time.Sleep` for synchronisation: use channels, as in
   `search_test.go`. No retries for flaky tests: fix them.
 - Give user-visible frontend changes one integrated pass in a real browser
-  against a local fixture stub (never `search.exor.be` — see rule 5). Inspect
+  against `vp run dev` (never `search.exor.be` — see rule 5). Inspect
   the rendered result and walk the flow as a user — checking layout, visual
   hierarchy and ergonomics — and fix anything rough before handing back.
 - If you find yourself writing a rule in prose that a test or lint could check,
@@ -158,10 +154,6 @@ which entries applied:
   short video. Upload PR evidence to GitHub — never commit PR-only screenshots
   or assets.
 - One request is one PR. Split only when asked.
-- When babysitting a PR: call `watch_pull_request` and end your turn — do not
-  poll or sleep. Verify each bot or review finding against the source, fix real
-  ones, and dismiss false positives with a written reason. Stay quiet when
-  nothing is new; stop when checks/bots are green on the latest commit.
 
 ## Documentation
 
@@ -186,8 +178,8 @@ Most code changes need no doc change; agents can read the code.
   everywhere; sentinel errors for conditions callers branch on.
 - **TS:** no `any`. Server state lives in TanStack Query, URL state in the
   router (plain `?q=` params), device prefs in `lib/device.ts`. Only
-  `lib/api.ts` calls `fetch`. Tailwind with tokens from `index.css`; no new
-  colours outside the tokens.
+  `lib/api.ts` calls `fetch` (lint rule). Tailwind with tokens from
+  `index.css`; no new colours outside the tokens.
 - Default to no comment. Write one only for a constraint, external quirk or
   invariant the code can't show (1–4 lines max).
 - React effects are only for synchronizing with external systems. Derive in

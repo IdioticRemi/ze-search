@@ -8,6 +8,7 @@
     "build": "vp build",
     "lint": "vp lint",
     "check": "vp check && vp test run",
+    "check:fast": "vp check",
     "preview": "vp preview"
   },
   "dependencies": {
