@@ -2,7 +2,14 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, lazyPlugins } from "vite-plus";
 
-const backend = "http://localhost:8080";
+// `vp run dev` (tools/dev) sets these so parallel worktrees never share a
+// port or proxy to another worktree's API.
+const backend = process.env.ZE_DEV_API ?? "http://localhost:8080";
+const devPort = Number(process.env.ZE_DEV_WEB_PORT) || undefined;
+
+// Every request goes through src/lib/api.ts so it gets the same credentials,
+// CSRF and error handling.
+const fetchMessage = "Call the server through src/lib/api.ts.";
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -14,7 +21,22 @@ export default defineConfig({
       "react/rules-of-hooks": "error",
       "react/only-export-components": ["warn", { allowConstantExport: true }],
       "vite-plus/prefer-vite-plus-imports": "error",
+      "no-restricted-globals": ["error", { name: "fetch", message: fetchMessage }],
+      "no-restricted-properties": [
+        "error",
+        ...["window", "globalThis", "self"].map((object) => ({
+          object,
+          property: "fetch",
+          message: fetchMessage,
+        })),
+      ],
     },
+    overrides: [
+      {
+        files: ["src/lib/api.ts", "**/*.test.ts", "**/*.test.tsx"],
+        rules: { "no-restricted-globals": "off", "no-restricted-properties": "off" },
+      },
+    ],
     options: {
       typeAware: true,
       typeCheck: true,
@@ -28,7 +50,7 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
-    port: 5173,
+    ...(devPort ? { host: "127.0.0.1", port: devPort, strictPort: true } : { port: 5173 }),
     proxy: {
       "/api": backend,
       "/manage/api": backend,

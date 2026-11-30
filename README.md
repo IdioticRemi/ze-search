@@ -102,16 +102,16 @@ In `ZE_AUTH=key` mode, personal settings, site rules, tags, lenses, custom bangs
 You need [Go](https://go.dev/dl/) (1.27+) and [Vite+](https://viteplus.dev) (`vp`, which manages Node and pnpm).
 
 ```sh
-vp install                                                              # install JS dependencies and git hooks
-ZE_AUTH=none ZE_SKIP_SETUP=1 ZE_SEARXNG_URL= ZE_DATA_DIR=$(mktemp -d) vp run dev:server # API on :8080 (fresh throwaway DB; drop ZE_SKIP_SETUP to walk the setup wizard)
-vp run dev:web                                                          # UI with HMR on :5173 (proxies to :8080)
+vp install      # install JS dependencies and git hooks
+vp run dev      # throwaway local stack: SearXNG fixture stub, fresh data dir, API and UI with HMR
+                # (`vp run dev -setup` walks the setup wizard, `-auth key` runs key mode, `-api-only` skips the UI)
 
 vp run gen      # regenerate web/src/gen/api.ts from internal/api
-vp run check    # codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck
+vp run check    # codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck/tests
 vp run build    # codegen → web build → bin/ze-search (frontend embedded)
 ```
 
-Read **[AGENTS.md](AGENTS.md)** before contributing—especially rule 5 on using a fresh throwaway `ZE_DATA_DIR` and local fixtures rather than hitting the maintainer's live instance during development.
+Read **[AGENTS.md](AGENTS.md)** before contributing—especially rule 5: develop against `vp run dev`, never the maintainer's live instance.
 
 ### Project docs
 
