@@ -112,9 +112,10 @@ which entries applied:
   `web/src/components/providers-section.tsx` → fixture test in `testdata/` →
   timeouts, concurrency cap, rate-limit mapping (`RateLimitedError`,
   `ErrUnavailable`).
-- **New route:** register in `server.Handler` → add a dev proxy in
-  `web/vite.config.ts` if the browser calls it → mutations go through the
-  same-origin check → no query strings in logs.
+- **New route:** register in `server.Handler` → add it to the route access
+  matrix test in `internal/server` → add a dev proxy in `web/vite.config.ts` if
+  the browser calls it → mutations go through the same-origin check → no query
+  strings in logs.
 - **New result kind:** `api.ResultKind` + payload → provider mapping → renderer
   with a generic fallback → dedup still correct.
 - **New outbound integration:** decide whether it's untrusted (`internal/fetch`)
@@ -129,10 +130,17 @@ which entries applied:
 
 ## Testing and verifying
 
+- Before coding a new state machine, lock or concurrency change, schema or
+  migration, or a route/auth-mode change (not small edits in those packages),
+  write a half-page sketch covering states, races and both `ZE_AUTH` modes. If
+  a reviewer on a different model is available, get one read-only review of the
+  sketch first, and include the sketch in any subsequent review brief.
 - Test behaviour that can break, not what the type system already guarantees.
 - **Extend an existing table test before adding a new test.** Keep tests in the
   package they test.
 - A bug fix starts with a failing test.
+- Claims of "faster" or "smaller" need a before/after number (Go benchmark,
+  timing against the fixture stub, or bundle size) in the verification notes.
 - No real network in automated tests: use `httptest` and fixtures in
   `testdata/`. No `time.Sleep` for synchronisation: use channels, as in
   `search_test.go`. No retries for flaky tests: fix them.
