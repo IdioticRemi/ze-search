@@ -75,12 +75,20 @@ func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Servi
 	return s, nil
 }
 
+type routeMux interface {
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
 func (s *Server) Handler() http.Handler {
 	if s.store == nil {
 		return s.setupOnlyHandler()
 	}
 	mux := http.NewServeMux()
+	s.registerRoutes(mux)
+	return recoverer(logRequests(s.securityHeaders(s.sameOriginMiddleware(s.setupGate(mux)))))
+}
 
+func (s *Server) registerRoutes(mux routeMux) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write([]byte("ok"))
@@ -179,8 +187,6 @@ func (s *Server) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("/", s.handleStatic)
-
-	return recoverer(logRequests(s.securityHeaders(s.sameOriginMiddleware(s.setupGate(mux)))))
 }
 
 // ---- SPA shell & static assets ----

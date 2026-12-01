@@ -76,7 +76,7 @@ func NewSetupOnly(cfg *config.Config, assets fs.FS, o SetupOptions) *Server {
 
 func (s *Server) setupPending() bool { return s.setup != nil && s.setup.pending.Load() }
 
-func (s *Server) registerSetupRoutes(mux *http.ServeMux) {
+func (s *Server) registerSetupRoutes(mux routeMux) {
 	mux.HandleFunc("GET /setup", s.handleSetupPage)
 	mux.HandleFunc("POST /setup/api/session", s.handleSetupSession)
 	mux.HandleFunc("GET /setup/api/state", s.requireSetup(s.handleSetupState))
