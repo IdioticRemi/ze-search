@@ -26,10 +26,12 @@ var stubCategories = map[string]string{
 //	zz-empty     no results
 //	zz-down      SearXNG answers 503
 //	zz-hang      no answer until POST /stub/release; after that, it answers at once
+//	zz-paywall   the first result moves to paywall.example, whose articles are restricted
 const (
-	scenarioEmpty = "zz-empty"
-	scenarioDown  = "zz-down"
-	scenarioHang  = "zz-hang"
+	scenarioEmpty   = "zz-empty"
+	scenarioDown    = "zz-down"
+	scenarioHang    = "zz-hang"
+	scenarioPaywall = "zz-paywall"
 )
 
 // stubHandler serves everything a dev or e2e stack reaches out to: the
@@ -69,7 +71,18 @@ func stubHandler(root string) http.Handler {
 		if strings.Contains(q, scenarioEmpty) {
 			body = []byte(`{"query":"","number_of_results":0,"results":[],"answers":[],"corrections":[],"infoboxes":[],"suggestions":[],"unresponsive_engines":[]}`)
 		} else if page := r.URL.Query().Get("pageno"); page != "" && page != "1" {
-			body = pageResults(body, page)
+			body = rewriteResults(body, func(_ int, u *url.URL) {
+				v := u.Query()
+				v.Set("zz-page", page)
+				u.RawQuery = v.Encode()
+			})
+		}
+		if strings.Contains(q, scenarioPaywall) {
+			body = rewriteResults(body, func(i int, u *url.URL) {
+				if i == 0 {
+					u.Host = "paywall.example"
+				}
+			})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(body)
@@ -96,24 +109,22 @@ func stubHandler(root string) http.Handler {
 	return mux
 }
 
-// pageResults makes later pages distinct from page 1 (same fixture, every
-// result URL tagged with the page), so "Show more" and paging add new rows.
-func pageResults(body []byte, page string) []byte {
+// rewriteResults edits every result URL in a SearXNG response, e.g. so later
+// pages differ from page 1 and "Show more" and paging add new rows.
+func rewriteResults(body []byte, edit func(i int, u *url.URL)) []byte {
 	var doc map[string]any
 	if json.Unmarshal(body, &doc) != nil {
 		return body
 	}
 	results, _ := doc["results"].([]any)
-	for _, r := range results {
+	for i, r := range results {
 		res, ok := r.(map[string]any)
 		if !ok {
 			continue
 		}
 		if s, ok := res["url"].(string); ok {
 			if u, err := url.Parse(s); err == nil {
-				v := u.Query()
-				v.Set("zz-page", page)
-				u.RawQuery = v.Encode()
+				edit(i, u)
 				res["url"] = u.String()
 			}
 		}
