@@ -125,12 +125,10 @@ func load(mode AuthMode) (*Config, error) {
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("ZE_FETCH_STUB")); raw != "" {
+		// Fixed message: url.Parse errors echo the input into startup logs.
 		u, err := url.Parse(raw)
-		if err == nil {
-			err = fetch.ValidateStubURL(u)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("ZE_FETCH_STUB: %w", err)
+		if err != nil || fetch.ValidateStubURL(u) != nil {
+			return nil, errors.New("ZE_FETCH_STUB must be http://<loopback IP>:<port>")
 		}
 		c.FetchStub = u
 	}

@@ -24,7 +24,7 @@ export type Stack = {
   links: { claim?: string; setup?: string };
   /** Runs `ze-search <args>` against this stack's data dir and returns stdout. */
   cli: (...args: string[]) => Promise<string>;
-  /** Answers every pending zz-hang search. */
+  /** Answers pending zz-hang searches, and every later one at once. */
   release: () => Promise<void>;
 };
 
@@ -48,40 +48,42 @@ export const test = base.extend<Fixtures>({
     const proc = spawn(devBin, args, { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
     let log = "";
     proc.stderr.on("data", (b: Buffer) => (log += b.toString()));
-    const exited = new Promise<number | null>((done) => proc.on("exit", done));
-
-    const ready = await new Promise<string>((resolve, reject) => {
-      const lines = createInterface({ input: proc.stdout });
-      lines.once("line", resolve);
-      void exited.then((code) =>
-        reject(new Error(`stack exited (${code}) before ready:\n${log.slice(-2000)}`)),
+    const exited = new Promise<number | null>((done) => proc.on("close", done));
+    try {
+      const ready = await new Promise<string>((resolve, reject) => {
+        createInterface({ input: proc.stdout }).once("line", resolve);
+        proc.once("error", (e) =>
+          reject(new Error(`can't start ${devBin} (run without E2E_SKIP_BUILD)`, { cause: e })),
+        );
+        void exited.then((code) =>
+          reject(new Error(`stack exited (${code}) before ready:\n${log.slice(-2000)}`)),
+        );
+      });
+      const r = JSON.parse(ready) as Pick<Stack, "url" | "stub" | "env" | "links">;
+      const run = promisify(execFile);
+      const cliEnv = Object.fromEntries(
+        Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("ZE_")),
       );
-    });
-    const r = JSON.parse(ready) as Pick<Stack, "url" | "stub" | "env" | "links">;
-    const run = promisify(execFile);
-    const cliEnv = Object.fromEntries(
-      Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("ZE_")),
-    );
-
-    await use({
-      ...r,
-      links: r.links ?? {},
-      cli: async (...cmd) => (await run(serverBin, cmd, { env: { ...cliEnv, ...r.env } })).stdout,
-      release: async () => {
-        await fetch(`${r.stub}/stub/release`, { method: "POST" });
-      },
-    });
-
-    proc.stdin.end();
-    const stopped = await Promise.race([
-      exited,
-      new Promise((t) => setTimeout(t, 5000, "timeout")),
-    ]);
-    if (stopped === "timeout") proc.kill();
-    if (testInfo.status !== testInfo.expectedStatus) {
-      const path = testInfo.outputPath("server.log");
-      await writeFile(path, log);
-      await testInfo.attach("server.log", { path, contentType: "text/plain" });
+      await use({
+        ...r,
+        links: r.links ?? {},
+        cli: async (...cmd) => (await run(serverBin, cmd, { env: { ...cliEnv, ...r.env } })).stdout,
+        release: async () => {
+          await fetch(`${r.stub}/stub/release`, { method: "POST" });
+        },
+      });
+    } finally {
+      proc.stdin.end();
+      const stopped = await Promise.race([
+        exited,
+        new Promise((t) => setTimeout(t, 5000, "timeout")),
+      ]);
+      if (stopped === "timeout") proc.kill();
+      if (testInfo.status !== testInfo.expectedStatus) {
+        const path = testInfo.outputPath("server.log");
+        await writeFile(path, log);
+        await testInfo.attach("server.log", { path, contentType: "text/plain" });
+      }
     }
   },
 
@@ -121,10 +123,25 @@ const isLoopback = (url: string) => loopback.has(new URL(url).hostname);
 
 /** Blocks and records every non-loopback request, including server redirects. */
 async function guard(context: BrowserContext, seen: string[]) {
+  const record = (url: string) => {
+    if (!seen.includes(url)) seen.push(url);
+  };
+  // Routes only see the first hop of a redirect; every hop fires "request",
+  // so a redirected subresource that escapes the route still fails the test.
+  context.on("request", (req) => {
+    if (!isLoopback(req.url())) record(req.url());
+  });
+  await context.routeWebSocket(
+    (url) => !isLoopback(url.href),
+    (ws) => {
+      record(ws.url());
+      return ws.close();
+    },
+  );
   await context.route("**/*", async (route) => {
     const req = route.request();
     if (!isLoopback(req.url())) {
-      seen.push(req.url());
+      record(req.url());
       return route.abort("blockedbyclient");
     }
     if (!req.isNavigationRequest()) return route.continue();
@@ -135,7 +152,7 @@ async function guard(context: BrowserContext, seen: string[]) {
     if (res.status() >= 300 && res.status() < 400 && location) {
       const target = new URL(location, req.url()).href;
       if (!isLoopback(target)) {
-        seen.push(target);
+        record(target);
         return route.fulfill({ status: 200, contentType: "text/html", body: "" });
       }
     }

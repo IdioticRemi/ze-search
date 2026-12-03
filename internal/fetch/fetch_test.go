@@ -200,9 +200,9 @@ func TestGetPrefixTruncationMediaAndStatus(t *testing.T) {
 }
 
 func TestRouteToStubKeepsPolicyAndNeverLeavesLoopback(t *testing.T) {
-	var gotPath, gotQuery string
+	seen := make(chan [2]string, 1)
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath, gotQuery = r.URL.EscapedPath(), r.URL.RawQuery
+		seen <- [2]string{r.URL.EscapedPath(), r.URL.RawQuery}
 		w.Write([]byte("ok"))
 	}))
 	defer stub.Close()
@@ -217,8 +217,8 @@ func TestRouteToStubKeepsPolicyAndNeverLeavesLoopback(t *testing.T) {
 	if err != nil || string(b) != "ok" {
 		t.Fatalf("Get = %q, %v", b, err)
 	}
-	if gotPath != "/fetch/img.example.com/a%20b.png" || gotQuery != "w=1" {
-		t.Fatalf("stub saw %q ? %q", gotPath, gotQuery)
+	if got := <-seen; got != [2]string{"/fetch/img.example.com/a%20b.png", "w=1"} {
+		t.Fatalf("stub saw %q", got)
 	}
 	for _, bad := range []string{"http://img.example.com/x", "https://img.example.com:8443/x", "https://u:p@img.example.com/x"} {
 		if _, _, err := c.Get(context.Background(), bad); err == nil {

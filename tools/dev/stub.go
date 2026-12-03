@@ -25,7 +25,7 @@ var stubCategories = map[string]string{
 //
 //	zz-empty     no results
 //	zz-down      SearXNG answers 503
-//	zz-hang      no answer until POST /stub/release (or the client gives up)
+//	zz-hang      no answer until POST /stub/release; after that, it answers at once
 const (
 	scenarioEmpty = "zz-empty"
 	scenarioDown  = "zz-down"
@@ -39,7 +39,7 @@ const (
 // per request, so edits show up without a restart. It never logs queries.
 func stubHandler(root string) http.Handler {
 	searxng := filepath.Join(root, fixtures)
-	var mu sync.Mutex
+	var releaseOnce sync.Once
 	release := make(chan struct{})
 
 	mux := http.NewServeMux()
@@ -50,11 +50,8 @@ func stubHandler(root string) http.Handler {
 			http.Error(w, "stub: down", http.StatusServiceUnavailable)
 			return
 		case strings.Contains(q, scenarioHang):
-			mu.Lock()
-			ch := release
-			mu.Unlock()
 			select {
-			case <-ch:
+			case <-release:
 			case <-r.Context().Done():
 				return
 			}
@@ -78,10 +75,7 @@ func stubHandler(root string) http.Handler {
 		w.Write(body)
 	})
 	mux.HandleFunc("POST /stub/release", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		close(release)
-		release = make(chan struct{})
-		mu.Unlock()
+		releaseOnce.Do(func() { close(release) })
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /autocompleter", func(w http.ResponseWriter, r *http.Request) {
