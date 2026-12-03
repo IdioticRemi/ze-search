@@ -1,0 +1,378 @@
+import { expect, given, test, then, when } from "./fixtures.ts";
+
+test("switching tabs keeps the query and updates the URL", async ({ page }) => {
+  await given("a Web search", async () => {
+    await page.goto("/search?q=space");
+    await expect(page.getByRole("link", { name: "axum - Rust - Docs.rs" })).toBeVisible();
+  });
+
+  const tabs = page.getByRole("navigation", { name: "Search type" });
+  await expect(tabs.getByRole("link", { name: "Web" })).toHaveAttribute("aria-current", "page");
+
+  await when("I switch to Images", async () => {
+    await tabs.getByRole("link", { name: "Images" }).click();
+  });
+  await then("the URL carries type=images and the image grid renders", async () => {
+    await expect(page).toHaveURL(/\/search\?.*q=space/);
+    await expect(page).toHaveURL(/type=images/);
+    await expect(tabs.getByRole("link", { name: "Images" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.getByRole("list", { name: "Images" })).toBeVisible();
+  });
+
+  await when("I switch to News", async () => {
+    await tabs.getByRole("link", { name: "News" }).click();
+  });
+  await then("the URL carries type=news and news results render", async () => {
+    await expect(page).toHaveURL(/q=space/);
+    await expect(page).toHaveURL(/type=news/);
+    await expect(tabs.getByRole("link", { name: "News" })).toHaveAttribute("aria-current", "page");
+    await expect(
+      page.getByRole("link", { name: /ISS astronauts 3D print human cells/ }),
+    ).toBeVisible();
+  });
+
+  await when("I switch to Videos", async () => {
+    await tabs.getByRole("link", { name: "Videos" }).click();
+  });
+  await then("the URL carries type=videos and video results render", async () => {
+    await expect(page).toHaveURL(/q=space/);
+    await expect(page).toHaveURL(/type=videos/);
+    await expect(tabs.getByRole("link", { name: "Videos" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.getByRole("link", { name: /Ascent \(2012\)/ })).toBeVisible();
+  });
+
+  await when("I switch to Maps", async () => {
+    await tabs.getByRole("link", { name: "Maps" }).click();
+  });
+  await then("the URL carries type=maps and places render", async () => {
+    await expect(page).toHaveURL(/q=space/);
+    await expect(page).toHaveURL(/type=maps/);
+    await expect(tabs.getByRole("link", { name: "Maps" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+  });
+
+  await when("I switch back to Web", async () => {
+    await tabs.getByRole("link", { name: "Web" }).click();
+  });
+  await then("the URL returns to Web with the same query", async () => {
+    await expect(page).toHaveURL(/q=space/);
+    await expect(page).not.toHaveURL(/type=/);
+    await expect(page.getByRole("link", { name: "axum - Rust - Docs.rs" })).toBeVisible();
+  });
+});
+
+test("images render proxied thumbnails and the viewer navigates with arrows and closes with Escape or Back", async ({
+  page,
+}) => {
+  await given("an Images search", async () => {
+    await page.goto("/search?q=red+panda&type=images");
+  });
+
+  const grid = page.getByRole("list", { name: "Images" });
+  const firstTitle = "File:Red Panda (25193861686).jpg - Wikimedia Commons";
+  const secondTitle = "Ailurus fulgens (Panda roux) - 128";
+
+  await then("the grid renders thumbnails through the same-origin image proxy", async () => {
+    await expect(grid.getByRole("listitem")).toHaveCount(5);
+    const firstImg = grid.getByRole("img", { name: firstTitle });
+    await expect(firstImg).toBeVisible();
+    await expect(firstImg).toHaveAttribute("src", /^\/img\?/);
+    await expect
+      .poll(() => firstImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
+      .toBe(true);
+  });
+
+  await when("I open the first image", async () => {
+    await grid
+      .getByRole("link", { name: new RegExp(firstTitle.replace(/[().]/g, "\\$&")) })
+      .click();
+  });
+
+  const viewer = page.getByRole("dialog");
+  await then("the viewer opens with the image details and updates the URL", async () => {
+    await expect(viewer).toBeVisible();
+    await expect(viewer).toHaveAccessibleName(firstTitle);
+    await expect(viewer.getByText("1 / 5")).toBeVisible();
+    await expect(viewer.getByText("4535 × 3004 · JPEG")).toBeVisible();
+    await expect(viewer.getByRole("link", { name: "Visit page" })).toBeVisible();
+    await expect(viewer.getByRole("link", { name: "Open image" })).toBeVisible();
+    await expect(page).toHaveURL(/img=/);
+  });
+
+  const firstUrl = page.url();
+  await when("I press ArrowRight", async () => {
+    await page.keyboard.press("ArrowRight");
+  });
+  await then("the viewer advances to the second image", async () => {
+    await expect(viewer).toHaveAccessibleName(secondTitle);
+    await expect(viewer.getByText("2 / 5")).toBeVisible();
+    expect(page.url()).not.toBe(firstUrl);
+  });
+
+  await when("I press ArrowLeft", async () => {
+    await page.keyboard.press("ArrowLeft");
+  });
+  await then("the viewer returns to the first image", async () => {
+    await expect(viewer).toHaveAccessibleName(firstTitle);
+    await expect(viewer.getByText("1 / 5")).toBeVisible();
+  });
+
+  await when("I press Escape", async () => {
+    await page.keyboard.press("Escape");
+  });
+  await then("the viewer closes and removes img from the URL", async () => {
+    await expect(viewer).toBeHidden();
+    await expect(page).not.toHaveURL(/img=/);
+  });
+
+  await when("I open the second image and go Back", async () => {
+    await grid.getByRole("link", { name: /Ailurus fulgens \(Panda roux\) - 128/ }).click();
+    await expect(viewer).toHaveAccessibleName(secondTitle);
+    await page.goBack();
+  });
+  await then("Back closes the viewer and returns to the grid", async () => {
+    await expect(viewer).toBeHidden();
+    await expect(page).not.toHaveURL(/img=/);
+  });
+});
+
+test("reloading an image viewer deep link reopens the same image", async ({ page }) => {
+  const secondTitle = "Ailurus fulgens (Panda roux) - 128";
+  await given("an open image viewer URL", async () => {
+    await page.goto("/search?q=red+panda&type=images");
+    await page
+      .getByRole("list", { name: "Images" })
+      .getByRole("link", { name: /Ailurus fulgens \(Panda roux\) - 128/ })
+      .click();
+    await expect(page.getByRole("dialog", { name: secondTitle })).toBeVisible();
+  });
+
+  await when("I reload the page", async () => {
+    await page.reload();
+  });
+  await then("the same image reopens in the viewer", async () => {
+    const viewer = page.getByRole("dialog", { name: secondTitle });
+    await expect(viewer).toBeVisible();
+    await expect(viewer.getByText("2 / 5")).toBeVisible();
+  });
+
+  await when("I close the viewer", async () => {
+    await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  });
+  await then("I stay on the Images grid without img in the URL", async () => {
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(page).toHaveURL(/type=images/);
+    await expect(page).not.toHaveURL(/img=/);
+  });
+});
+
+test("news shows publisher and age above titles, filters by time, and finds other coverage", async ({
+  page,
+}) => {
+  const firstStory =
+    "ISS astronauts 3D print human cells and tissues | Space photo of the day for Nov. 17, 2026";
+  await given("a News search", async () => {
+    await page.goto("/search?q=space&type=news");
+  });
+
+  await then("publisher and age appear above the article title", async () => {
+    const firstArticle = page.getByRole("article").first();
+    await expect(firstArticle.getByRole("link", { name: firstStory })).toBeVisible();
+    await expect(firstArticle.getByText("Space.com")).toBeVisible();
+    const publisherBox = await firstArticle.getByText("Space.com").boundingBox();
+    const titleBox = await firstArticle.getByRole("heading", { name: firstStory }).boundingBox();
+    expect(publisherBox && titleBox && publisherBox.y < titleBox.y).toBe(true);
+
+    const datedArticle = page.getByRole("article").filter({ hasText: "Musique Libre Femmes" });
+    await expect(datedArticle.getByText("May 4, 2026")).toBeVisible();
+    const dateBox = await datedArticle.getByText("May 4, 2026").boundingBox();
+    const datedTitleBox = await datedArticle.getByRole("heading").boundingBox();
+    expect(dateBox && datedTitleBox && dateBox.y < datedTitleBox.y).toBe(true);
+  });
+
+  await when("I filter to the past week", async () => {
+    await page.getByRole("combobox", { name: "Time range" }).click();
+    await page.getByRole("option", { name: "Past week" }).click();
+  });
+  await then("the URL includes time=week", async () => {
+    await expect(page).toHaveURL(/type=news/);
+    await expect(page).toHaveURL(/time=week/);
+  });
+
+  await when("I choose Find other coverage from the first result's site menu", async () => {
+    await page.getByRole("button", { name: "Site rules for space.com" }).first().click();
+    await page.getByRole("menuitem", { name: "Find other coverage" }).click();
+  });
+  await then("the search omits space.com and shows an exclusion chip", async () => {
+    await expect(page).toHaveURL(/type=news/);
+    await expect(page).toHaveURL(/omit=space\.com/);
+    await expect(page.getByRole("link", { name: /Excluding space\.com/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: firstStory })).toBeHidden();
+    await expect(
+      page.getByRole("link", { name: /Phison Launches Purpose-Built Storage Solutions/ }),
+    ).toBeVisible();
+  });
+
+  await when("I remove the exclusion chip", async () => {
+    await page.getByRole("link", { name: /Excluding space\.com/ }).click();
+  });
+  await then("omit is cleared and space.com stories reappear", async () => {
+    await expect(page).not.toHaveURL(/omit=/);
+    await expect(page.getByRole("link", { name: firstStory })).toBeVisible();
+  });
+});
+
+test("videos render titles, durations and proxied thumbnails with a Show more button", async ({
+  page,
+}) => {
+  await given("a Videos search", async () => {
+    await page.goto("/search?q=space&type=videos");
+  });
+
+  await then(
+    "the first batch renders with titles, durations, proxied thumbnails and Show more",
+    async () => {
+      const articles = page.getByRole("article");
+      await expect(articles).toHaveCount(8);
+      const first = articles.first();
+      await expect(first.getByRole("link", { name: /Ascent \(2012\)/ })).toBeVisible();
+      await expect(first.getByText("45:22")).toBeVisible();
+      await expect(page.getByText("1:20:13")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Show more" })).toBeVisible();
+    },
+  );
+});
+
+test.fixme("videos Show more reveals additional results from the next page", async ({ page }) => {
+  // Blocked on stub: tools/dev/stub.go returns the same 8-item videos.json for every pageno,
+  // so page 2 contains duplicate IDs that VideoResults deduplicates to 0 new items.
+  await given("a Videos search with more than one batch", async () => {
+    await page.goto("/search?q=space&type=videos");
+    await expect(page.getByRole("article")).toHaveCount(8);
+  });
+  await when("I click Show more", async () => {
+    await page.getByRole("button", { name: "Show more" }).click();
+  });
+  await then("more video results appear", async () => {
+    expect(await page.getByRole("article").count()).toBeGreaterThan(8);
+  });
+});
+
+test("maps renders places, filters by Open at, and opens and closes the directions QR dialog", async ({
+  page,
+}) => {
+  await given("a Maps search", async () => {
+    await page.goto("/search?q=bakery+ghent&type=maps");
+  });
+
+  await then("places render with addresses and actions", async () => {
+    await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Norman bakery" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Kultur Bakery" })).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(5);
+  });
+
+  await when("I filter places with Open at for Sunday 10:00", async () => {
+    await page.getByRole("button", { name: "Open at…" }).click();
+    await page.getByLabel("Date").fill("2026-11-22");
+    await page.getByRole("combobox", { name: "Hour" }).click();
+    await page.getByRole("option", { name: "10" }).click();
+    await expect(page.getByRole("listbox")).toBeHidden();
+    await page.getByRole("combobox", { name: "Minute" }).click();
+    await page.getByRole("option", { name: "00" }).click();
+    await page.getByRole("button", { name: "Apply" }).click();
+  });
+
+  await then("open and unknown places are grouped and closed places are hidden", async () => {
+    await expect(page).toHaveURL(/openAt=2026-11-22T10%3A00/);
+    const openSection = page.getByRole("region", { name: /Open at 10:00/ });
+    await expect(openSection.getByRole("link", { name: "Norman bakery" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeHidden();
+    const unknownSection = page.getByRole("region", { name: /Hours unknown/ });
+    await expect(unknownSection.getByRole("link", { name: "Kultur Bakery" })).toBeVisible();
+    await expect(page.getByText("1 closed place hidden.")).toBeVisible();
+  });
+
+  await when("I clear the time filter", async () => {
+    await page.getByRole("button", { name: "Clear time filter" }).click();
+  });
+  await then("all places return and openAt is removed from the URL", async () => {
+    await expect(page).not.toHaveURL(/openAt=/);
+    await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(5);
+  });
+
+  const mayana = page.getByRole("article").filter({ hasText: "Mayana Bakery" });
+  const openInTrigger = mayana.getByRole("button", { name: "Open in…" });
+  await when("I open the directions QR dialog for Mayana Bakery", async () => {
+    await openInTrigger.click();
+    await page.getByRole("menuitem", { name: "Show directions QR" }).click();
+  });
+
+  const dialog = page.getByRole("dialog", { name: "Directions on your phone" });
+  await then("the QR dialog shows the code, place name, and directions link", async () => {
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText("Mayana Bakery")).toBeVisible();
+    await expect(
+      dialog.getByRole("img", { name: "QR code for Google Maps directions" }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("link", {
+        name: /google\.com\/maps\/dir\/\?api=1&destination=51\.0445594,3\.7266116/,
+      }),
+    ).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Copy directions link" })).toBeVisible();
+  });
+
+  await when("I press Escape", async () => {
+    await page.keyboard.press("Escape");
+  });
+  await then("the QR dialog closes and focus returns to Open in…", async () => {
+    await expect(dialog).toBeHidden();
+    await expect(openInTrigger).toBeFocused();
+  });
+});
+
+test("turning a tab off in Settings hides it from search until turned back on", async ({
+  page,
+}) => {
+  await given("Settings with all tabs enabled", async () => {
+    await page.goto("/settings");
+  });
+
+  const appearance = page.getByRole("region", { name: "Appearance" });
+  await when("I turn off the Videos tab", async () => {
+    const videosSwitch = appearance.getByRole("switch", { name: "Videos" });
+    await expect(videosSwitch).toHaveAttribute("aria-checked", "true");
+    await videosSwitch.click();
+    await expect(videosSwitch).toHaveAttribute("aria-checked", "false");
+  });
+
+  await then("Videos is hidden from the search tabs bar", async () => {
+    await page.goto("/search?q=space");
+    const tabs = page.getByRole("navigation", { name: "Search type" });
+    await expect(tabs.getByRole("link", { name: "Web" })).toBeVisible();
+    await expect(tabs.getByRole("link", { name: "Images" })).toBeVisible();
+    await expect(tabs.getByRole("link", { name: "Videos" })).toBeHidden();
+  });
+
+  await when("I return to Settings and turn Videos back on", async () => {
+    await page.goto("/settings");
+    const videosSwitch = appearance.getByRole("switch", { name: "Videos" });
+    await expect(videosSwitch).toHaveAttribute("aria-checked", "false");
+    await videosSwitch.click();
+    await expect(videosSwitch).toHaveAttribute("aria-checked", "true");
+  });
+
+  await then("Videos reappears in the search tabs bar", async () => {
+    await page.goto("/search?q=space");
+    const tabs = page.getByRole("navigation", { name: "Search type" });
+    await expect(tabs.getByRole("link", { name: "Videos" })).toBeVisible();
+  });
+});

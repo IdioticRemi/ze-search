@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { Result } from "../gen/api";
 import { setMapsTarget } from "../lib/device";
 import { hasCoordinates, mapLinks } from "../lib/map-links";
-import { OpenAtPicker } from "./open-at";
 import { PlacesCard } from "./places-card";
 import { HoursLine, PlaceItem } from "./places";
 
@@ -141,71 +140,6 @@ test.each(["device", "osm", "google", "apple"] as const)(
   },
 );
 
-test("directions QR dialog closes to the menu trigger and copies only on request", async () => {
-  const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error());
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  const { host, unmount } = await mount(<PlaceItem result={result} newTab={false} />);
-  const url = mapLinks(result.title, result.place!).directions;
-
-  const { trigger, dialog } = await openQr(host);
-  expect(dialog?.getAttribute("aria-labelledby")).toBeTruthy();
-  expect(document.getElementById(dialog!.getAttribute("aria-labelledby")!)?.textContent).toBe(
-    "Directions on your phone",
-  );
-  expect(dialog!.textContent).toContain(result.title);
-  expect(dialog!.textContent).toContain("Scan to open Google Maps directions");
-  expect(dialog!.querySelector("svg[role=img]")?.getAttribute("aria-label")).toBeTruthy();
-  // Four light modules on every side.
-  const size = Number(dialog!.querySelector("svg")!.getAttribute("viewBox")!.split(" ")[2]);
-  for (const [, x, y, w] of dialog!
-    .querySelector("path")!
-    .getAttribute("d")!
-    .matchAll(/M(\d+) (\d+)h(\d+)/g)) {
-    expect(+x).toBeGreaterThanOrEqual(4);
-    expect(+y).toBeGreaterThanOrEqual(4);
-    expect(+x + +w).toBeLessThanOrEqual(size - 4);
-    expect(+y).toBeLessThan(size - 4);
-  }
-  const fallback = dialog!.querySelector<HTMLAnchorElement>(`a[href="${url}"]`)!;
-  expect(fallback.textContent).toBe(url);
-  expect(fallback.rel).toContain("noreferrer");
-  expect(writeText).not.toHaveBeenCalled();
-
-  const button = (label: string) =>
-    [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find(
-      (b) => b.textContent === label || b.getAttribute("aria-label") === label,
-    )!;
-  await act(async () => button("Copy directions link").click());
-  expect(writeText).toHaveBeenLastCalledWith(url);
-  expect(dialog!.querySelector('[role="status"]')?.textContent).toBe("Link copied");
-  await act(async () => button("Copy directions link").click());
-  expect(dialog!.querySelector('[role="status"]')?.textContent).toBe("Couldn't copy link");
-
-  await act(async () => button("Close").click());
-  expect(document.querySelector("dialog")).toBeNull();
-  expect(document.activeElement).toBe(trigger);
-
-  // Esc arrives as the dialog's cancel event.
-  const reopened = await openQr(host);
-  await act(async () => {
-    reopened.dialog!.dispatchEvent(new Event("cancel", { cancelable: true }));
-  });
-  expect(document.querySelector("dialog")).toBeNull();
-  expect(document.activeElement).toBe(trigger);
-
-  // A native close that skips cancel (e.g. back gesture without user activation)
-  // still resets state, so the action can open the dialog again.
-  const native = await openQr(host);
-  await act(async () => {
-    native.dialog!.open = false;
-    native.dialog!.dispatchEvent(new Event("close"));
-  });
-  expect(document.querySelector("dialog")).toBeNull();
-  expect(document.activeElement).toBe(trigger);
-  expect((await openQr(host)).dialog?.open).toBe(true);
-  await unmount();
-});
-
 test("directions QR keeps the link and copy usable when generation fails", async () => {
   qr.fail = true;
   const writeText = vi.fn().mockResolvedValue(undefined);
@@ -328,65 +262,6 @@ test.each([
   [3, Number.POSITIVE_INFINITY, false],
 ])("hasCoordinates(%s, %s) is %s", (lat, lon, ok) => {
   expect(hasCoordinates({ lat, lon })).toBe(ok);
-});
-
-test("Open at picker prefills the device clock, applies on Apply and discards on Esc", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 10, 16, 9, 5));
-  const onChange = vi.fn();
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const draw = (value?: string) =>
-    act(async () => root.render(<OpenAtPicker value={value} onChange={onChange} />));
-  const trigger = () => host.querySelector("button")!;
-  const date = () => document.querySelector<HTMLInputElement>('input[type="date"]');
-  const button = (label: string) =>
-    [...document.querySelectorAll("button")].find((b) => b.textContent === label);
-  try {
-    await draw();
-    expect(trigger().textContent).toBe("Open at…");
-    await act(async () => trigger().click());
-    expect(date()?.value).toBe("2026-11-16");
-    expect(document.body.textContent).toContain("Use the date and local time at the place.");
-    expect(document.querySelector('[aria-label="Hour"]')?.textContent).toContain("09");
-    expect(document.querySelector('[aria-label="Minute"]')?.textContent).toContain("05");
-    expect(button("Clear")).toBeUndefined();
-    await act(async () => button("Apply")!.click());
-    expect(onChange).toHaveBeenLastCalledWith("2026-11-16T09:05");
-
-    await draw("2028-02-29T19:30");
-    expect(trigger().textContent).toBe("Open Tue 29 Feb 2028, 19:30");
-    await act(async () => trigger().click());
-    expect(date()?.value).toBe("2028-02-29");
-    await act(async () => {
-      const input = date()!;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        input,
-        "2028-03-01",
-      );
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(date()?.value).toBe("2028-03-01");
-    await act(async () =>
-      date()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
-    );
-    await act(async () => trigger().click());
-    expect(date()?.value).toBe("2028-02-29");
-    // Back changes the applied value under the open form: close instead of keeping the old draft.
-    await draw("2028-02-29T20:00");
-    expect(date()).toBeNull();
-    await act(async () => trigger().click());
-    expect(document.querySelector('[aria-label="Hour"]')?.textContent).toContain("20");
-    await act(async () => button("Clear")!.click());
-    expect(onChange).toHaveBeenLastCalledWith(undefined);
-    expect(onChange).toHaveBeenCalledTimes(2);
-  } finally {
-    vi.useRealTimers();
-    await act(async () => root.unmount());
-    host.remove();
-  }
 });
 
 test.each([
