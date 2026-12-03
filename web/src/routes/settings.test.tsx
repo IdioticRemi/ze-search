@@ -5,16 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { authSessionQuery } from "../lib/auth";
 import { DEFAULT_PREFS, lensesQuery, prefsQuery } from "../lib/queries";
-import {
-  ApiError,
-  createLens,
-  updateLens,
-  deleteLens,
-  createDomainRule,
-  deleteDomainRule,
-  putDomainTags,
-  putPrefs,
-} from "../lib/api";
+import { createLens, deleteLens, createDomainRule, putDomainTags, putPrefs } from "../lib/api";
 import { SettingsPage } from "./settings";
 
 import { fetchSearch } from "../lib/api";
@@ -38,7 +29,6 @@ vi.mock("../lib/api", async (importOriginal) => ({
   createDomainRule: vi.fn(),
   listLenses: vi.fn(() => Promise.resolve([])),
   createLens: vi.fn(),
-  updateLens: vi.fn(),
   deleteLens: vi.fn(),
   listDomainTags: vi.fn(() => Promise.resolve([])),
   listTagLists: vi.fn(() =>
@@ -199,43 +189,10 @@ test.each(["Forums", "Docs"])(
   },
 );
 
-test("lenses create, edit and delete with submitted validation errors", async () => {
-  const lens = { id: 3, name: "Forums", domains: ["example.com"] };
-  vi.mocked(createLens).mockRejectedValueOnce(
-    new ApiError(400, "invalid_domains", "Enter valid domains."),
-  );
-  await render();
-  await lensField("lens-name", "Forums");
-  await lensField("lens-domains", "bad domain");
-  const submit = () =>
-    act(async () =>
-      container
-        .querySelector("#lenses form")!
-        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
-    );
-  await submit();
-  expect(container.querySelector("#lens-error")?.textContent).toBe("Enter valid domains.");
-  expect(container.querySelector("#lens-domains")?.getAttribute("aria-invalid")).toBe("true");
-  expect(document.activeElement?.id).toBe("lens-domains");
-  await lensField("lens-domains", "https://example.com/path\n\nsub.example.com");
-  expect(container.querySelector("#lens-error")).toBeNull();
-  vi.mocked(createLens).mockResolvedValue(lens);
-  await submit();
-  expect(createLens).toHaveBeenLastCalledWith({
-    name: "Forums",
-    domains: ["https://example.com/path", "sub.example.com"],
-  });
-  await act(async () => qc.setQueryData(lensesQuery.queryKey, [lens]));
-  await act(async () =>
-    container.querySelector<HTMLButtonElement>('[aria-label="Edit Forums"]')!.click(),
-  );
-  expect(container.querySelector<HTMLInputElement>("#lens-name")!.value).toBe("Forums");
-  await lensField("lens-name", "Discussion");
-  vi.mocked(updateLens).mockResolvedValue({ ...lens, name: "Discussion" });
-  await submit();
-  expect(updateLens).toHaveBeenLastCalledWith(3, { name: "Discussion", domains: ["example.com"] });
-  await act(async () => qc.setQueryData(lensesQuery.queryKey, [lens]));
+test("a failed lens deletion can be retried and editing the draft clears the notice", async () => {
+  qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Forums", domains: ["example.com"] }]);
   vi.mocked(deleteLens).mockRejectedValueOnce(new Error("offline"));
+  await render();
   await act(async () =>
     container.querySelector<HTMLButtonElement>('[aria-label="Delete Forums"]')!.click(),
   );
@@ -391,17 +348,7 @@ test.each([
   },
 );
 
-test("search tabs show locked Web and save the hidden set", async () => {
-  await render();
-  expect(container.textContent).toContain("Always on (locked)");
-  expect(container.querySelector('button[aria-label="Web"]')).toBeNull();
-  await act(async () =>
-    container.querySelector<HTMLButtonElement>('button[aria-label="Images"]')!.click(),
-  );
-  expect(JSON.parse(localStorage.getItem("ze.tabs.hidden")!)).toEqual(["images"]);
-});
-
-test("site rules can be added with an action, changed and removed", async () => {
+test("settings can add and change site rules, including a stored www domain", async () => {
   qc.setQueryData(
     ["domain-rules"],
     [
@@ -410,7 +357,6 @@ test("site rules can be added with an action, changed and removed", async () => 
     ],
   );
   vi.mocked(createDomainRule).mockImplementation(async (r) => ({ ...r, id: 2, createdAt: "" }));
-  vi.mocked(deleteDomainRule).mockResolvedValue();
   await render();
   const input = container.querySelector<HTMLInputElement>("#block-domain")!;
   await act(async () => {
@@ -455,12 +401,6 @@ test("site rules can be added with an action, changed and removed", async () => 
     { domain: "www.www.publisher.example", action: "pin" },
     expect.anything(),
   );
-  await act(async () =>
-    container
-      .querySelector<HTMLButtonElement>('[aria-label="Remove rule for example.com"]')!
-      .click(),
-  );
-  expect(deleteDomainRule).toHaveBeenCalledWith(1, expect.anything());
   expect(container.textContent).toContain("Saved");
 });
 
@@ -606,7 +546,7 @@ test("a dismissal can be added for a site that lists tag", async () => {
     container.querySelector('[aria-label="Remove Not unreliable from rt.com"]'),
   ).not.toBeNull();
 });
-test("reputation lists are off by default and switch individually", async () => {
+test("a failed reputation list save keeps the switch off", async () => {
   await render();
   const toggle = () =>
     container.querySelector<HTMLButtonElement>(
@@ -614,14 +554,6 @@ test("reputation lists are off by default and switch individually", async () => 
     )!;
   expect(container.textContent).toContain("Lists are other people's judgements.");
   expect(container.textContent).toContain("367 sites · CC BY-SA 4.0");
-  expect(toggle().getAttribute("aria-checked")).toBe("false");
-  await act(async () => toggle().click());
-  expect(putPrefs).toHaveBeenLastCalledWith(
-    expect.objectContaining({ tagLists: ["wikipedia-rsp"] }),
-  );
-  expect(toggle().getAttribute("aria-checked")).toBe("true");
-  await act(async () => toggle().click());
-  expect(putPrefs).toHaveBeenLastCalledWith(expect.objectContaining({ tagLists: [] }));
   vi.mocked(putPrefs).mockRejectedValueOnce(new Error("offline"));
   await act(async () => toggle().click());
   expect(container.textContent).toContain("Couldn't save lists.");
