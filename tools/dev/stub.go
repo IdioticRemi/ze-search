@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,9 +69,10 @@ func stubHandler(root string) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		switch {
-		case strings.Contains(q, scenarioEmpty):
+		if strings.Contains(q, scenarioEmpty) {
 			body = []byte(`{"query":"","number_of_results":0,"results":[],"answers":[],"corrections":[],"infoboxes":[],"suggestions":[],"unresponsive_engines":[]}`)
+		} else if page := r.URL.Query().Get("pageno"); page != "" && page != "1" {
+			body = pageResults(body, page)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(body)
@@ -97,4 +100,33 @@ func stubHandler(root string) http.Handler {
 	mux.Handle("/v1/", aiStub())
 	mux.Handle("GET /fetch/{host}/{path...}", fetchStub(root))
 	return mux
+}
+
+// pageResults makes later pages distinct from page 1 (same fixture, every
+// result URL tagged with the page), so "Show more" and paging add new rows.
+func pageResults(body []byte, page string) []byte {
+	var doc map[string]any
+	if json.Unmarshal(body, &doc) != nil {
+		return body
+	}
+	results, _ := doc["results"].([]any)
+	for _, r := range results {
+		res, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		if s, ok := res["url"].(string); ok {
+			if u, err := url.Parse(s); err == nil {
+				v := u.Query()
+				v.Set("zz-page", page)
+				u.RawQuery = v.Encode()
+				res["url"] = u.String()
+			}
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return body
+	}
+	return out
 }

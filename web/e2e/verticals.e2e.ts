@@ -249,9 +249,7 @@ test("videos render titles, durations and proxied thumbnails with a Show more bu
   );
 });
 
-test.fixme("videos Show more reveals additional results from the next page", async ({ page }) => {
-  // Blocked on stub: tools/dev/stub.go returns the same 8-item videos.json for every pageno,
-  // so page 2 contains duplicate IDs that VideoResults deduplicates to 0 new items.
+test("videos Show more reveals additional results from the next page", async ({ page }) => {
   await given("a Videos search with more than one batch", async () => {
     await page.goto("/search?q=space&type=videos");
     await expect(page.getByRole("article")).toHaveCount(8);
@@ -260,7 +258,7 @@ test.fixme("videos Show more reveals additional results from the next page", asy
     await page.getByRole("button", { name: "Show more" }).click();
   });
   await then("more video results appear", async () => {
-    expect(await page.getByRole("article").count()).toBeGreaterThan(8);
+    await expect.poll(() => page.getByRole("article").count()).toBeGreaterThan(8);
   });
 });
 
