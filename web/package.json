@@ -11,6 +11,7 @@
     "check:fast": "vp check",
     "e2e": "playwright test",
     "e2e:install": "playwright install chromium",
+    "shots": "node e2e/shots/run.ts",
     "preview": "vp preview"
   },
   "dependencies": {
