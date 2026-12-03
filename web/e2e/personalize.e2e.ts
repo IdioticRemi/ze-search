@@ -288,7 +288,6 @@ test("a custom bang opens my destination and deleting it restores normal search"
     await page.getByRole("link", { name: "Back", exact: true }).click();
   });
   await when("I submit a search ending in my bang", async () => {
-    test.fixme(true, "The external guard misses the destination of the same-origin 302.");
     await search.fill("rust axum !zz-docs");
     await search.press("Enter");
   });
