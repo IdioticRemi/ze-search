@@ -48,7 +48,7 @@ test.describe("first-run setup without sign-in", () => {
       await page.getByRole("button", { name: "Test connection" }).click();
     });
     await then("the test succeeds and I can add it", async () => {
-      await expect(page.getByRole("status").filter({ hasText: /ms/ })).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: /^Connected/ })).toBeVisible();
       await page.getByRole("button", { name: "Add provider" }).click();
       await expect(page.getByRole("switch", { name: "Enable Home SearXNG" })).toBeChecked();
     });
@@ -147,7 +147,11 @@ test.describe("providers in Settings", () => {
       await section(page).getByLabel("Name").fill("Home SearXNG");
       await expect(section(page).getByLabel("Instance URL")).toHaveValue(stack.stub);
       await section(page).getByRole("button", { name: "Test connection" }).click();
-      await expect(section(page).getByRole("status").filter({ hasText: /ms/ })).toBeVisible();
+      await expect(
+        section(page)
+          .getByRole("status")
+          .filter({ hasText: /^Connected/ }),
+      ).toBeVisible();
     });
     await then("saving shows the new name", async () => {
       await section(page).getByRole("button", { name: "Save", exact: true }).click();
