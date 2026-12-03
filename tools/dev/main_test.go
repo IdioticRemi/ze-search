@@ -24,6 +24,7 @@ func TestParseArgs(t *testing.T) {
 		// vp forwards a literal "--"; it must not swallow the flags after it.
 		{[]string{"--", "-setup", "-auth="}, options{setup: true}, false},
 		{[]string{"-auth", "key"}, options{auth: "key"}, false},
+		{[]string{"-bin", "bin/ze-search", "-json"}, options{auth: "none", apiOnly: true, bin: "bin/ze-search", json: true}, false},
 		{[]string{"setup"}, options{}, true},
 		{[]string{"--", "--", "-setup"}, options{}, true},
 	}
@@ -67,7 +68,7 @@ func TestServerEnvLoads(t *testing.T) {
 }
 
 func TestStubServesFixtures(t *testing.T) {
-	h := stubHandler("../../" + fixtures)
+	h := stubHandler("../..")
 	tests := []struct {
 		path string
 		code int
@@ -78,7 +79,10 @@ func TestStubServesFixtures(t *testing.T) {
 		{"/search?q=x&format=json&categories=news", 200},
 		{"/search?q=x&format=json&categories=videos", 200},
 		{"/search?q=x&format=json&categories=music", 404},
+		{"/search?q=zz-empty&format=json&categories=general", 200},
+		{"/search?q=zz-down&format=json&categories=general", 503},
 		{"/autocompleter?q=x", 200},
+		{"/v1/models", 200},
 		{"/config", 200},
 	}
 	for _, tt := range tests {

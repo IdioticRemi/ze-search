@@ -42,6 +42,8 @@ var steps = [][]string{
 	{"go", "build", "./...", "tool"},
 	// Compiles every test binary without running any test.
 	{"go", "test", "-run", "^$", "./..."},
+	// Chromium for the e2e journeys; a no-op when this machine already has it.
+	{"vp", "run", "--filter", "web", "e2e:install"},
 }
 
 func main() {

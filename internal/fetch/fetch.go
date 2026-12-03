@@ -65,6 +65,9 @@ type Options struct {
 }
 
 func New(o Options) *Client {
+	if tr, ok := stubbed(); ok {
+		return newWithTransport(o, tr)
+	}
 	dialer := &net.Dialer{
 		Timeout: 3 * time.Second,
 		Control: func(network, address string, _ syscall.RawConn) error {

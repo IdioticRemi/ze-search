@@ -36,6 +36,15 @@ export default defineConfig({
         files: ["src/lib/api.ts", "**/*.test.ts", "**/*.test.tsx"],
         rules: { "no-restricted-globals": "off", "no-restricted-properties": "off" },
       },
+      {
+        // Playwright fixtures call `use()`, which is not a React hook.
+        files: ["e2e/**"],
+        rules: {
+          "react/rules-of-hooks": "off",
+          "no-restricted-globals": "off",
+          "no-restricted-properties": "off",
+        },
+      },
     ],
     options: {
       typeAware: true,
