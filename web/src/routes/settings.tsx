@@ -641,6 +641,8 @@ export function BrowserSection({
   const [localKey, setLocalKey] = useState("");
   const trimmedKey = localKey.trim();
   const validKey = /^[A-Za-z0-9_-]{43}$/.test(trimmedKey);
+  // Embedded under setup's own heading, these sit one level higher.
+  const Heading = embedded ? "h2" : "h3";
 
   return (
     <Section
@@ -668,9 +670,9 @@ export function BrowserSection({
         <div className="py-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-medium text-fg">
+              <Heading className="text-sm font-medium text-fg">
                 Private keyed search template (optional)
-              </h3>
+              </Heading>
               <p className="mt-0.5 text-[0.82rem] text-muted">
                 Signs in automatically via the URL fragment (<code className="font-mono">#k=…</code>
                 ) before searching, without sending your key in query strings or subsequent pages.
@@ -740,7 +742,7 @@ export function BrowserSection({
       )}
       <div className="space-y-4 py-4 text-sm leading-relaxed text-fg-soft">
         <div>
-          <h3 className="font-medium text-fg">Helium, Chrome, Edge, Brave (desktop)</h3>
+          <Heading className="font-medium text-fg">Helium, Chrome, Edge, Brave (desktop)</Heading>
           <p>
             Open{" "}
             <code className="font-mono text-[0.82rem] break-all">
@@ -753,7 +755,7 @@ export function BrowserSection({
           </p>
         </div>
         <div>
-          <h3 className="font-medium text-fg">Waterfox / Firefox (Android)</h3>
+          <Heading className="font-medium text-fg">Waterfox / Firefox (Android)</Heading>
           <p>
             Settings → Search → Default search engine → <em>Add search engine</em>. Name it
             “ze-search” and paste the Search URL (use{" "}
@@ -763,7 +765,7 @@ export function BrowserSection({
           </p>
         </div>
         <div>
-          <h3 className="font-medium text-fg">Waterfox / Firefox (desktop)</h3>
+          <Heading className="font-medium text-fg">Waterfox / Firefox (desktop)</Heading>
           <p>
             For the cookie-backed engine, right-click the address bar while on this site and choose{" "}
             <em>Add “ze-search”</em>, then pick it in Settings → Search → Default search engine. For

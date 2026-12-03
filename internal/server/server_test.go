@@ -86,6 +86,10 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 			{ID: "n", Kind: api.ResultKindWeb, Title: "N", URL: "https://www.nytimes.com/x", Host: "nytimes.com"},
 		}}, nil
 	}
+	prev := ""
+	if q.Cursor != "" {
+		prev = "1"
+	}
 	return &provider.Response{
 		Corrections: f.corrections,
 		Suggestions: f.suggestions,
@@ -94,6 +98,7 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 			{ID: "2", Kind: api.ResultKindWeb, Title: "B", URL: "https://blocked.org/x", Host: "blocked.org"},
 		},
 		Next: "2",
+		Prev: prev,
 	}, nil
 }
 
@@ -323,6 +328,8 @@ func TestSearchAPIAppliesDomainRulesAndCaches(t *testing.T) {
 
 	if w := do(h, "GET", "/api/search?q=hello&page="+resp.Next, "", nil); w.Code != 200 || fp.calls != 2 {
 		t.Errorf("page 2: %d calls=%d", w.Code, fp.calls)
+	} else if !strings.Contains(w.Body.String(), `"prevFirst":true`) {
+		t.Errorf("page 2 should lead back to the plain first page: %s", w.Body)
 	}
 	if w := do(h, "GET", "/api/search?q=hello&page=garbage!", "", nil); w.Code != 400 {
 		t.Errorf("bad cursor: %d", w.Code)

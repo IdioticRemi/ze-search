@@ -588,6 +588,15 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, b
 	page := 1
 	if r.Cursor != "" {
 		page, _ = strconv.Atoi(cursors[pageKey])
+		// The page number makes every token unique, so catch a provider that
+		// repeats its cursor here: no provider moved on means no next page.
+		stuck := true
+		for id, c := range next {
+			stuck = stuck && cursors[id] == c
+		}
+		if stuck {
+			clear(next)
+		}
 	}
 	if len(next) > 0 && page > 0 {
 		next[pageKey] = strconv.Itoa(page + 1)

@@ -87,6 +87,9 @@ func TestStubServesFixtures(t *testing.T) {
 		{"/autocompleter?q=x", 200, ""},
 		{"/v1/models", 200, ""},
 		{"/fetch/paywall.example/a/b", 200, `"https://paywall.example/a/b"`},
+		{"/fetch/api.search.brave.com/res/v1/images/search?q=x", 200, `"image_result"`},
+		{"/fetch/api.search.brave.com/res/v1/music/search?q=x", 404, ""},
+		{"/fetch/api.mojeek.com/search?q=x", 404, ""},
 		{"/config", 200, ""},
 	}
 	for _, tt := range tests {

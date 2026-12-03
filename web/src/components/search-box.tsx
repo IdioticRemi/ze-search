@@ -296,14 +296,16 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
       removeChip(true);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       if (!open) {
-        // Suggestions only load while open, so reopen first (e.g. after Escape).
+        // Suggestions only load while open, so a plain ArrowDown reopens the
+        // list (e.g. after Escape); other arrows keep moving the caret.
+        const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+        if (e.key !== "ArrowDown" || !plain) return;
         e.preventDefault();
         setOpen(true);
         return;
       }
       if (n === 0) return;
       e.preventDefault();
-      setOpen(true);
       const next =
         e.key === "ArrowDown" ? ((active + 2) % (n + 1)) - 1 : ((active + n + 1) % (n + 1)) - 1;
       setActive(next);

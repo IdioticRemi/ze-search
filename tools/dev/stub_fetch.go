@@ -40,6 +40,9 @@ func fetchStub(root string) http.Handler {
 			}
 			file = "internal/providers/brave/testdata/" + name
 			w.Header().Set("Content-Type", "application/json")
+		case host == "api.mojeek.com" || host == "api2.marginalia-search.com":
+			http.Error(w, "no fixtures for this provider", http.StatusNotFound)
+			return
 		case host == "www.ecb.europa.eu":
 			file = "internal/rates/testdata/eurofxref-daily.xml"
 			w.Header().Set("Content-Type", "text/xml")

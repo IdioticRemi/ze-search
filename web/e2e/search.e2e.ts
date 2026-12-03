@@ -103,10 +103,7 @@ test("I can pick an autocomplete suggestion with the keyboard", async ({ page })
     await expect(page.getByRole("option", { name: "rust tutorial" })).toBeVisible();
     await expect(box).toHaveValue("rust");
   });
-  await when("I type again, arrow down twice and press Enter", async () => {
-    await box.fill("rus");
-    await box.pressSequentially("t");
-    await expect(page.getByRole("option", { name: "rust tutorial" })).toBeVisible();
+  await when("I arrow down twice and press Enter", async () => {
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
