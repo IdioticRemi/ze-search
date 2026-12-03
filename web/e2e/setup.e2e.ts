@@ -14,7 +14,7 @@ test.describe("first-run setup without sign-in", () => {
 
   test("the wizard adds a tested provider, resumes after a reload and finishes on a working search", async ({
     page,
-    browser,
+    newContext,
     stack,
   }) => {
     await given("the one-time setup link from the server logs", async () => {
@@ -62,7 +62,7 @@ test.describe("first-run setup without sign-in", () => {
     });
 
     await when("someone opens the same setup link in another browser", async () => {
-      const other = await browser.newContext();
+      const other = await newContext();
       const otherPage = await other.newPage();
       await otherPage.goto(stack.links.setup!);
       await expect(heading(otherPage, "This setup link was already used")).toBeVisible();
@@ -227,7 +227,7 @@ test.describe("first-run setup with private profiles", () => {
 
   test("the owner key is shown once, Continue needs the saved confirmation, and finishing signs in", async ({
     page,
-    browser,
+    newContext,
     stack,
   }) => {
     let key = "";
@@ -279,7 +279,7 @@ test.describe("first-run setup with private profiles", () => {
       await expect(heading(page, "Private search profiles")).toHaveCount(0);
     });
     await then("the key signs in on another device", async () => {
-      const other = await browser.newContext();
+      const other = await newContext();
       const otherPage = await other.newPage();
       await otherPage.goto(stack.url);
       await otherPage.getByLabel("Account key").fill(key);

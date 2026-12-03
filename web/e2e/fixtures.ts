@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { test as base, expect } from "@playwright/test";
+import { test as base, expect, type BrowserContext } from "@playwright/test";
 import { devBin, root, serverBin } from "./paths.ts";
 
 export { expect };
@@ -33,6 +33,8 @@ type Fixtures = {
   stack: Stack;
   /** Non-loopback URLs the browser tried to load (all blocked). Must be empty at the end unless a test clears it. */
   external: string[];
+  /** A second browser (another device or person) on this stack, under the same third-party guard. */
+  newContext: () => Promise<BrowserContext>;
 };
 
 const loopback = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -87,29 +89,20 @@ export const test = base.extend<Fixtures>({
 
   external: async ({ context }, use) => {
     const seen: string[] = [];
-    const isLoopback = (url: string) => loopback.has(new URL(url).hostname);
-    await context.route("**/*", async (route) => {
-      const req = route.request();
-      if (!isLoopback(req.url())) {
-        seen.push(req.url());
-        return route.abort("blockedbyclient");
-      }
-      if (!req.isNavigationRequest()) return route.continue();
-      // Playwright follows redirects without routing them again, so a server
-      // redirect (e.g. a bang) would reach the internet: stop at the 3xx.
-      const res = await route.fetch({ maxRedirects: 0 });
-      const location = res.headers()["location"];
-      if (res.status() >= 300 && res.status() < 400 && location) {
-        const target = new URL(location, req.url()).href;
-        if (!isLoopback(target)) {
-          seen.push(target);
-          return route.fulfill({ status: 200, contentType: "text/html", body: "" });
-        }
-      }
-      return route.fulfill({ response: res });
-    });
+    await guard(context, seen);
     await use(seen);
     expect(seen, "the browser contacted a third party").toEqual([]);
+  },
+
+  newContext: async ({ browser, stack, external }, use) => {
+    const opened: BrowserContext[] = [];
+    await use(async () => {
+      const ctx = await browser.newContext({ baseURL: stack.url });
+      await guard(ctx, external);
+      opened.push(ctx);
+      return ctx;
+    });
+    await Promise.all(opened.map((c) => c.close()));
   },
 
   page: async ({ page, external }, use) => {
@@ -123,3 +116,29 @@ export const given = (title: string, body: () => Promise<void>) =>
   test.step(`Given ${title}`, body);
 export const when = (title: string, body: () => Promise<void>) => test.step(`When ${title}`, body);
 export const then = (title: string, body: () => Promise<void>) => test.step(`Then ${title}`, body);
+
+const isLoopback = (url: string) => loopback.has(new URL(url).hostname);
+
+/** Blocks and records every non-loopback request, including server redirects. */
+async function guard(context: BrowserContext, seen: string[]) {
+  await context.route("**/*", async (route) => {
+    const req = route.request();
+    if (!isLoopback(req.url())) {
+      seen.push(req.url());
+      return route.abort("blockedbyclient");
+    }
+    if (!req.isNavigationRequest()) return route.continue();
+    // Playwright follows redirects without routing them again, so a server
+    // redirect (e.g. a bang) would reach the internet: stop at the 3xx.
+    const res = await route.fetch({ maxRedirects: 0 });
+    const location = res.headers()["location"];
+    if (res.status() >= 300 && res.status() < 400 && location) {
+      const target = new URL(location, req.url()).href;
+      if (!isLoopback(target)) {
+        seen.push(target);
+        return route.fulfill({ status: 200, contentType: "text/html", body: "" });
+      }
+    }
+    return route.fulfill({ response: res });
+  });
+}

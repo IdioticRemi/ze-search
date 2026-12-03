@@ -1,4 +1,4 @@
-import type { Browser, Page } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 import { expect, given, test, then, when, type Stack } from "./fixtures.ts";
 
 test.use({ stackOptions: { auth: "key", setup: false } });
@@ -21,11 +21,11 @@ async function claimOwner(page: Page, stack: Stack) {
 }
 
 /** Has the operator invite a second person, who accepts in their own browser. */
-async function inviteSecondProfile(browser: Browser, stack: Stack) {
+async function inviteSecondProfile(newContext: () => Promise<BrowserContext>, stack: Stack) {
   const out = await stack.cli("accounts", "invite");
   const link = /https?:\/\/\S+\/invite#t=\S+/.exec(out)?.[0];
   expect(link, "invite link in CLI output").toBeTruthy();
-  const context = await browser.newContext();
+  const context = await newContext();
   const page = await context.newPage();
   await page.goto(link!);
   await expect(page.getByRole("heading", { name: "Create your private profile" })).toBeVisible();
@@ -42,7 +42,7 @@ async function signIn(page: Page, key: string) {
 
 test("the owner claims their profile once, and the key signs in on another device", async ({
   page,
-  browser,
+  newContext,
   stack,
 }) => {
   let key = "";
@@ -69,7 +69,7 @@ test("the owner claims their profile once, and the key signs in on another devic
     await expect(page.getByRole("heading", { name: "Link unavailable" })).toBeVisible();
   });
 
-  const other = await browser.newContext();
+  const other = await newContext();
   const visitor = await other.newPage();
   await when("a signed-out visitor opens a search link", async () => {
     await visitor.goto(`${stack.url}/search?q=rust+axum`);
@@ -90,13 +90,13 @@ test("the owner claims their profile once, and the key signs in on another devic
 
 test("a site rule made by one profile is invisible to another profile", async ({
   page,
-  browser,
+  newContext,
   stack,
 }) => {
   await given("the owner and an invited second profile", async () => {
     await claimOwner(page, stack);
   });
-  const b = await inviteSecondProfile(browser, stack);
+  const b = await inviteSecondProfile(newContext, stack);
 
   await when("the owner blocks docs.rs in Settings", async () => {
     await page.goto("/settings#domains");
@@ -123,7 +123,7 @@ test("a site rule made by one profile is invisible to another profile", async ({
 
 test("switching to another profile in a second tab stops the first tab's search, even via Back", async ({
   page,
-  browser,
+  newContext,
   context,
   stack,
 }) => {
@@ -133,7 +133,7 @@ test("switching to another profile in a second tab stops the first tab's search,
     await search(page, "rust axum");
     await expect(docsRs(page)).toBeVisible();
   });
-  const b = await inviteSecondProfile(browser, stack);
+  const b = await inviteSecondProfile(newContext, stack);
   await b.context.close();
 
   const tab2 = await context.newPage();
@@ -163,12 +163,12 @@ test("switching to another profile in a second tab stops the first tab's search,
 
 test("installation management has its own key and refuses a profile key", async ({
   page,
-  browser,
+  newContext,
   stack,
 }) => {
   let profileKey = "";
   await given("an owner profile key", async () => {
-    const other = await browser.newContext();
+    const other = await newContext();
     profileKey = await claimOwner(await other.newPage(), stack);
     await other.close();
   });
