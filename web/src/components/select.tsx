@@ -67,6 +67,12 @@ export function Select<V extends string>({
           className="z-50 outline-none"
         >
           <S.Popup
+            // While it fades out, hide the closing list so opening another
+            // select never exposes two listboxes at once.
+            render={(props, state) => {
+              const closing = state.transitionStatus === "ending" || undefined;
+              return <div {...props} inert={closing} aria-hidden={closing} />;
+            }}
             className={[
               "min-w-[var(--anchor-width)] max-w-[calc(100vw-1.5rem)] origin-[var(--transform-origin)] overflow-hidden rounded-xl border border-line-strong bg-surface p-1 text-fg",
               "shadow-[var(--ze-shadow-lg)] outline-none transition-[scale,opacity] duration-100",

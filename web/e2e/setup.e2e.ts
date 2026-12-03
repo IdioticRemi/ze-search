@@ -73,6 +73,7 @@ test.describe("first-run setup without sign-in", () => {
     await when("I continue and skip AI answers", async () => {
       await page.getByRole("button", { name: "Continue" }).click();
       await expect(heading(page, "AI answers Optional")).toBeVisible();
+      await expect(heading(page, /AI answers/)).toHaveCount(1);
       await page.getByRole("button", { name: "Skip" }).click();
     });
     await then("the summary lists my choices", async () => {

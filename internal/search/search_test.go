@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -604,6 +605,76 @@ func TestCursorsRoundTripPerProvider(t *testing.T) {
 	bad.Cursor = "%%%"
 	if _, err := s.Search(context.Background(), bad); !errors.Is(err, ErrBadCursor) {
 		t.Errorf("bad cursor err = %v", err)
+	}
+}
+
+func TestPrevFirstMarksTheWayBackToPageOne(t *testing.T) {
+	// Numbered pages, like SearXNG: the cursor is the page number.
+	p := &stubProvider{fn: func(_ context.Context, q provider.Query) (*provider.Response, error) {
+		page := 1
+		if q.Cursor != "" {
+			page, _ = strconv.Atoi(q.Cursor)
+		}
+		out := &provider.Response{Results: []api.Result{res(strconv.Itoa(page), "a.com", "x")}, Next: strconv.Itoa(page + 1)}
+		if page > 1 {
+			out.Prev = strconv.Itoa(page - 1)
+		}
+		return out, nil
+	}}
+	s := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
+	at := func(cursor string) *api.SearchResponse {
+		t.Helper()
+		req := web("q")
+		req.Cursor = cursor
+		resp, err := s.Search(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	p1 := at("")
+	p2 := at(p1.Next)
+	p3 := at(p2.Next)
+	back := at(p3.Prev)
+	// A cursor from before page numbers were recorded.
+	old := at(encodeCursor(map[string]string{"1": "2"}))
+	if oldNext, err := decodeCursor(old.Next); err != nil || len(oldNext) != 1 || oldNext["1"] != "3" {
+		t.Errorf("old cursor's next = %v (%v), want only provider 1 at page 3", oldNext, err)
+	}
+	for _, tc := range []struct {
+		name      string
+		resp      *api.SearchResponse
+		id        string
+		hasPrev   bool
+		prevFirst bool
+	}{
+		{"page 1", p1, "1", false, false},
+		{"page 2", p2, "2", true, true},
+		{"page 3", p3, "3", true, false},
+		{"back to page 2", back, "2", true, true},
+		{"old page 2 cursor", old, "2", true, false},
+	} {
+		if got := tc.resp.Results[0].ID; got != tc.id {
+			t.Errorf("%s: result %q, want %q", tc.name, got, tc.id)
+		}
+		if (tc.resp.Prev != "") != tc.hasPrev || tc.resp.PrevFirst != tc.prevFirst {
+			t.Errorf("%s: prev=%q prevFirst=%v, want prev=%v prevFirst=%v", tc.name, tc.resp.Prev, tc.resp.PrevFirst, tc.hasPrev, tc.prevFirst)
+		}
+	}
+}
+
+func TestRepeatedProviderCursorEndsPaging(t *testing.T) {
+	p := &stubProvider{results: []api.Result{res("1", "a.com", "x")}, next: "2"} // stuck on "2"
+	s := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: p}})
+	p1, err := s.Search(context.Background(), web("q"))
+	if err != nil || p1.Next == "" {
+		t.Fatalf("page 1: next=%q err=%v", p1.Next, err)
+	}
+	req := web("q")
+	req.Cursor = p1.Next
+	p2, err := s.Search(context.Background(), req)
+	if err != nil || p2.Next != "" {
+		t.Fatalf("page 2 repeats the provider cursor: next=%q err=%v, want none", p2.Next, err)
 	}
 }
 

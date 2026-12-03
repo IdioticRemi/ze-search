@@ -50,7 +50,10 @@ func (t stubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.inner.RoundTrip(r)
 }
 
-func stubbed() (http.RoundTripper, bool) {
+// StubTransport returns the stub's transport while RouteToStub is active.
+// Provider adapters with a fixed public API (Brave, Mojeek, Marginalia) use
+// it too, so dev and e2e stacks never reach a paid upstream.
+func StubTransport() (http.RoundTripper, bool) {
 	base := stubBase.Load()
 	if base == nil {
 		return nil, false

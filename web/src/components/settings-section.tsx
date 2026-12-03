@@ -22,7 +22,8 @@ export function Section({
     <section
       id={id}
       tabIndex={-1}
-      aria-labelledby={`${id}-h`}
+      aria-labelledby={embedded ? undefined : `${id}-h`}
+      aria-label={embedded ? title : undefined}
       className={`scroll-mt-16 md:scroll-mt-6 ${embedded ? "relative" : ""}`}
     >
       <div
@@ -30,9 +31,12 @@ export function Section({
           embedded ? undefined : "mb-2 flex flex-wrap items-baseline justify-between gap-4"
         }
       >
-        <h2 id={`${id}-h`} className={embedded ? "sr-only" : "text-base font-semibold text-fg"}>
-          {title}
-        </h2>
+        {/* Embedded, the step's own heading already names it. */}
+        {!embedded && (
+          <h2 id={`${id}-h`} className="text-base font-semibold text-fg">
+            {title}
+          </h2>
+        )}
         {/* Embedded, the status floats under the card (the step's last element)
             so it reserves no empty row and can't cover the step's description. */}
         <div

@@ -81,7 +81,7 @@ func run() error {
 		if err := fetch.RouteToStub(base.FetchStub); err != nil {
 			return err
 		}
-		slog.Warn("ZE_FETCH_STUB set: favicons, images, pages and rates come from the test stub, not the internet")
+		slog.Warn("ZE_FETCH_STUB set: favicons, images, pages, rates and hosted provider APIs come from the test stub, not the internet")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

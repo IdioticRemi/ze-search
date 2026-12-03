@@ -471,6 +471,7 @@ export function Pager({
   lang,
   omit,
   prev,
+  prevFirst,
   next,
   type,
 }: {
@@ -481,6 +482,7 @@ export function Pager({
   lang?: SearchLanguage;
   omit?: string;
   prev?: string;
+  prevFirst?: boolean;
   next?: string;
 }) {
   if (!prev && !next) return null;
@@ -491,7 +493,7 @@ export function Pager({
       {prev ? (
         <Link
           to="/search"
-          search={{ q, time, type, lens, lang, omit, page: prev }}
+          search={{ q, time, type, lens, lang, omit, page: prevFirst ? undefined : prev }}
           className={cls}
           rel="prev"
         >

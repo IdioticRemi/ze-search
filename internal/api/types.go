@@ -161,6 +161,8 @@ const (
 //
 // Next and Prev are opaque continuation cursors: pass them back verbatim as
 // the `page` query parameter. They are empty when there is no such page.
+// PrevFirst means Prev leads back to the first page, which is better reached
+// without a cursor, so page 1 keeps a single URL.
 type SearchResponse struct {
 	Hidden int `json:"hidden"`
 	// Omitted is the number of visible results on this page removed by the
@@ -175,6 +177,7 @@ type SearchResponse struct {
 	Degraded    []Degraded `json:"degraded"`
 	Next        string     `json:"next,omitempty"`
 	Prev        string     `json:"prev,omitempty"`
+	PrevFirst   bool       `json:"prevFirst,omitempty"`
 	TookMs      int64      `json:"tookMs"`
 	Hint        string     `json:"hint,omitempty"`
 }

@@ -178,6 +178,8 @@ export const TimeRangeYear: TimeRange = "year";
  * SearchResponse is returned by GET /api/search.
  * Next and Prev are opaque continuation cursors: pass them back verbatim as
  * the `page` query parameter. They are empty when there is no such page.
+ * PrevFirst means Prev leads back to the first page, which is better reached
+ * without a cursor, so page 1 keeps a single URL.
  */
 export interface SearchResponse {
   hidden: number /* int */;
@@ -195,6 +197,7 @@ export interface SearchResponse {
   degraded: Degraded[];
   next?: string;
   prev?: string;
+  prevFirst?: boolean;
   tookMs: number /* int64 */;
   hint?: string;
 }

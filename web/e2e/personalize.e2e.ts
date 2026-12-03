@@ -124,6 +124,39 @@ test("my site tag labels results until I remove it in Settings", async ({ page }
   });
 });
 
+test("Settings adds a site rule and a site tag, each with its own Add button", async ({ page }) => {
+  const github = page.getByRole("article").filter({ has: result(page, repoTitle) });
+  await given("Site rules in Settings", async () => {
+    await page.goto("/settings#domains");
+  });
+  await when("I block docs.rs from the site rules form", async () => {
+    await siteRules(page).getByLabel("Site domain").fill("docs.rs");
+    await siteRules(page).getByRole("button", { name: "Add site rule" }).click();
+  });
+  await then("the rule is listed", async () => {
+    await expect(siteRules(page).getByRole("combobox", { name: "Action for docs.rs" })).toHaveText(
+      "Block",
+    );
+  });
+  await when("I tag github.com as Trusted from the tagged sites form", async () => {
+    await siteRules(page).getByLabel("Site to tag").fill("github.com");
+    await choose(page, "Tag for new site", "Trusted");
+    await siteRules(page).getByRole("button", { name: "Add tagged site" }).click();
+  });
+  await then("the tag is listed", async () => {
+    await expect(
+      siteRules(page).getByRole("button", { name: "Remove Trusted from github.com" }),
+    ).toBeVisible();
+  });
+  await when("I search", async () => {
+    await page.goto(searchURL);
+  });
+  await then("Docs.rs is blocked and GitHub carries my tag", async () => {
+    await expect(github.getByText(/\bTrusted$/)).toBeVisible();
+    await expect(result(page, docsTitle)).toHaveCount(0);
+  });
+});
+
 test("reputation lists switch independently and label matching results", async ({ page }) => {
   const wikipedia = page.getByRole("switch", { name: "Wikipedia perennial sources" });
   const paywalls = page.getByRole("switch", { name: "Bypass Paywalls Clean" });

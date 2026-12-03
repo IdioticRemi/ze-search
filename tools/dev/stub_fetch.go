@@ -13,15 +13,36 @@ import (
 	"strings"
 )
 
+// braveFixtures maps Brave API endpoints to the adapter's own fixtures, so a
+// Brave provider added to a dev or e2e stack answers offline.
+var braveFixtures = map[string]string{
+	"res/v1/web/search":    "search.json",
+	"res/v1/images/search": "images.json",
+	"res/v1/news/search":   "news.json",
+	"res/v1/videos/search": "videos.json",
+}
+
 // fetchStub answers the untrusted fetches ze-search would otherwise make to
 // the internet (ZE_FETCH_STUB): ECB rates, favicons, result images, and
-// article pages for AI reading and paywall checks. Images are generated, one
-// colour per URL, so screenshots show distinct thumbnails.
+// article pages for AI reading and paywall checks, plus the APIs of hosted
+// providers (only Brave has fixtures here). Images are generated, one colour
+// per URL, so screenshots show distinct thumbnails.
 func fetchStub(root string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, path := r.PathValue("host"), r.PathValue("path")
 		file := ""
 		switch accept := r.Header.Get("Accept"); {
+		case host == "api.search.brave.com":
+			name, ok := braveFixtures[path]
+			if !ok {
+				http.Error(w, "no Brave fixture for this endpoint", http.StatusNotFound)
+				return
+			}
+			file = "internal/providers/brave/testdata/" + name
+			w.Header().Set("Content-Type", "application/json")
+		case host == "api.mojeek.com" || host == "api2.marginalia-search.com":
+			http.Error(w, "no fixtures for this provider", http.StatusNotFound)
+			return
 		case host == "www.ecb.europa.eu":
 			file = "internal/rates/testdata/eurofxref-daily.xml"
 			w.Header().Set("Content-Type", "text/xml")
