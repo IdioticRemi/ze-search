@@ -1,5 +1,4 @@
 import { expect, given, test, then, when } from "./fixtures.ts";
-import { captureBangRedirects } from "./search-helpers.ts";
 
 const AXUM = "axum - Rust - Docs.rs";
 const TOKIO = "tokio-rs/axum";
@@ -180,11 +179,9 @@ test("keyboard: / focuses the box, j and k move between results, Enter opens one
   });
 });
 
-test("typing a bang searches that site directly", async ({ page }) => {
+test("typing a bang searches that site directly", async ({ page, external }) => {
   const box = page.getByRole("combobox", { name: "Search" });
-  let redirects: string[] = [];
   await given("the home page", async () => {
-    redirects = await captureBangRedirects(page);
     await page.goto("/");
   });
   await when("I type !gh with a query and press Enter", async () => {
@@ -192,16 +189,18 @@ test("typing a bang searches that site directly", async ({ page }) => {
     await page.keyboard.press("Enter");
   });
   await then("the browser is sent to GitHub's own search for that query", async () => {
-    await expect.poll(() => redirects).toHaveLength(1);
-    expect(redirects[0]).toMatch(/^https:\/\/github\.com\/search\?.*q=rust/);
+    await expect.poll(() => external).toHaveLength(1);
+    expect(external[0]).toMatch(/^https:\/\/github\.com\/search\?.*q=rust/);
+    external.length = 0;
   });
 });
 
-test("a bang becomes a chip I can remove, and the home shortcuts add one", async ({ page }) => {
+test("a bang becomes a chip I can remove, and the home shortcuts add one", async ({
+  page,
+  external,
+}) => {
   const box = page.getByRole("combobox", { name: "Search" });
-  let redirects: string[] = [];
   await given("the home page", async () => {
-    redirects = await captureBangRedirects(page);
     await page.goto("/");
   });
   await when("I type !w and a space", async () => {
@@ -237,8 +236,9 @@ test("a bang becomes a chip I can remove, and the home shortcuts add one", async
     await page.keyboard.press("Enter");
   });
   await then("the browser goes to GitHub's search", async () => {
-    await expect.poll(() => redirects).toHaveLength(1);
-    expect(redirects[0]).toMatch(/^https:\/\/github\.com\/search\?.*q=axum/);
+    await expect.poll(() => external).toHaveLength(1);
+    expect(external[0]).toMatch(/^https:\/\/github\.com\/search\?.*q=axum/);
+    external.length = 0;
   });
   await when("I remove the chip by clicking it", async () => {
     await page.goto("/");
