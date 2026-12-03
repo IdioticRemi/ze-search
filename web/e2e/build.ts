@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { devBin, root, serverBin } from "./paths.ts";
 
 // Builds the UI, embeds it in the server binary, and builds the stack launcher.
@@ -18,4 +18,7 @@ export default function build() {
       throw new Error(`e2e build failed: ${cmd}`, { cause: e });
     }
   }
+  // The first start of a fresh executable can be slow (antivirus scans on
+  // Windows); pay it once here, not in every worker's stack timeout.
+  for (const bin of [serverBin, devBin]) spawnSync(bin, ["version"], { stdio: "ignore" });
 }

@@ -42,50 +42,55 @@ const loopback = new Set(["127.0.0.1", "localhost", "[::1]"]);
 export const test = base.extend<Fixtures>({
   stackOptions: [{ auth: "none", setup: false }, { option: true }],
 
-  stack: async ({ stackOptions }, use, testInfo) => {
-    const args = ["-bin", serverBin, "-json", `-auth=${stackOptions.auth}`];
-    if (stackOptions.setup) args.push("-setup");
-    const proc = spawn(devBin, args, { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
-    let log = "";
-    proc.stderr.on("data", (b: Buffer) => (log += b.toString()));
-    const exited = new Promise<number | null>((done) => proc.on("close", done));
-    try {
-      const ready = await new Promise<string>((resolve, reject) => {
-        createInterface({ input: proc.stdout }).once("line", resolve);
-        proc.once("error", (e) =>
-          reject(new Error(`can't start ${devBin} (run without E2E_SKIP_BUILD)`, { cause: e })),
+  // Own budget, so a slow start never eats into the journey's timeout.
+  stack: [
+    async ({ stackOptions }, use, testInfo) => {
+      const args = ["-bin", serverBin, "-json", `-auth=${stackOptions.auth}`];
+      if (stackOptions.setup) args.push("-setup");
+      const proc = spawn(devBin, args, { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
+      let log = "";
+      proc.stderr.on("data", (b: Buffer) => (log += b.toString()));
+      const exited = new Promise<number | null>((done) => proc.on("close", done));
+      try {
+        const ready = await new Promise<string>((resolve, reject) => {
+          createInterface({ input: proc.stdout }).once("line", resolve);
+          proc.once("error", (e) =>
+            reject(new Error(`can't start ${devBin} (run without E2E_SKIP_BUILD)`, { cause: e })),
+          );
+          void exited.then((code) =>
+            reject(new Error(`stack exited (${code}) before ready:\n${log.slice(-2000)}`)),
+          );
+        });
+        const r = JSON.parse(ready) as Pick<Stack, "url" | "stub" | "env" | "links">;
+        const run = promisify(execFile);
+        const cliEnv = Object.fromEntries(
+          Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("ZE_")),
         );
-        void exited.then((code) =>
-          reject(new Error(`stack exited (${code}) before ready:\n${log.slice(-2000)}`)),
-        );
-      });
-      const r = JSON.parse(ready) as Pick<Stack, "url" | "stub" | "env" | "links">;
-      const run = promisify(execFile);
-      const cliEnv = Object.fromEntries(
-        Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("ZE_")),
-      );
-      await use({
-        ...r,
-        links: r.links ?? {},
-        cli: async (...cmd) => (await run(serverBin, cmd, { env: { ...cliEnv, ...r.env } })).stdout,
-        release: async () => {
-          await fetch(`${r.stub}/stub/release`, { method: "POST" });
-        },
-      });
-    } finally {
-      proc.stdin.end();
-      const stopped = await Promise.race([
-        exited,
-        new Promise((t) => setTimeout(t, 5000, "timeout")),
-      ]);
-      if (stopped === "timeout") proc.kill();
-      if (testInfo.status !== testInfo.expectedStatus) {
-        const path = testInfo.outputPath("server.log");
-        await writeFile(path, log);
-        await testInfo.attach("server.log", { path, contentType: "text/plain" });
+        await use({
+          ...r,
+          links: r.links ?? {},
+          cli: async (...cmd) =>
+            (await run(serverBin, cmd, { env: { ...cliEnv, ...r.env } })).stdout,
+          release: async () => {
+            await fetch(`${r.stub}/stub/release`, { method: "POST" });
+          },
+        });
+      } finally {
+        proc.stdin.end();
+        const stopped = await Promise.race([
+          exited,
+          new Promise((t) => setTimeout(t, 5000, "timeout")),
+        ]);
+        if (stopped === "timeout") proc.kill();
+        if (testInfo.status !== testInfo.expectedStatus) {
+          const path = testInfo.outputPath("server.log");
+          await writeFile(path, log);
+          await testInfo.attach("server.log", { path, contentType: "text/plain" });
+        }
       }
-    }
-  },
+    },
+    { timeout: 30_000 },
+  ],
 
   baseURL: async ({ stack }, use) => use(stack.url),
 
