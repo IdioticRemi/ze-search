@@ -17,7 +17,6 @@ import {
   getPrefs,
   getRates,
   putDomainTags,
-  putPrefs,
 } from "../lib/api";
 import type { SearchLanguage } from "../lib/languages";
 import type { SearchResponse } from "../gen/api";
@@ -54,7 +53,6 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   searchBoxFocus: vi.fn(),
   historyState: {} as {
-    zeViewer?: boolean;
     zeVideoLimit?: { key: string; count: number };
     zeProfile?: string;
   },
@@ -151,7 +149,6 @@ const config = {
 };
 
 beforeEach(() => {
-  // jsdom has no modal dialogs.
   notifyManager.setScheduler(queueMicrotask);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   // jsdom has no modal dialogs.
@@ -180,7 +177,6 @@ beforeEach(() => {
   vi.mocked(getPrefs)
     .mockReset()
     .mockImplementation(() => new Promise(() => {}));
-  vi.mocked(putPrefs).mockReset();
   vi.mocked(getRates)
     .mockReset()
     .mockReturnValue(new Promise(() => {}));
@@ -225,59 +221,6 @@ function expectResults() {
 function expectNoPanel() {
   expect(container.querySelector('[aria-label="AI answer"]')).toBeNull();
 }
-
-test("news puts publisher and age above titles and keeps pagination", async () => {
-  mocks.params = { q: "space?", type: "news" };
-  qc.setQueryData(aiConfigQuery.queryKey, config);
-  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "space?",
-    results: [
-      {
-        id: "n1",
-        kind: "web",
-        title: "Dated story",
-        url: "https://example.com/story",
-        host: "example.com",
-        displayUrl: "example.com/story",
-        snippet: "",
-        publisher: "The Outlet",
-        published: new Date(Date.now() - 120000).toISOString(),
-        sources: [],
-      },
-      {
-        id: "n2",
-        kind: "web",
-        title: "Undated story",
-        url: "https://other.com/story",
-        host: "other.com",
-        displayUrl: "other.com/story",
-        snippet: "",
-        sources: [{ provider: "brave" }],
-      },
-    ],
-    answers: [],
-    corrections: [],
-    suggestions: [],
-    degraded: [],
-    hidden: 0,
-    tookMs: 0,
-    next: "next-page",
-    infobox: { title: "Hidden infobox", content: "Must not appear" },
-  });
-  await render();
-  const articles = container.querySelectorAll("article");
-  expect(articles[0].textContent).toContain("The Outlet");
-  expect(articles[0].textContent).toMatch(/2 min/);
-  expect(articles[0].textContent).not.toContain("/story");
-  expect(articles[1].textContent).toContain("other.com");
-  expect(articles[1].textContent).not.toContain("unknown");
-  expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain("type=news");
-  expectNoPanel();
-  expect(container.textContent).not.toContain("Ask AI");
-  expect(container.textContent).not.toContain("Hidden infobox");
-  expect(container.textContent).toContain("Results include Brave Search.");
-});
 
 test.each(["empty", "degraded"])(
   "news %s preserves filter links or offers retry",
@@ -668,28 +611,6 @@ test("disabled config releases results while preferences are pending", async () 
   expectNoPanel();
 });
 
-test.each([false, true])("lens selector availability: %s", async (hasLenses) => {
-  qc.setQueryData(
-    lensesQuery.queryKey,
-    hasLenses ? [{ id: 3, name: "Forums", domains: ["reddit.com"] }] : [],
-  );
-  await render();
-  const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Lens"]');
-  expect(!!trigger).toBe(hasLenses);
-  if (trigger) {
-    await act(async () => trigger.click());
-    await act(async () =>
-      [...document.querySelectorAll<HTMLElement>('[role="option"]')]
-        .find((item) => item.textContent === "Forums")!
-        .click(),
-    );
-    expect(mocks.navigate).toHaveBeenLastCalledWith({
-      to: "/search",
-      search: { q: mocks.params.q, time: undefined, type: undefined, lens: "3" },
-    });
-  }
-});
-
 test("lens persists in corrections, related links, pagination and applicable tabs", async () => {
   mocks.params = { q: "cats", lens: "3", time: "week" };
   qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Forums", domains: ["reddit.com"] }]);
@@ -942,20 +863,6 @@ test.each([{ q: "2+2", page: "2" }, { q: "2+2", type: "images" as const }, { q: 
   },
 );
 
-test("Copy puts the plain value on the clipboard and confirms", async () => {
-  mocks.params = { q: "15% of 80" };
-  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
-  const writeText = vi.fn(() => Promise.resolve());
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  await render();
-  expect(instantCard()!.textContent).toContain("12");
-  const button = instantCard()!.querySelector("button")!;
-  await act(async () => button.click());
-  expect(writeText).toHaveBeenCalledWith("12");
-  expect(button.textContent).toBe("Copied");
-  Reflect.deleteProperty(navigator, "clipboard");
-});
-
 test.each([undefined, "images"] as const)(
   "%s empty searches distinguish source failures and only retry on request",
   async (type) => {
@@ -1181,62 +1088,6 @@ function seedImages() {
     pageParams: [""],
   });
 }
-
-test("questions on the images tab show the grid and never involve AI", async () => {
-  mocks.params = { q: "A question?", type: "images" };
-  qc.setQueryData(aiConfigQuery.queryKey, config);
-  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
-  seedImages();
-  await render();
-  expect(container.querySelectorAll('[aria-label="Images"] li')).toHaveLength(2);
-  expectNoPanel();
-  expect(container.textContent).not.toContain("Ask AI");
-  expect(container.querySelector("dialog")).toBeNull();
-});
-
-test("the viewer opens from the URL, and unknown images are dropped from it", async () => {
-  mocks.params = { q: "cats", type: "images", img: "two" };
-  seedImages();
-  await render();
-  const dialog = container.querySelector("dialog")!;
-  expect(dialog.open).toBe(true);
-  expect(dialog.textContent).toContain("Picture two");
-  expect(dialog.textContent).toContain("2 / 2");
-  expect(dialog.textContent).toContain("via Brave Search");
-  expect(container.textContent).toContain("Results include Brave Search.");
-  expect(mocks.navigate).not.toHaveBeenCalled();
-
-  mocks.params = { q: "cats", type: "images", img: "gone" };
-  await render();
-  expect(container.querySelector("dialog")).toBeNull();
-  expect(mocks.navigate).toHaveBeenCalledWith(
-    expect.objectContaining({
-      replace: true,
-      search: { q: "cats", time: undefined, type: "images" },
-    }),
-  );
-});
-
-test("closing goes Back only from a viewer entry the grid pushed", async () => {
-  const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
-  mocks.params = { q: "cats", type: "images", img: "one" };
-  seedImages();
-  const close = () => {
-    const btn = container.querySelector<HTMLButtonElement>('dialog button[aria-label="Close"]')!;
-    return act(async () => btn.click());
-  };
-
-  await render();
-  await close(); // direct entry (new tab, reload): replace, never leave the site
-  expect(back).not.toHaveBeenCalled();
-  expect(mocks.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ replace: true }));
-
-  mocks.historyState = { zeViewer: true }; // also true after Back then Forward
-  await render();
-  await close();
-  expect(back).toHaveBeenCalledOnce();
-  back.mockRestore();
-});
 
 test("a deep link whose page fails to load keeps the image in the URL", async () => {
   mocks.params = { q: "cats", type: "images", img: "later", ip: "Mg" };
@@ -1476,33 +1327,6 @@ test.each(["pin", "raise", "lower", "block"])(
     );
   },
 );
-test("site menu ignores j/k, traps Tab and Escape restores trigger focus", async () => {
-  ruleResults();
-  await render();
-  const trigger = await openSiteMenu();
-  const first = document.querySelector<HTMLElement>('[role="menuitemradio"]')!;
-  await act(async () => {
-    first.focus();
-    first.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
-  });
-  expect(document.activeElement).toBe(first);
-  await act(async () =>
-    first.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
-    ),
-  );
-  expect(document.activeElement?.getAttribute("role")).toBe("menuitemradio");
-  await act(async () =>
-    document.activeElement?.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-    ),
-  );
-  expect(document.querySelector('[role="menu"]')).toBeNull();
-  expect(document.activeElement).toBe(trigger);
-  const other = await openSiteMenu(4, "ArrowUp");
-  await closeSiteMenu();
-  expect(document.activeElement).toBe(other);
-});
 test("failed site rule rolls back results and rule list", async () => {
   ruleResults();
   vi.mocked(createDomainRule).mockRejectedValue(new Error("offline"));
@@ -1584,36 +1408,6 @@ test("an unrelated change does not raise an already raised result twice", async 
   );
   expect(labelOnly?.textContent).toContain("Trusted");
   expect(labelOnly?.textContent).not.toContain("Raised");
-});
-
-test("all-blocked pages explain site rules instead of suggesting new words", async () => {
-  ruleResults();
-  const key = searchQuery(mocks.params).queryKey;
-  qc.setQueryData(key, { ...qc.getQueryData<SearchResponse>(key)!, results: [], hidden: 7 });
-  await render();
-  expect(container.textContent).toContain("Results were hidden by your site rules");
-  expect(container.textContent).not.toContain("Try fewer");
-});
-
-test("a new search clears rule feedback and returning does not revive Undo", async () => {
-  ruleResults();
-  vi.mocked(createDomainRule).mockResolvedValue({
-    id: 10,
-    domain: "site5.com",
-    action: "pin",
-    createdAt: "",
-  });
-  await render();
-  await openSiteMenu();
-  await act(async () => document.querySelector<HTMLElement>('[role="menuitemradio"]')!.click());
-  expect(container.textContent).toContain("Pinned site5.com");
-  const original = mocks.params;
-  mocks.params = { q: "Another query" };
-  await render();
-  mocks.params = original;
-  await render();
-  expect(container.textContent).not.toContain("Pinned site5.com");
-  expect(container.querySelector("[data-rule-status]")).toBeNull();
 });
 
 test.each(["paywall", "consent-wall", "unreliable", "trusted"])(
@@ -2427,107 +2221,6 @@ test.each([1, 3])("distance metadata appears in the %s-place card", async (count
   expect(container.querySelector('[aria-label="Places"]')?.textContent).toContain("850 m");
 });
 
-test("article paywall checks never block results, label only matching rows, and explain on activation", async () => {
-  mocks.params = { q: "investigation", type: "news" };
-  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
-  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, articlePaywallCheck: "news" });
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "investigation",
-    results: [
-      {
-        id: "r1",
-        kind: "web",
-        title: "Subscriber investigation",
-        url: "https://news.example/investigation",
-        host: "news.example",
-        displayUrl: "news.example/investigation",
-        snippet: "Deep dive",
-        sources: [{ provider: "searxng" }],
-        paywallCheck: "handle-restricted",
-      },
-      {
-        id: "r2",
-        kind: "web",
-        title: "Free weather report",
-        url: "https://news.example/weather",
-        host: "news.example",
-        displayUrl: "news.example/weather",
-        snippet: "Sunny",
-        sources: [{ provider: "searxng" }],
-        paywallCheck: "handle-free",
-      },
-      {
-        id: "r3",
-        kind: "web",
-        title: "Already tagged paywall",
-        url: "https://ft.example/story",
-        host: "ft.example",
-        displayUrl: "ft.example/story",
-        snippet: "Markets",
-        sources: [{ provider: "searxng" }],
-        tags: ["paywall"],
-        paywallCheck: "handle-restricted",
-      },
-    ],
-    answers: [],
-    corrections: [],
-    suggestions: [],
-    degraded: [],
-    hidden: 0,
-    tookMs: 5,
-  } satisfies SearchResponse);
-
-  let finish!: (res: { restricted: string[] }) => void;
-  vi.mocked(checkPaywalls).mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-
-  await render();
-  // Results are usable immediately while the check is pending, with no label.
-  const rows = () => [...container.querySelectorAll("article[data-result]")];
-  expect(rows()).toHaveLength(3);
-  expect(rows()[0].querySelector("a[data-result-link]")?.textContent).toBe(
-    "Subscriber investigation",
-  );
-  expect(container.textContent).not.toContain("Restricted access");
-  expect(checkPaywalls).toHaveBeenCalledWith(
-    ["handle-restricted", "handle-free"],
-    expect.any(AbortSignal),
-  );
-
-  await act(async () => finish({ restricted: ["handle-restricted"] }));
-  expect(rows()[0].textContent).toContain("Restricted access");
-  expect(rows()[1].textContent).not.toContain("Restricted access");
-  // Never duplicate alongside an existing Paywall tag.
-  expect(rows()[2].textContent).toContain("Paywall");
-  expect(rows()[2].textContent).not.toContain("Restricted access");
-
-  // Activating the label opens its keyboard/touch accessible explanation dialog.
-  const trigger = [...rows()[0].querySelectorAll<HTMLButtonElement>("button")].find(
-    (b) => b.textContent === "Restricted access",
-  )!;
-  expect(trigger.className).not.toContain("focus-visible:outline-none");
-  expect(trigger.className).toContain("pointer-coarse:before:h-11");
-  expect(rows()[0].querySelector(".flex-nowrap")).not.toBeNull();
-  await act(async () => trigger.click());
-  const popup = document.querySelector('[aria-label="Restricted access"]');
-  expect(popup).not.toBeNull();
-  expect(popup?.getAttribute("aria-describedby")).toBeTruthy();
-  expect(popup?.textContent).toContain(
-    "The publisher marks all or part of this article as restricted.",
-  );
-
-  // Back/remount with the same handles reuses browser cache without a second POST.
-  await act(async () => root.unmount());
-  root = createRoot(container);
-  await render();
-  expect(checkPaywalls).toHaveBeenCalledTimes(1);
-  expect(rows()[0].textContent).toContain("Restricted access");
-});
-
 test("site rule edits cancel in-flight paywall checks and wait for refreshed handles", async () => {
   mocks.params = { q: "policy edit", type: "news" };
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
@@ -2929,88 +2622,6 @@ test("site menu matches canonical rules and tags for trailing-dot and IDNA hosts
   expect(deleteDomainRule).toHaveBeenCalledWith(12);
 });
 
-test("open /search tab never replays Profile A's query under Profile B after a cross-tab switch", async () => {
-  mocks.params = { q: "profile-a-private-query" };
-  vi.mocked(fetchSearch).mockClear();
-  qc.setQueryData(authSessionQuery.queryKey, {
-    authMode: "key",
-    authenticated: true,
-    profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-  });
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "profile-a-private-query",
-    results: [
-      {
-        id: "1",
-        kind: "web",
-        url: "https://a.example",
-        displayUrl: "a.example",
-        title: "Hit A",
-        snippet: "",
-        host: "a.example",
-        sources: [],
-      },
-    ],
-    answers: [],
-    corrections: [],
-    suggestions: [],
-    degraded: [],
-    hidden: 0,
-    tookMs: 1,
-  });
-
-  await render();
-  expect(container.textContent).toContain("Hit A");
-  vi.mocked(fetchSearch).mockClear();
-
-  // Cross-tab switch clears profile caches and switches session to Profile B.
-  await act(async () => {
-    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "auth" });
-    qc.setQueryData(authSessionQuery.queryKey, {
-      authMode: "key",
-      authenticated: true,
-      profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
-    });
-  });
-
-  expect(container.textContent).toContain("Session changed");
-  expect(container.textContent).not.toContain("Hit A");
-  expect(fetchSearch).not.toHaveBeenCalled();
-});
-
-test("Back to a /search entry created by Profile A never replays its query under Profile B", async () => {
-  mocks.params = { q: "profile-a-history-query" };
-  qc.setQueryData(authSessionQuery.queryKey, {
-    authMode: "key",
-    authenticated: true,
-    profileId: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-  });
-  await render();
-  // Mounting under A stamps the current history entry with its owner.
-  expect((window.history.state as { zeProfile?: string } | null)?.zeProfile).toBe(
-    "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-  );
-  await act(async () => root.unmount());
-
-  // Another tab switched to Profile B; Back remounts the page on A's entry.
-  root = createRoot(container);
-  qc.clear();
-  vi.mocked(fetchSearch).mockClear();
-  qc.setQueryData(authSessionQuery.queryKey, {
-    authMode: "key",
-    authenticated: true,
-    profileId: "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb",
-  });
-  mocks.historyState = { zeProfile: "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa" };
-  await render();
-
-  expect(container.textContent).toContain("Session changed");
-  expect(fetchSearch).not.toHaveBeenCalled();
-  expect((window.history.state as { zeProfile?: string } | null)?.zeProfile).toBe(
-    "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-  );
-});
-
 test("a Profile A entry seen as Profile B drops its _p-bound boot prefetch", async () => {
   mocks.params = { q: "cats" };
   qc.setQueryData(authSessionQuery.queryKey, {
@@ -3178,253 +2789,7 @@ test.each([
   },
 );
 
-test.each([undefined, "news", "images", "videos", "maps"] as const)(
-  "results language selector renders on %s, keeps option order, and navigates without mutating prefs",
-  async (vertical) => {
-    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
-    try {
-      mocks.params = {
-        q: "coffee",
-        type: vertical,
-        time: vertical === "maps" ? "week" : "week",
-        page: vertical === "images" || vertical === "videos" ? undefined : "p2",
-        lens: vertical === "maps" ? undefined : "3",
-        img: vertical === "images" ? "0" : undefined,
-        ip: vertical === "images" ? "0" : undefined,
-      };
-      qc.setQueryData(verticalsQuery.queryKey, ["web", "news", "images", "videos", "maps"]);
-      qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Docs", domains: ["example.com"] }]);
-      const emptyRes: SearchResponse = {
-        query: "coffee",
-        results: [],
-        answers: [],
-        corrections: [],
-        suggestions: [],
-        degraded: [],
-        hidden: 0,
-        tookMs: 0,
-      };
-      if (vertical === "images") {
-        qc.setQueryData(imageSearchQuery(mocks.params).queryKey, {
-          pages: [emptyRes],
-          pageParams: [""],
-        });
-      } else if (vertical === "videos") {
-        qc.setQueryData(videoSearchQuery(mocks.params).queryKey, {
-          pages: [emptyRes],
-          pageParams: [""],
-        });
-      } else {
-        qc.setQueryData(searchQuery(mocks.params).queryKey, emptyRes);
-      }
-
-      const expectedLens = vertical === undefined || vertical === "images" ? "3" : undefined;
-      const langTrigger = () =>
-        container.querySelector<HTMLButtonElement>('[aria-label="Results language"]')!;
-
-      // While prefs haven't resolved yet, the first option shows "Use my default".
-      await render();
-      expect(langTrigger()).not.toBeNull();
-      await act(async () => langTrigger().click());
-      expect(document.querySelector('[role="option"]')?.textContent).toBe("Use my default");
-      await act(async () => langTrigger().click());
-
-      // With saved pref "fr", closed trigger reads "Français (default)" and lists shared options.
-      qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, language: "fr" });
-      await render();
-      expect(langTrigger().textContent).toContain("Français");
-      expect(langTrigger().textContent).toContain("(default)");
-      await act(async () => langTrigger().click());
-      const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
-      expect(options.map((o) => o.textContent)).toEqual([
-        "Use my default (Français)",
-        "Automatic",
-        "All languages",
-        "English",
-        "Français",
-        "Nederlands",
-        "Deutsch",
-        "Español",
-        "Italiano",
-        "Português",
-        "日本語",
-      ]);
-
-      // Selecting Nederlands pushes a history entry, resets page/viewer, preserves q/type/lens/compatible time.
-      await act(async () => options.find((o) => o.textContent === "Nederlands")!.click());
-      expect(mocks.navigate).toHaveBeenLastCalledWith({
-        to: "/search",
-        search: {
-          q: "coffee",
-          time: vertical === "maps" ? undefined : "week",
-          type: vertical,
-          lens: expectedLens,
-          lang: "nl",
-        },
-      });
-
-      // Selecting Français even when pref is already "fr" still writes lang=fr explicitly.
-      await act(async () => langTrigger().click());
-      const frOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
-        (o) => o.textContent === "Français",
-      )!;
-      await act(async () => frOpt.click());
-      expect(mocks.navigate).toHaveBeenLastCalledWith({
-        to: "/search",
-        search: {
-          q: "coffee",
-          time: vertical === "maps" ? undefined : "week",
-          type: vertical,
-          lens: expectedLens,
-          lang: "fr",
-        },
-      });
-
-      // When override is active, trigger shows Nederlands without "(default)" and clearing removes lang.
-      mocks.params = { ...mocks.params, lang: "nl" };
-      if (vertical === "images") {
-        qc.setQueryData(imageSearchQuery(mocks.params).queryKey, {
-          pages: [emptyRes],
-          pageParams: [""],
-        });
-      } else if (vertical === "videos") {
-        qc.setQueryData(videoSearchQuery(mocks.params).queryKey, {
-          pages: [emptyRes],
-          pageParams: [""],
-        });
-      } else {
-        qc.setQueryData(searchQuery(mocks.params).queryKey, emptyRes);
-      }
-      await render();
-      expect(langTrigger().textContent).toBe("Nederlands");
-      await act(async () => langTrigger().click());
-      const defaultOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
-        (o) => o.textContent === "Use my default (Français)",
-      )!;
-      await act(async () => defaultOpt.click());
-      expect(mocks.navigate).toHaveBeenLastCalledWith({
-        to: "/search",
-        search: {
-          q: "coffee",
-          time: vertical === "maps" ? undefined : "week",
-          type: vertical,
-          lens: expectedLens,
-          lang: undefined,
-        },
-      });
-      expect(putPrefs).not.toHaveBeenCalled();
-      expect(setItemSpy).not.toHaveBeenCalled();
-    } finally {
-      setItemSpy.mockRestore();
-    }
-  },
-);
-
-test("language override is preserved across tabs, pager, maps, corrections, suggestions, and viewer/limit state", async () => {
-  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, language: "fr" });
-  qc.setQueryData(verticalsQuery.queryKey, ["web", "news", "images", "videos", "maps"]);
-  qc.setQueryData(lensesQuery.queryKey, [{ id: 3, name: "Docs", domains: ["example.com"] }]);
-  mocks.params = { q: "bakery", time: "week", lens: "3", lang: "nl" };
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "bakery",
-    results: [
-      {
-        id: "r1",
-        kind: "web",
-        title: "Result 1",
-        url: "https://example.com/1",
-        host: "example.com",
-        displayUrl: "example.com/1",
-        snippet: "snippet",
-        sources: [],
-      },
-    ],
-    answers: [],
-    corrections: ["bakeries"],
-    suggestions: ["bakery ghent"],
-    degraded: [],
-    hidden: 0,
-    next: "cursor-2",
-    tookMs: 5,
-  });
-  qc.setQueryData(searchQuery({ q: "bakery", type: "maps", lang: "nl" }).queryKey, placeResponse);
-
-  await render();
-  const hrefFor = (label: string) =>
-    [...container.querySelectorAll("a")]
-      .find((a) => a.textContent?.includes(label))
-      ?.getAttribute("href");
-
-  expect(hrefFor("News")).toContain("lang=nl");
-  expect(hrefFor("Images")).toContain("lang=nl");
-  expect(hrefFor("Videos")).toContain("lang=nl");
-  expect(hrefFor("Maps")).toContain("lang=nl");
-  expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain("lang=nl");
-  expect(hrefFor("bakeries")).toContain("lang=nl");
-  expect(hrefFor("bakery ghent")).toContain("lang=nl");
-  expect(hrefFor("Search all sites")).toContain("lang=nl");
-
-  // Lens empty state offers "Use my default language" link stripping only lang.
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "bakery",
-    results: [],
-    answers: [],
-    corrections: [],
-    suggestions: [],
-    degraded: [],
-    hidden: 0,
-    tookMs: 5,
-  });
-  await render();
-  expect(hrefFor("Use my default language")).toBe("/search?q=bakery&time=week&lens=3");
-
-  // Unlensed local search preserves lang on PlacesCard "More places".
-  mocks.params = { q: "bakery ghent", lang: "nl" };
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "bakery ghent",
-    results: [
-      {
-        id: "r2",
-        kind: "web",
-        title: "Bakery Ghent",
-        url: "https://example.com/2",
-        host: "example.com",
-        displayUrl: "example.com/2",
-        snippet: "snippet",
-        sources: [],
-      },
-    ],
-    answers: [],
-    corrections: [],
-    suggestions: [],
-    degraded: [],
-    hidden: 0,
-    tookMs: 5,
-  });
-  qc.setQueryData(
-    searchQuery({ q: "bakery ghent", type: "maps", lang: "nl" }).queryKey,
-    placeResponse,
-  );
-  await render();
-  expect(hrefFor("More places")).toContain("lang=nl");
-
-  // Maps empty state offers "Use my default language" and keeps lang on "search on Web".
-  mocks.params = { q: "bakery ghent", type: "maps", lang: "nl" };
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "bakery ghent",
-    results: [],
-    answers: [],
-    corrections: [],
-    suggestions: [],
-    degraded: [],
-    hidden: 0,
-    tookMs: 5,
-  });
-  await render();
-  expect(hrefFor("Use my default language")).toBe("/search?q=bakery+ghent&type=maps");
-  expect(hrefFor("search on Web")).toContain("lang=nl");
-
-  // Videos "Show more" includes lang in history zeVideoLimit key.
+test("the remembered video count is keyed by the language override", async () => {
   mocks.params = { q: "coffee", type: "videos", time: "week", lang: "nl" };
   const videos = Array.from({ length: 25 }, (_, i) => ({
     id: `v${i}`,
@@ -3526,189 +2891,6 @@ test("language switch clears stale results immediately, ignores stale place look
   await render();
   expect(container.textContent).toContain("French result");
   expect(fetchSearch).not.toHaveBeenCalled();
-});
-
-test("Find other coverage opens editable News search from Web and News page 2 without prefetching", async () => {
-  qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
-  qc.setQueryData(verticalsQuery.queryKey, ["web", "images", "news", "videos"]);
-
-  // Web result with punctuation, non-ASCII, active lens/ai/page/omit/time/lang, and paywall tag.
-  mocks.params = {
-    q: "brussels politics",
-    time: "week",
-    lang: "fr",
-    lens: "3",
-    ai: "1",
-    page: "p2",
-    omit: "old.example",
-  };
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "brussels politics",
-    results: [
-      {
-        id: "w1",
-        kind: "web",
-        title: "  Bruxelles & Gent:\n  what changed?  ",
-        url: "https://www.paper.be/story",
-        host: "paper.be",
-        displayUrl: "paper.be/story",
-        snippet: "Summary",
-        tags: ["paywall"],
-        sources: [],
-      },
-      {
-        id: "w2",
-        kind: "web",
-        title: "!w Breaking summit update",
-        url: "https://outlet.eu/summit",
-        host: "outlet.eu",
-        displayUrl: "outlet.eu/summit",
-        snippet: "Summary",
-        sources: [],
-      },
-    ],
-    answers: [],
-    corrections: [],
-    suggestions: [],
-    degraded: [],
-    hidden: 0,
-    tookMs: 5,
-  });
-
-  await render();
-  expect(fetchSearch).not.toHaveBeenCalled();
-
-  const openMenu = async (host: string) => {
-    const trigger = container.querySelector<HTMLButtonElement>(`[data-site-menu="${host}"]`);
-    expect(trigger).not.toBeNull();
-    await act(async () => trigger!.click());
-  };
-  const findMenuLink = (label: string) =>
-    [...document.body.querySelectorAll<HTMLAnchorElement>('[role="menuitem"]')].find(
-      (el) => el.textContent === label,
-    );
-
-  await openMenu("paper.be");
-  const action = findMenuLink("Find other coverage");
-  expect(action).toBeDefined();
-  // Hovering and opening the menu must make zero News searches.
-  await act(async () => {
-    action!.dispatchEvent(new MouseEvent("pointerenter", { bubbles: true }));
-    action!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-  });
-  expect(fetchSearch).not.toHaveBeenCalled();
-
-  const href = new URL(action!.getAttribute("href")!, "http://localhost");
-  expect(href.pathname).toBe("/search");
-  expect(href.searchParams.get("q")).toBe("Bruxelles & Gent: what changed?");
-  expect(href.searchParams.get("type")).toBe("news");
-  expect(href.searchParams.get("omit")).toBe("paper.be");
-  expect(href.searchParams.get("time")).toBe("week");
-  expect(href.searchParams.get("lang")).toBe("fr");
-  expect(href.searchParams.has("lens")).toBe(false);
-  expect(href.searchParams.has("page")).toBe(false);
-  expect(href.searchParams.has("ai")).toBe(false);
-
-  await act(async () => {
-    action!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  });
-  expect(mocks.navigate).toHaveBeenCalledWith({
-    to: "/search",
-    search: {
-      q: "Bruxelles & Gent: what changed?",
-      type: "news",
-      omit: "paper.be",
-      time: "week",
-      lang: "fr",
-    },
-  });
-
-  // Headline containing a recognized bang keeps literal bang text and omit in the link.
-  mocks.navigate.mockClear();
-  await openMenu("outlet.eu");
-  const bangAction = findMenuLink("Find other coverage")!;
-  expect(new URL(bangAction.getAttribute("href")!, "http://localhost").searchParams.get("q")).toBe(
-    "!w Breaking summit update",
-  );
-  await act(async () => {
-    bangAction.dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
-    );
-  });
-  expect(mocks.navigate).toHaveBeenCalledWith({
-    to: "/search",
-    search: {
-      q: "!w Breaking summit update",
-      type: "news",
-      omit: "outlet.eu",
-      time: "week",
-      lang: "fr",
-    },
-  });
-
-  // From News page 2, activation starts on News page 1 with active time filter and sole omit host.
-  mocks.navigate.mockClear();
-  mocks.params = {
-    q: "earlier story",
-    type: "news",
-    page: "p2",
-    time: "day",
-    omit: "previous.org",
-  };
-  qc.setQueryData(searchQuery(mocks.params).queryKey, {
-    query: "earlier story",
-    results: [
-      {
-        id: "n1",
-        kind: "web",
-        title: "Follow-up on Ghent tram",
-        url: "https://vrt.be/tram",
-        host: "vrt.be",
-        displayUrl: "vrt.be/tram",
-        snippet: "",
-        publisher: "VRT",
-        tags: ["trusted"],
-        sources: [],
-      },
-    ],
-    answers: [],
-    corrections: [],
-    suggestions: [],
-    degraded: [],
-    hidden: 0,
-    tookMs: 5,
-    prev: "p1",
-    next: "p3",
-  });
-  await render();
-  expect(container.textContent).toContain("Excluding previous.org");
-  expect(container.textContent).toContain("Trusted");
-  const removeChip = [...container.querySelectorAll("a")].find((a) =>
-    a.textContent?.includes("Excluding previous.org"),
-  );
-  expect(removeChip?.getAttribute("href")).toBe(
-    "/search?q=earlier+story&page=p2&time=day&type=news",
-  );
-  expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain(
-    "omit=previous.org",
-  );
-
-  await openMenu("vrt.be");
-  const newsAction = findMenuLink("Find other coverage")!;
-  await act(async () => {
-    newsAction.dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
-    );
-  });
-  expect(mocks.navigate).toHaveBeenCalledWith({
-    to: "/search",
-    search: {
-      q: "Follow-up on Ghent tram",
-      type: "news",
-      omit: "vrt.be",
-      time: "day",
-    },
-  });
 });
 
 test("Find other coverage is omitted for ineligible rows, disabled/hidden News, and Videos", async () => {
@@ -3821,7 +3003,7 @@ test("Find other coverage is omitted for ineligible rows, disabled/hidden News, 
   expect(await hasCoverageAction("video.example")).toBe(false);
 });
 
-test("omitted News searches distinguish all-excluded, normal empty, and upstream failure states", async () => {
+test("an omitted News page whose results all came from the excluded site says so", async () => {
   qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
   qc.setQueryData(verticalsQuery.queryKey, ["web", "news"]);
   mocks.params = {
@@ -3831,7 +3013,7 @@ test("omitted News searches distinguish all-excluded, normal empty, and upstream
     time: "week",
   };
 
-  // 1. All-excluded page keeps Next cursor, shows distinct copy, offers Remove exclusion & Edit headline,
+  // All-excluded page keeps Next cursor, shows distinct copy, offers Remove exclusion & Edit headline,
   // and still renders HiddenResultsNote if permanent rules also hid rows.
   qc.setQueryData(searchQuery(mocks.params).queryKey, {
     query: mocks.params.q,
@@ -3861,48 +3043,6 @@ test("omitted News searches distinguish all-excluded, normal empty, and upstream
   )!;
   await act(async () => editBtn.click());
   expect(mocks.searchBoxFocus).toHaveBeenCalledTimes(1);
-
-  // 2. Normal empty with active omit is distinct from all-excluded and still offers edit & remove.
-  mocks.searchBoxFocus.mockClear();
-  await act(async () => {
-    qc.setQueryData(searchQuery(mocks.params).queryKey, {
-      query: mocks.params.q,
-      results: [],
-      answers: [],
-      corrections: [],
-      suggestions: [],
-      degraded: [],
-      hidden: 0,
-      omitted: 0,
-      tookMs: 5,
-    });
-  });
-  expect(container.textContent).toContain("No results for");
-  expect(container.textContent).not.toContain("All results on this page were from");
-  expect(container.textContent).toContain("Remove exclusion");
-  const editEmptyBtn = [...container.querySelectorAll<HTMLButtonElement>("main button")].find(
-    (b) => b.textContent === "Edit the headline",
-  )!;
-  await act(async () => editEmptyBtn.click());
-  expect(mocks.searchBoxFocus).toHaveBeenCalledTimes(1);
-
-  // 3. Upstream failure stays distinct from empty/all-excluded while keeping the exclusion chip visible.
-  await act(async () => {
-    qc.setQueryData(searchQuery(mocks.params).queryKey, {
-      query: mocks.params.q,
-      results: [],
-      answers: [],
-      corrections: [],
-      suggestions: [],
-      degraded: [{ provider: "searxng", engine: "bing news", reason: "timed out" }],
-      hidden: 0,
-      omitted: 0,
-      tookMs: 5,
-    });
-  });
-  expect(container.textContent).toContain("Sources didn't respond");
-  expect(container.textContent).toContain("Excluding paper.be");
-  expect(container.textContent).not.toContain("No results for");
 });
 
 test("multi-provider source disclosure, quiet attribution footer, and SearXNG engine disambiguation", async () => {

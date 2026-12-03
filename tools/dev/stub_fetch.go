@@ -45,9 +45,15 @@ func fetchStub(root string) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if strings.Contains(host, "paywall") {
+			// The classifier only trusts markup that names the page it was fetched from.
+			b = bytes.ReplaceAll(b, []byte(restrictedFixtureURL), []byte("https://"+host+"/"+path))
+		}
 		w.Write(b)
 	})
 }
+
+const restrictedFixtureURL = "https://news.example/2026/investigation"
 
 func swatch(key string, w, h int) image.Image {
 	f := fnv.New32a()
