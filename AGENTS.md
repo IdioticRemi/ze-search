@@ -70,6 +70,7 @@ explicit developer preferences can override.
 | Regenerate TS types from `internal/api` | `vp run gen` |
 | **Before you finish** | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck/tests, then the e2e journeys |
 | Run the e2e journeys (builds the binary, one throwaway stack per test, Chromium) | `vp run e2e` · `vp run e2e -g "<title>"` for one (no `--`) · `E2E_SKIP_BUILD=1` reuses `bin/` |
+| Screenshot matrix for UI review (5 views × 3 themes × desktop/mobile into `.design/shots/<label>/`) | `vp run shots before` on the base branch, `vp run shots after` on yours |
 | Fast loops | `go test ./internal/<pkg>/` · `vp run check:web` · `vp run check:fast` (everything but e2e) |
 
 `vp run check` passing locally should mean CI passes. CI additionally runs
