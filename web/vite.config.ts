@@ -53,6 +53,7 @@ export default defineConfig({
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
   },
   plugins: lazyPlugins(() => [react(), tailwindcss()]),
+  test: { setupFiles: ["src/test-setup.ts"] },
   build: {
     // Embedded into the Go binary by internal/webui.
     outDir: "../internal/webui/dist",

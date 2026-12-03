@@ -8,8 +8,9 @@
 
 ## Verification
 
-<!-- Commands run (at least `vp run check`) and what you checked by hand.
-     UI changes: before/after screenshots (light + dark, desktop + mobile).
+<!-- Commands run (at least `vp run check`, which includes the e2e journeys),
+     the journeys you added or changed, and what you checked by hand.
+     UI changes: before/after screenshots (`vp run shots before` / `after`).
      If you had to hit `search.exor.be`, explain why it was unavoidable and record exactly what was sent. -->
 
 ## Notes
