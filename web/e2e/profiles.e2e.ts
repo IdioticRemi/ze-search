@@ -1,0 +1,234 @@
+import type { Browser, Page } from "@playwright/test";
+import { expect, given, test, then, when, type Stack } from "./fixtures.ts";
+
+test.use({ stackOptions: { auth: "key", setup: false } });
+
+const searchBox = (page: Page) => page.getByRole("combobox", { name: "Search" });
+const docsRs = (page: Page) => page.getByRole("link", { name: "axum - Rust - Docs.rs" });
+const signInGate = (page: Page) => page.getByRole("heading", { name: "Private search profiles" });
+
+async function search(page: Page, q: string) {
+  await searchBox(page).fill(q);
+  await searchBox(page).press("Enter");
+}
+
+/** Redeems the owner claim link printed on first start; returns the account key. */
+async function claimOwner(page: Page, stack: Stack) {
+  await page.goto(stack.links.claim!);
+  await page.getByRole("button", { name: "Claim profile" }).click();
+  await expect(page.getByRole("heading", { name: "Your personal profile is ready" })).toBeVisible();
+  return page.getByLabel("Permanent account key").inputValue();
+}
+
+/** Has the operator invite a second person, who accepts in their own browser. */
+async function inviteSecondProfile(browser: Browser, stack: Stack) {
+  const out = await stack.cli("accounts", "invite");
+  const link = /https?:\/\/\S+\/invite#t=\S+/.exec(out)?.[0];
+  expect(link, "invite link in CLI output").toBeTruthy();
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(link!);
+  await expect(page.getByRole("heading", { name: "Create your private profile" })).toBeVisible();
+  await page.getByRole("button", { name: "Create private profile" }).click();
+  await expect(page.getByRole("heading", { name: "Your private profile is ready" })).toBeVisible();
+  const key = await page.getByLabel("Permanent account key").inputValue();
+  return { context, page, key };
+}
+
+async function signIn(page: Page, key: string) {
+  await page.getByLabel("Account key").fill(key);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+}
+
+test("the owner claims their profile once, and the key signs in on another device", async ({
+  page,
+  browser,
+  stack,
+}) => {
+  let key = "";
+  await given("the one-time claim link from the server logs", async () => {
+    await page.goto(stack.links.claim!);
+    await expect(page.getByRole("heading", { name: "Claim your personal profile" })).toBeVisible();
+    expect(page.url(), "the token leaves the address bar").not.toContain("#t=");
+  });
+  await when("I claim the profile", async () => {
+    await page.getByRole("button", { name: "Claim profile" }).click();
+  });
+  await then("my account key is shown once", async () => {
+    await expect(page.getByText("Save your account key now.")).toBeVisible();
+    key = await page.getByLabel("Permanent account key").inputValue();
+    expect(key).toHaveLength(43);
+  });
+  await then("I can start searching", async () => {
+    await page.getByRole("link", { name: "Start searching" }).click();
+    await search(page, "rust axum");
+    await expect(docsRs(page)).toBeVisible();
+  });
+  await then("the claim link no longer works", async () => {
+    await page.goto(stack.links.claim!);
+    await expect(page.getByRole("heading", { name: "Link unavailable" })).toBeVisible();
+  });
+
+  const other = await browser.newContext();
+  const visitor = await other.newPage();
+  await when("a signed-out visitor opens a search link", async () => {
+    await visitor.goto(`${stack.url}/search?q=rust+axum`);
+  });
+  await then("they see the sign-in gate and no results", async () => {
+    await expect(signInGate(visitor)).toBeVisible();
+    await expect(visitor.getByText("Sign in to continue to your search.")).toBeVisible();
+    await expect(docsRs(visitor)).toHaveCount(0);
+  });
+  await when("they sign in with my key", async () => {
+    await signIn(visitor, key);
+  });
+  await then("the search they opened runs", async () => {
+    await expect(docsRs(visitor)).toBeVisible();
+  });
+  await other.close();
+});
+
+test("a site rule made by one profile is invisible to another profile", async ({
+  page,
+  browser,
+  stack,
+}) => {
+  await given("the owner and an invited second profile", async () => {
+    await claimOwner(page, stack);
+  });
+  const b = await inviteSecondProfile(browser, stack);
+
+  await when("the owner blocks docs.rs in Settings", async () => {
+    await page.goto("/settings#domains");
+    const rules = page.getByRole("region", { name: "Site rules" });
+    await rules.getByLabel("Site domain").fill("docs.rs");
+    await rules.getByLabel("Site domain").press("Enter");
+    await expect(rules.getByRole("button", { name: "Remove rule for docs.rs" })).toBeVisible();
+  });
+  await then("the owner's results leave out docs.rs", async () => {
+    await page.goto("/");
+    await search(page, "rust axum");
+    await expect(page.getByRole("link", { name: "tokio-rs/axum" })).toBeVisible();
+    await expect(docsRs(page)).toHaveCount(0);
+  });
+  await then("the second profile has no site rules and still sees docs.rs", async () => {
+    await b.page.goto(`${stack.url}/settings#domains`);
+    await expect(b.page.getByText("No site rules yet.", { exact: false })).toBeVisible();
+    await b.page.goto(stack.url);
+    await search(b.page, "rust axum");
+    await expect(docsRs(b.page)).toBeVisible();
+  });
+  await b.context.close();
+});
+
+test("switching to another profile in a second tab stops the first tab's search, even via Back", async ({
+  page,
+  browser,
+  context,
+  stack,
+}) => {
+  await given("the owner searching in the first tab", async () => {
+    await claimOwner(page, stack);
+    await page.goto("/");
+    await search(page, "rust axum");
+    await expect(docsRs(page)).toBeVisible();
+  });
+  const b = await inviteSecondProfile(browser, stack);
+  await b.context.close();
+
+  const tab2 = await context.newPage();
+  await when("a second tab signs in as the other profile", async () => {
+    await tab2.goto(`/access#k=${b.key}`);
+    await expect(tab2.getByRole("heading", { name: "Switch active profile?" })).toBeVisible();
+    expect(tab2.url(), "the key leaves the address bar").not.toContain("#k=");
+    await tab2.getByRole("button", { name: "Switch profile" }).click();
+    await expect(searchBox(tab2)).toBeVisible();
+  });
+  await then("the first tab drops the owner's search", async () => {
+    await page.bringToFront();
+    await expect(page.getByRole("heading", { name: "Session changed" })).toBeVisible();
+    await expect(docsRs(page)).toHaveCount(0);
+  });
+  await when("I go home and then Back to the owner's search", async () => {
+    await page.getByRole("link", { name: "Back to home" }).click();
+    await expect(searchBox(page)).toBeVisible();
+    await page.goBack();
+  });
+  await then("the owner's query is not run as the other profile", async () => {
+    await expect(page).toHaveURL(/\/search\?q=rust\+axum/);
+    await expect(page.getByRole("heading", { name: "Session changed" })).toBeVisible();
+    await expect(docsRs(page)).toHaveCount(0);
+  });
+});
+
+test("installation management has its own key and refuses a profile key", async ({
+  page,
+  browser,
+  stack,
+}) => {
+  let profileKey = "";
+  await given("an owner profile key", async () => {
+    const other = await browser.newContext();
+    profileKey = await claimOwner(await other.newPage(), stack);
+    await other.close();
+  });
+  await when("I try the profile key at /manage", async () => {
+    await page.goto("/manage");
+    await page.getByLabel("Installation management key").fill(profileKey);
+    await page.getByRole("button", { name: "Sign in to management" }).click();
+  });
+  await then("it is refused", async () => {
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Providers" })).toHaveCount(0);
+  });
+  await when("I sign in with the key taken from the server CLI", async () => {
+    const out = await stack.cli("management", "take-key");
+    const key = out.trim().split(/\r?\n/).at(-1)!;
+    await page.getByLabel("Installation management key").fill(key);
+    await page.getByRole("button", { name: "Sign in to management" }).click();
+  });
+  await then("I can manage shared providers", async () => {
+    await expect(page.getByRole("heading", { name: "Installation management" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Providers" })).toBeVisible();
+  });
+  await then("the management session does not sign in a search profile", async () => {
+    await page.goto("/");
+    await expect(signInGate(page)).toBeVisible();
+  });
+});
+
+test("replacing the account key shows the new key once and the old key stops working", async ({
+  page,
+  stack,
+}) => {
+  let oldKey = "";
+  let newKey = "";
+  await given("the owner signed in", async () => {
+    oldKey = await claimOwner(page, stack);
+  });
+  await when("I replace my key in Settings", async () => {
+    await page.goto("/settings#account");
+    await page.getByRole("button", { name: "Replace key" }).click();
+    await page.getByRole("button", { name: "Confirm key replacement" }).click();
+  });
+  await then("the new key is shown and differs from the old one", async () => {
+    await expect(page.getByRole("heading", { name: "Account key replaced" })).toBeVisible();
+    newKey = await page.getByLabel("Permanent account key").inputValue();
+    expect(newKey).toHaveLength(43);
+    expect(newKey).not.toBe(oldKey);
+  });
+  await when("I continue and try the old key", async () => {
+    await page.getByRole("button", { name: "Sign in with new key" }).click();
+    await expect(signInGate(page)).toBeVisible();
+    await signIn(page, oldKey);
+  });
+  await then("the old key is refused", async () => {
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(signInGate(page)).toBeVisible();
+  });
+  await then("the new key signs in", async () => {
+    await signIn(page, newKey);
+    await expect(searchBox(page)).toBeVisible();
+    await expect(page.getByLabel("Permanent account key")).toHaveCount(0);
+  });
+});
