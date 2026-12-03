@@ -18,6 +18,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/ai"
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
+	"github.com/IdioticRemi/ze-search/internal/fetch"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
 	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/paywall"
@@ -75,6 +76,12 @@ func run() error {
 	base, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if base.FetchStub != nil {
+		if err := fetch.RouteToStub(base.FetchStub); err != nil {
+			return err
+		}
+		slog.Warn("ZE_FETCH_STUB set: favicons, images, pages and rates come from the test stub, not the internet")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

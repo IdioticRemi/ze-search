@@ -5,7 +5,7 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { act, StrictMode } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import {
@@ -253,89 +253,6 @@ describe("auth URL and fragment helpers", () => {
   });
 });
 
-describe("/access fragment bootstrap", () => {
-  test("strips fragment immediately via replaceState and prompts before switching signed-in profile", async () => {
-    const key = "K".repeat(43);
-    window.history.replaceState(null, "", `/access#k=${key}&q=rust`);
-    vi.mocked(exchangeAccessKey).mockResolvedValueOnce({
-      status: "confirm_switch",
-      currentProfileId: "prf_current1111111111111111111",
-      targetProfileId: "prf_target22222222222222222222",
-    });
-
-    await act(async () => {
-      root.render(
-        <StrictMode>
-          <QueryClientProvider client={qc}>
-            <AccessPage />
-          </QueryClientProvider>
-        </StrictMode>,
-      );
-    });
-    await flush();
-
-    // Fragment must be stripped immediately from current history entry.
-    expect(window.location.hash).toBe("");
-    expect(window.location.pathname).toBe("/access");
-    expect(exchangeAccessKey).toHaveBeenCalledWith(key, false);
-    expect(container.textContent).toContain("Switch active profile?");
-    expect(container.textContent).toContain("prf_current1111111111111111111");
-    expect(container.textContent).toContain("prf_target22222222222222222222");
-  });
-});
-
-describe("/claim one-time redemption", () => {
-  test("previews without consuming and reveals key once after deliberate confirmation", async () => {
-    const tok = "T".repeat(43);
-    const issuedKey = "N".repeat(43);
-    window.history.replaceState(null, "", `/claim#t=${tok}`);
-    vi.mocked(previewClaim).mockResolvedValue({
-      kind: "owner_claim",
-      profileId: "prf_owner111111111111111111111",
-      expiresAt: "2026-11-23T12:15:00Z",
-    });
-    vi.mocked(redeemClaim).mockResolvedValueOnce({
-      profileId: "prf_owner111111111111111111111",
-      accountKey: issuedKey,
-    });
-    vi.mocked(getAuthSession).mockResolvedValue({
-      authMode: "key",
-      authenticated: true,
-      profileId: "prf_owner111111111111111111111",
-    });
-
-    await act(async () => {
-      root.render(
-        <StrictMode>
-          <QueryClientProvider client={qc}>
-            <ClaimPage kind="owner_claim" />
-          </QueryClientProvider>
-        </StrictMode>,
-      );
-    });
-    await flush();
-
-    expect(window.location.hash).toBe("");
-    expect(previewClaim).toHaveBeenCalledWith("owner_claim", tok);
-    expect(redeemClaim).not.toHaveBeenCalled();
-
-    const btn = [...container.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Claim profile"),
-    );
-    expect(btn).toBeTruthy();
-    await act(async () => {
-      btn!.click();
-    });
-    await flush();
-
-    expect(redeemClaim).toHaveBeenCalledWith("owner_claim", tok, false, undefined);
-    expect(container.textContent).toContain("Save your account key now.");
-    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
-      issuedKey,
-    );
-  });
-});
-
 describe("Personal Settings vs /manage boundary", () => {
   test("key-mode Settings shows Account and private template warning, hides Providers", async () => {
     qc.setQueryData(authSessionQuery.queryKey, {
@@ -382,50 +299,6 @@ describe("Personal Settings vs /manage boundary", () => {
     expect(manageListProviders).toHaveBeenCalled();
     expect(manageGetAIConfig).toHaveBeenCalled();
     expect(getAuthSession).not.toHaveBeenCalled();
-  });
-
-  test("key rotation keeps new key visible even after session flips to unauthenticated", async () => {
-    const newKey = "R".repeat(43);
-    qc.setQueryData(authSessionQuery.queryKey, {
-      authMode: "key",
-      authenticated: true,
-      profileId: "prf_rotate11111111111111111111",
-    });
-    qc.setQueryData(prefsQuery.queryKey, DEFAULT_PREFS);
-    vi.mocked(rotateProfileKey).mockResolvedValueOnce({
-      profileId: "prf_rotate11111111111111111111",
-      accountKey: newKey,
-    });
-
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={qc}>
-          <SettingsPage />
-        </QueryClientProvider>,
-      );
-    });
-    await flush();
-
-    const replaceBtn = [...container.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Replace key"),
-    );
-    await act(async () => replaceBtn!.click());
-    const confirmBtn = [...container.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Confirm key replacement"),
-    );
-    await act(async () => confirmBtn!.click());
-    await flush();
-
-    // Even when authSessionQuery is now unauthenticated (e.g. after switching away to a password manager),
-    // the one-time rotated key card MUST remain visible until explicitly acknowledged!
-    expect(qc.getQueryData(authSessionQuery.queryKey)).toEqual({
-      authMode: "key",
-      authenticated: false,
-    });
-    expect(container.textContent).toContain("Account key replaced");
-    expect((container.querySelector("#ze-issued-key") as HTMLInputElement | null)?.value).toBe(
-      newKey,
-    );
   });
 
   test("queued Profile A prefs edit cannot steal Profile B header when B also queues a save", async () => {

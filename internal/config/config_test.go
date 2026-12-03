@@ -31,11 +31,14 @@ func TestLoad(t *testing.T) {
 		{"key mode rejects repetitive secret", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://search.example.com", "ZE_SECRET_KEY": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, false},
 		{"key mode https ok", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://search.example.com", "ZE_SECRET_KEY": strongKey}, true},
 		{"key mode with legacy secret ok", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://search.example.com", "ZE_SECRET_KEY": strongKey, "ZE_LEGACY_SECRET_KEY": "old-16-char-key!"}, true},
+		{"fetch stub on loopback ok", map[string]string{"ZE_AUTH": "none", "ZE_FETCH_STUB": "http://127.0.0.1:9000"}, true},
+		{"fetch stub must be loopback", map[string]string{"ZE_AUTH": "none", "ZE_FETCH_STUB": "http://10.0.0.1:9000"}, false},
+		{"fetch stub must be an IP, not a name", map[string]string{"ZE_AUTH": "none", "ZE_FETCH_STUB": "http://localhost:9000"}, false},
 		{"key mode rejects too-short legacy secret", map[string]string{"ZE_AUTH": "key", "ZE_PUBLIC_URL": "https://search.example.com", "ZE_SECRET_KEY": strongKey, "ZE_LEGACY_SECRET_KEY": "short"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			for _, k := range []string{"ZE_AUTH", "ZE_PUBLIC_URL", "ZE_TRUSTED_PROXIES", "ZE_LISTEN", "ZE_DATA_DIR", "ZE_SEARXNG_URL", "ZE_SECRET_KEY", "ZE_LEGACY_SECRET_KEY", "ZE_ALLOW_INSECURE_HTTP", "ZE_SUPPRESS_BOOTSTRAP_CLAIM", "ZE_SKIP_SETUP"} {
+			for _, k := range []string{"ZE_AUTH", "ZE_PUBLIC_URL", "ZE_TRUSTED_PROXIES", "ZE_LISTEN", "ZE_DATA_DIR", "ZE_SEARXNG_URL", "ZE_SECRET_KEY", "ZE_LEGACY_SECRET_KEY", "ZE_ALLOW_INSECURE_HTTP", "ZE_SUPPRESS_BOOTSTRAP_CLAIM", "ZE_SKIP_SETUP", "ZE_FETCH_STUB"} {
 				t.Setenv(k, c.env[k])
 			}
 			cfg, err := Load()

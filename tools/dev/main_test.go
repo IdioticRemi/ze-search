@@ -24,6 +24,7 @@ func TestParseArgs(t *testing.T) {
 		// vp forwards a literal "--"; it must not swallow the flags after it.
 		{[]string{"--", "-setup", "-auth="}, options{setup: true}, false},
 		{[]string{"-auth", "key"}, options{auth: "key"}, false},
+		{[]string{"-bin", "bin/ze-search", "-json"}, options{auth: "none", apiOnly: true, bin: "bin/ze-search", json: true}, false},
 		{[]string{"setup"}, options{}, true},
 		{[]string{"--", "--", "-setup"}, options{}, true},
 	}
@@ -67,19 +68,26 @@ func TestServerEnvLoads(t *testing.T) {
 }
 
 func TestStubServesFixtures(t *testing.T) {
-	h := stubHandler("../../" + fixtures)
+	h := stubHandler("../..")
 	tests := []struct {
 		path string
 		code int
+		has  string
 	}{
-		{"/search?q=x&format=json&categories=general", 200},
-		{"/search?q=x&format=json&categories=images", 200},
-		{"/search?q=x&format=json&categories=map", 200},
-		{"/search?q=x&format=json&categories=news", 200},
-		{"/search?q=x&format=json&categories=videos", 200},
-		{"/search?q=x&format=json&categories=music", 404},
-		{"/autocompleter?q=x", 200},
-		{"/config", 200},
+		{"/search?q=x&format=json&categories=general", 200, ""},
+		{"/search?q=x&format=json&categories=images", 200, ""},
+		{"/search?q=x&format=json&categories=map", 200, ""},
+		{"/search?q=x&format=json&categories=news", 200, ""},
+		{"/search?q=x&format=json&categories=videos", 200, ""},
+		{"/search?q=x&format=json&categories=music", 404, ""},
+		{"/search?q=zz-empty&format=json&categories=general", 200, ""},
+		{"/search?q=zz-down&format=json&categories=general", 503, ""},
+		{"/search?q=x&format=json&categories=news&pageno=2", 200, "zz-page=2"},
+		{"/search?q=zz-paywall&format=json&categories=news", 200, "https://paywall.example/"},
+		{"/autocompleter?q=x", 200, ""},
+		{"/v1/models", 200, ""},
+		{"/fetch/paywall.example/a/b", 200, `"https://paywall.example/a/b"`},
+		{"/config", 200, ""},
 	}
 	for _, tt := range tests {
 		w := httptest.NewRecorder()
@@ -88,8 +96,11 @@ func TestStubServesFixtures(t *testing.T) {
 			t.Errorf("%s: status %d, want %d", tt.path, w.Code, tt.code)
 			continue
 		}
-		if tt.code == 200 && !json.Valid(w.Body.Bytes()) {
+		if tt.code == 200 && !strings.HasPrefix(tt.path, "/fetch/") && !json.Valid(w.Body.Bytes()) {
 			t.Errorf("%s: body is not JSON", tt.path)
+		}
+		if !strings.Contains(w.Body.String(), tt.has) {
+			t.Errorf("%s: body lacks %q", tt.path, tt.has)
 		}
 	}
 }

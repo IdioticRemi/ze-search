@@ -574,3 +574,27 @@ A fresh install is configured in the browser instead of through env vars.
 - **Installation tabs are a disabled list** in plaintext `app_settings["tabs"]`
   (not personal, so not sealed). Web can't be turned off. Per-device hiding
   still applies on top.
+
+## 2026-12-03: User journeys in a real browser prove behaviour; jsdom is for logic and races
+
+Agents proved UI work with jsdom route tests that mocked the router, child
+components and most of `lib/api`, so routing, the CSP boot script, cookies,
+SSE and focus could break with the suite green, and each new test meant
+reading thousands of lines of mock setup.
+
+- **Journeys** (`web/e2e/*.e2e.ts`, Playwright, Chromium only) drive the real
+  binary with its embedded UI, one throwaway stack per test from
+  `tools/dev -bin … -json`. Written as `given`/`when`/`then` steps with role
+  locators; no Cucumber layer. They run in `vp run check` and CI.
+- **Vitest stays** for pure logic and for races a browser can't reproduce on
+  demand (lost responses, cross-tab epochs, overlapping saves). Don't move
+  those to journeys, and don't add mock-driven flow tests in jsdom.
+- **Go HTTP tests stay** for the route access matrix, auth isolation, CSRF,
+  redaction and provider wire formats; a browser adds nothing there.
+- **Offline by construction.** The stub answers SearXNG, AI (`/v1`) and every
+  `internal/fetch` request (`ZE_FETCH_STUB`, loopback IP only), and the
+  browser guard fails a test on any non-loopback request. Dev stacks use the
+  same stub, so browsing `vp run dev` no longer fetches real favicons.
+- No retries, no pixel-diff gate (fonts differ between Windows and Linux),
+  no Firefox/WebKit. Screenshots are review evidence (`vp run shots`), not
+  assertions.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -195,5 +196,39 @@ func TestGetPrefixTruncationMediaAndStatus(t *testing.T) {
 	}
 	if _, err := c.GetPrefix(context.Background(), "https://example.com:8443/small", htmlOnly, nil); !errors.Is(err, ErrForbiddenAddr) {
 		t.Fatalf("non-443 port err = %v, want ErrForbiddenAddr", err)
+	}
+}
+
+func TestRouteToStubKeepsPolicyAndNeverLeavesLoopback(t *testing.T) {
+	seen := make(chan [2]string, 1)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- [2]string{r.URL.EscapedPath(), r.URL.RawQuery}
+		w.Write([]byte("ok"))
+	}))
+	defer stub.Close()
+	u, _ := url.Parse(stub.URL)
+	if err := RouteToStub(u); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stubBase.Store(nil) })
+
+	c := New(Options{Timeout: time.Second, MaxSize: 10})
+	b, _, err := c.Get(context.Background(), "https://img.example.com/a%20b.png?w=1")
+	if err != nil || string(b) != "ok" {
+		t.Fatalf("Get = %q, %v", b, err)
+	}
+	if got := <-seen; got != [2]string{"/fetch/img.example.com/a%20b.png", "w=1"} {
+		t.Fatalf("stub saw %q", got)
+	}
+	for _, bad := range []string{"http://img.example.com/x", "https://img.example.com:8443/x", "https://u:p@img.example.com/x"} {
+		if _, _, err := c.Get(context.Background(), bad); err == nil {
+			t.Errorf("%s: want the usual policy error while stubbed", bad)
+		}
+	}
+	for _, bad := range []string{"http://10.0.0.1:9000", "https://127.0.0.1:9000", "http://localhost:9000", "http://127.0.0.1"} {
+		u, _ := url.Parse(bad)
+		if RouteToStub(u) == nil {
+			t.Errorf("RouteToStub(%s) accepted a non-loopback or non-http stub", bad)
+		}
 	}
 }

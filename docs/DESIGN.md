@@ -58,10 +58,11 @@ A visual change is only an upgrade if it makes **scanning, comprehension or
 interaction** better, not just "more modern". Before shipping noticeable UI
 changes:
 
-1. Capture matched **before/after** screenshots: home and results, light and
-   dark, desktop and ~390px mobile, plus keyboard focus and open dropdowns.
-   Put them in `.design/` (git-ignored). Drive results from `vp run dev`
-   (fixture stub), never the live instance (see `AGENTS.md` rule 5).
+1. Capture matched **before/after** screenshots with `vp run shots before` on
+   the base branch and `vp run shots after` on yours (written to
+   `.design/shots/`, driven from the offline fixture stub — never the live
+   instance, see `AGENTS.md` rule 5). Add manual captures for keyboard focus or
+   states outside the matrix.
 2. Get an independent review, ideally from a different model or agent, given
    the screenshots and code rather than your own conclusion.
 3. Check contrast (text and the white-on-vermilion mark) and reduced motion.

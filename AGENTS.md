@@ -68,8 +68,10 @@ explicit developer preferences can override.
 | Install JS deps (also installs the git hook) | `vp install` |
 | Run the app (fixture stub, throwaway data dir, API + UI with HMR on free loopback ports; it prints the URLs) | `vp run dev` · `-setup` walks the first-run wizard · `-auth key` for key mode · `-api-only` skips the UI |
 | Regenerate TS types from `internal/api` | `vp run gen` |
-| **Before you finish** | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck/tests |
-| Fast loops | `go test ./internal/<pkg>/` · `vp run check:web` |
+| **Before you finish** | `vp run check`: codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint/typecheck/tests, then the e2e journeys |
+| Run the e2e journeys (builds the binary, one throwaway stack per test, Chromium) | `vp run e2e` · `vp run e2e -g "<title>"` for one (no `--`) · `E2E_SKIP_BUILD=1` reuses `bin/` |
+| Screenshot matrix for UI review (5 views × 3 themes × desktop/mobile into `.design/shots/<label>/`) | `vp run shots before` on the base branch, `vp run shots after` on yours |
+| Fast loops | `go test ./internal/<pkg>/` · `vp run check:web` · `vp run check:fast` (everything but e2e) |
 
 `vp run check` passing locally should mean CI passes. CI additionally runs
 `go test -race` and a Docker build and smoke test.
@@ -124,6 +126,7 @@ which entries applied:
   `/manage`) when touching routes, settings or storage.
 - **Reverse states:** every way in needs a way out and a way to see it (e.g.
   enable/disable, block/unblock, pin/unpin). A one-way door is a bug.
+- **User-visible change:** add or extend a journey in `web/e2e/`.
 - **UI change:** light, dark and black themes; ~390px mobile; keyboard and touch;
   reduced motion. Noticeable visual changes follow the review process in
   `docs/DESIGN.md`.
@@ -135,6 +138,15 @@ which entries applied:
   write a half-page sketch covering states, races and both `ZE_AUTH` modes. If
   a reviewer on a different model is available, get one read-only review of the
   sketch first, and include the sketch in any subsequent review brief.
+- **Prove user-visible behaviour with a journey** in `web/e2e/*.e2e.ts`: real
+  Chromium, real binary, `given`/`when`/`then` steps, role locators. Stub queries
+  containing `zz-empty`, `zz-down` or `zz-hang` reach the empty, failure and
+  loading states; the AI endpoint is `{stack.stub}/v1` (see `tools/dev/stub*.go`).
+  Failures print the step, a screenshot, `error-context.md` and `server.log`
+  paths under `test-results/`: read those before rerunning.
+- Vitest is for pure logic and for races a browser can't reproduce on demand
+  (lost responses, cross-tab epochs, save ordering). Don't add jsdom tests that
+  mock the router or `lib/api` to walk a flow; write a journey instead.
 - Test behaviour that can break, not what the type system already guarantees.
 - **Extend an existing table test before adding a new test.** Keep tests in the
   package they test.

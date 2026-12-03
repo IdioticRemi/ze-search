@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/IdioticRemi/ze-search/internal/fetch"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 )
 
@@ -52,6 +53,9 @@ type Config struct {
 	// SkipSetup starts a fresh data directory without the first-run setup
 	// wizard (the pre-wizard behaviour; ZE_AUTH must then be set).
 	SkipSetup bool
+	// FetchStub sends untrusted outbound fetches (favicons, images, pages,
+	// rates) to a loopback stub instead of the internet. Dev and e2e only.
+	FetchStub *url.URL
 }
 
 // ErrAuthUnset is returned when ZE_AUTH is unset and the data directory is
@@ -118,6 +122,15 @@ func load(mode AuthMode) (*Config, error) {
 		return nil, fmt.Errorf("ZE_AUTH=%s is not implemented yet; use %q or %q", c.Auth, AuthKey, AuthNone)
 	default:
 		return nil, fmt.Errorf("unknown ZE_AUTH %q", c.Auth)
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("ZE_FETCH_STUB")); raw != "" {
+		// Fixed message: url.Parse errors echo the input into startup logs.
+		u, err := url.Parse(raw)
+		if err != nil || fetch.ValidateStubURL(u) != nil {
+			return nil, errors.New("ZE_FETCH_STUB must be http://<loopback IP>:<port>")
+		}
+		c.FetchStub = u
 	}
 
 	for _, s := range strings.FieldsFunc(env("ZE_TRUSTED_PROXIES", ""), func(r rune) bool { return r == ',' || r == ' ' }) {

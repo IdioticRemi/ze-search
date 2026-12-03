@@ -15,3 +15,7 @@ internal/webui/dist/*
 .design/
 # T3 Code worktree setup markers (tools/setup-worktree)
 .t3/
+
+# Playwright failure artifacts (traces, screenshots, server logs)
+/test-results/
+/web/playwright-report/

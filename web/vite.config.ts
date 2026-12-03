@@ -36,6 +36,15 @@ export default defineConfig({
         files: ["src/lib/api.ts", "**/*.test.ts", "**/*.test.tsx"],
         rules: { "no-restricted-globals": "off", "no-restricted-properties": "off" },
       },
+      {
+        // Playwright fixtures call `use()`, which is not a React hook.
+        files: ["e2e/**"],
+        rules: {
+          "react/rules-of-hooks": "off",
+          "no-restricted-globals": "off",
+          "no-restricted-properties": "off",
+        },
+      },
     ],
     options: {
       typeAware: true,
@@ -44,6 +53,7 @@ export default defineConfig({
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
   },
   plugins: lazyPlugins(() => [react(), tailwindcss()]),
+  test: { setupFiles: ["src/test-setup.ts"] },
   build: {
     // Embedded into the Go binary by internal/webui.
     outDir: "../internal/webui/dist",

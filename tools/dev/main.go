@@ -14,22 +14,27 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -40,6 +45,8 @@ type options struct {
 	setup   bool
 	auth    string
 	apiOnly bool
+	bin     string
+	json    bool
 }
 
 func main() {
@@ -62,11 +69,16 @@ func parseArgs(args []string, out io.Writer) (options, error) {
 	fs.BoolVar(&o.setup, "setup", false, "walk the first-run setup wizard instead of skipping it")
 	fs.StringVar(&o.auth, "auth", "none", "ZE_AUTH for the server (none or key); empty lets the setup wizard ask")
 	fs.BoolVar(&o.apiOnly, "api-only", false, "don't start Vite")
+	fs.StringVar(&o.bin, "bin", "", "run this prebuilt server binary (UI embedded) instead of building one; implies -api-only")
+	fs.BoolVar(&o.json, "json", false, "for test harnesses: print one JSON ready line on stdout, logs on stderr, stop when stdin closes")
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
 	if err := fs.Parse(args); err != nil {
 		return o, err
+	}
+	if o.bin != "" {
+		o.apiOnly = true
 	}
 	if fs.NArg() > 0 {
 		err := fmt.Errorf("unexpected arguments %q", fs.Args())
@@ -119,21 +131,37 @@ func run(opts options) (err error) {
 		return err
 	}
 	dataDir := filepath.Join(tmp, "data")
-	bin := filepath.Join(tmp, "ze-search")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
+
+	// In -json mode stdout carries only the ready line.
+	log := io.Writer(os.Stdout)
+	if opts.json {
+		log = os.Stderr
+		go func() {
+			io.Copy(io.Discard, os.Stdin)
+			cancel()
+		}()
 	}
 
 	stub, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
-	go http.Serve(stub, stubHandler(fixtures))
+	go http.Serve(stub, stubHandler("."))
+	stubURL := "http://" + stub.Addr().String()
 
 	// The server binary is a direct child (not `go run`) so stopping it stops
 	// the real process.
-	fmt.Println("dev: building server…")
-	if err := buildServer(ctx, bin); err != nil {
+	bin := opts.bin
+	if bin == "" {
+		bin = filepath.Join(tmp, "ze-search")
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		fmt.Fprintln(log, "dev: building server…")
+		if err := buildServer(ctx, bin, log); err != nil {
+			return err
+		}
+	} else if bin, err = filepath.Abs(bin); err != nil {
 		return err
 	}
 
@@ -157,14 +185,15 @@ func run(opts options) (err error) {
 		return err
 	}
 
-	env := serverEnv(opts, dataDir, apiPort, public, "http://"+stub.Addr().String(), key)
+	env := serverEnv(opts, dataDir, apiPort, public, stubURL, key)
 	exited := make(chan error, 2)
 	var children []*child
 	defer func() { stopAll(children) }()
 
+	links := &linkScanner{w: log}
 	server := exec.Command(bin)
 	server.Env = cleanEnv(env)
-	c, err := startChild("server", server, exited)
+	c, err := startChild("server", server, links, exited)
 	if err != nil {
 		return err
 	}
@@ -177,18 +206,30 @@ func run(opts options) (err error) {
 	if !opts.apiOnly {
 		vite := exec.Command("vp", "run", "dev:web")
 		vite.Env = append(cleanEnv(nil), "ZE_DEV_API="+api, fmt.Sprintf("ZE_DEV_WEB_PORT=%d", webPort))
-		c, err := startChild("vite", vite, exited)
+		c, err := startChild("vite", vite, log, exited)
 		if err != nil {
 			return err
 		}
 		children = append(children, c)
 	}
 
-	fmt.Printf("\ndev: ze-search is running (stop with Ctrl-C or by killing PID %d)\n", os.Getpid())
-	if !opts.apiOnly {
-		fmt.Printf("  UI        %s\n", public)
+	// The link is printed before the server listens, but its pipe may lag.
+	if want := expectedLink(opts); want != "" {
+		links.wait(ctx, want, 5*time.Second)
 	}
-	fmt.Printf("  API       %s\n  SearXNG   %s (fixtures from %s)\n  data dir  %s (deleted on exit)\n\n", api, env["ZE_SEARXNG_URL"], fixtures, dataDir)
+	if opts.json {
+		ready, err := json.Marshal(readyLine{URL: api, Stub: stubURL, PID: os.Getpid(), Env: env, Links: links.found()})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s\n", ready)
+	} else {
+		fmt.Printf("\ndev: ze-search is running (stop with Ctrl-C or by killing PID %d)\n", os.Getpid())
+		if !opts.apiOnly {
+			fmt.Printf("  UI        %s\n", public)
+		}
+		fmt.Printf("  API       %s\n  Stub      %s (SearXNG fixtures from %s, AI at /v1, offline fetches)\n  data dir  %s (deleted on exit)\n\n", api, stubURL, fixtures, dataDir)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -198,13 +239,81 @@ func run(opts options) (err error) {
 	}
 }
 
+// readyLine is what -json prints once the server is healthy. Env is the
+// server's whole ZE_* config, so a harness can run CLI commands
+// (`ze-search accounts invite`) against the same throwaway data dir.
+type readyLine struct {
+	URL   string            `json:"url"`
+	Stub  string            `json:"stub"`
+	PID   int               `json:"pid"`
+	Env   map[string]string `json:"env"`
+	Links map[string]string `json:"links"`
+}
+
+// linkScanner copies server output through and remembers the one-time
+// /claim and /setup links the server prints on first start.
+type linkScanner struct {
+	w     io.Writer
+	mu    sync.Mutex
+	buf   []byte
+	links map[string]string
+}
+
+var linkRE = regexp.MustCompile(`https?://\S+/(claim|setup)#t=\S+`)
+
+func (s *linkScanner) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	s.buf = append(s.buf, p...)
+	for {
+		i := bytes.IndexByte(s.buf, '\n')
+		if i < 0 {
+			break
+		}
+		if m := linkRE.FindSubmatch(s.buf[:i]); m != nil {
+			if s.links == nil {
+				s.links = map[string]string{}
+			}
+			s.links[string(m[1])] = string(m[0])
+		}
+		s.buf = s.buf[i+1:]
+	}
+	s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func expectedLink(o options) string {
+	switch {
+	case o.setup:
+		return "setup"
+	case o.auth == "key":
+		return "claim"
+	}
+	return ""
+}
+
+func (s *linkScanner) wait(ctx context.Context, name string, limit time.Duration) {
+	deadline := time.Now().Add(limit)
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		if _, ok := s.found()[name]; ok {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (s *linkScanner) found() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.links)
+}
+
 // buildServer builds like any other child, so stopping the launcher during a
 // cold build also stops the compiler and linker processes under `go`.
-func buildServer(ctx context.Context, bin string) error {
+func buildServer(ctx context.Context, bin string, log io.Writer) error {
 	build := exec.Command("go", "build", "-o", bin, "./cmd/ze-search")
 	build.Env = cleanEnv(nil)
 	exited := make(chan error, 1)
-	c, err := startChild("build", build, exited)
+	c, err := startChild("build", build, log, exited)
 	if err != nil {
 		return err
 	}
@@ -221,8 +330,9 @@ func buildServer(ctx context.Context, bin string) error {
 }
 
 // serverEnv is the server's whole ZE_* configuration. Every address is
-// loopback, so loopback HTTP is allowed for key mode, and the secret key is
-// generated per run so no real deployment's key ever reaches a dev process.
+// loopback, including untrusted fetches (the stub answers them), so loopback
+// HTTP is allowed for key mode, and the secret key is generated per run so no
+// real deployment's key ever reaches a dev process.
 func serverEnv(opts options, dataDir string, apiPort int, public, searxng, key string) map[string]string {
 	env := map[string]string{
 		"ZE_AUTH":                opts.auth,
@@ -231,6 +341,7 @@ func serverEnv(opts options, dataDir string, apiPort int, public, searxng, key s
 		"ZE_PUBLIC_URL":          public,
 		"ZE_ALLOW_INSECURE_HTTP": "1",
 		"ZE_SEARXNG_URL":         searxng,
+		"ZE_FETCH_STUB":          searxng,
 		"ZE_SECRET_KEY":          key,
 	}
 	if !opts.setup {
@@ -327,8 +438,8 @@ type child struct {
 	done chan struct{}
 }
 
-func startChild(name string, cmd *exec.Cmd, exited chan<- error) (*child, error) {
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+func startChild(name string, cmd *exec.Cmd, stdout io.Writer, exited chan<- error) (*child, error) {
+	cmd.Stdout, cmd.Stderr = stdout, os.Stderr
 	if err := start(cmd); err != nil {
 		return nil, fmt.Errorf("start %s: %w", name, err)
 	}

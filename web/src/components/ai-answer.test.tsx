@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { useAIAnswer, useAIFollowUps, type AnswerState, type FollowUpTurn } from "../lib/ai";
+import { useAIAnswer, useAIFollowUps, type AnswerState } from "../lib/ai";
 import { AIAnswer } from "./ai-answer";
 import type { AISource } from "../gen/api";
 
@@ -223,43 +223,6 @@ test("sending a follow-up expands the panel and ignores blank or concurrent send
   });
   await act(async () => field()!.closest("form")!.requestSubmit());
   expect(busyAsk).not.toHaveBeenCalled();
-});
-
-test("a failed follow-up keeps earlier turns and offers Retry on that turn only", async () => {
-  const retry = vi.fn();
-  const turns: FollowUpTurn[] = [
-    {
-      question: "First follow-up?",
-      status: "done",
-      text: "Kept answer [2]",
-      meta: { ...meta, sources },
-    },
-    {
-      question: "Second follow-up?",
-      status: "error",
-      text: "",
-      message: "The AI endpoint took too long to answer.",
-    },
-  ];
-  await render({ status: "done", meta: { ...meta, sources }, text: "Done" }, { turns, retry });
-  const text = container.textContent!;
-  expect(text).toContain("Done");
-  expect(text).toContain("First follow-up?");
-  expect(text).toContain("Kept answer");
-  expect(container.querySelector("section a[href='https://example.com/page-2']")).not.toBeNull();
-  expect(container.querySelector("[role=alert]")!.textContent).toBe(
-    "The AI endpoint took too long to answer.",
-  );
-  const retryButton = container.querySelector<HTMLButtonElement>(
-    "button[aria-label='Try this follow-up again']",
-  )!;
-  await act(async () => retryButton.click());
-  expect(retry).toHaveBeenCalledOnce();
-  // "Search for this instead" runs the follow-up as a new search with AI.
-  const links = [...container.querySelectorAll("a")].filter(
-    (a) => a.textContent === "Search for this instead",
-  );
-  expect(links.map((a) => a.getAttribute("href"))).toEqual(["/search?q=First+follow-up%3F&ai=1"]);
 });
 
 test("changed sources are cited against the turn's own list", async () => {
