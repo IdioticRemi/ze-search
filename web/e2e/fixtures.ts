@@ -87,13 +87,26 @@ export const test = base.extend<Fixtures>({
 
   external: async ({ context }, use) => {
     const seen: string[] = [];
-    await context.route("**/*", (route) => {
-      const u = new URL(route.request().url());
-      if (loopback.has(u.hostname) || loopback.has(u.host.replace(/:\d+$/, ""))) {
-        return route.continue();
+    const isLoopback = (url: string) => loopback.has(new URL(url).hostname);
+    await context.route("**/*", async (route) => {
+      const req = route.request();
+      if (!isLoopback(req.url())) {
+        seen.push(req.url());
+        return route.abort("blockedbyclient");
       }
-      seen.push(u.href);
-      return route.abort("blockedbyclient");
+      if (!req.isNavigationRequest()) return route.continue();
+      // Playwright follows redirects without routing them again, so a server
+      // redirect (e.g. a bang) would reach the internet: stop at the 3xx.
+      const res = await route.fetch({ maxRedirects: 0 });
+      const location = res.headers()["location"];
+      if (res.status() >= 300 && res.status() < 400 && location) {
+        const target = new URL(location, req.url()).href;
+        if (!isLoopback(target)) {
+          seen.push(target);
+          return route.fulfill({ status: 200, contentType: "text/html", body: "" });
+        }
+      }
+      return route.fulfill({ response: res });
     });
     await use(seen);
     expect(seen, "the browser contacted a third party").toEqual([]);
