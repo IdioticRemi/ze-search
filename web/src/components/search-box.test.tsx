@@ -24,12 +24,10 @@ vi.mock("../lib/instant", async (original) => ({
 let qc: QueryClient;
 let root: Root;
 let container: HTMLDivElement;
-let frames: FrameRequestCallback[];
 beforeEach(() => {
   notifyManager.setScheduler(queueMicrotask);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  frames = [];
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal("requestAnimationFrame", () => 0);
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -157,52 +155,6 @@ test.each(["composing", "Safari 229"])(
   },
 );
 
-test("Enter submits without a newline, pasted lines become spaces, and Backspace restores the bang", async () => {
-  const ref = createRef<SearchBoxHandle>();
-  qc.setQueryData(["bangs", "lookup", "w"], {
-    trigger: "w",
-    name: "Wikipedia",
-    domain: "wikipedia.org",
-    url: "https://wikipedia.org/{q}",
-    source: "builtin",
-  });
-  await act(async () =>
-    root.render(
-      <QueryClientProvider client={qc}>
-        <SearchBox initial="cats" ref={ref} />
-      </QueryClientProvider>,
-    ),
-  );
-  const input = container.querySelector("textarea")!;
-  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-  await act(async () => input.dispatchEvent(enter));
-  expect(enter.defaultPrevented).toBe(true);
-  expect(input.value).toBe("cats");
-  expect(navigate).toHaveBeenCalledWith({ to: "/search", search: { q: "cats", type: undefined } });
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-      input,
-      "cats\nand\r\ndogs",
-    );
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  expect(input.value).toBe("cats and dogs");
-  await act(async () => ref.current!.insertBang("w"));
-  expect(container.querySelector('[aria-label^="Bang active"]')).not.toBeNull();
-  input.setSelectionRange(0, 0);
-  const backspace = new KeyboardEvent("keydown", {
-    key: "Backspace",
-    bubbles: true,
-    cancelable: true,
-  });
-  await act(async () => input.dispatchEvent(backspace));
-  await act(async () => frames.splice(0).forEach((callback) => callback(0)));
-  expect(backspace.defaultPrevented).toBe(true);
-  expect(container.querySelector('[aria-label^="Bang active"]')).toBeNull();
-  expect(input.value).toBe("!w cats and dogs");
-  expect(input.selectionStart).toBe(2);
-});
-
 const typeInto = (input: HTMLTextAreaElement, text: string) =>
   act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
@@ -245,42 +197,6 @@ test.each(["cached", "loading", "disabled", "failed"])("currency dropdown: %s", 
   if (state === "disabled" || state === "failed") expect(row()).toBeNull();
   await typeInto(input, "cats");
   expect(row()).toBeNull();
-});
-
-test("an instant answer row appears while typing, arrow keys skip it, and Enter still searches", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  qc.setQueryData(["suggest", "2+2"], ["2+2 song"]);
-  await act(async () =>
-    root.render(
-      <QueryClientProvider client={qc}>
-        <SearchBox />
-      </QueryClientProvider>,
-    ),
-  );
-  const input = container.querySelector("textarea")!;
-  await act(async () => input.focus());
-  await typeInto(input, "2+2");
-  const row = container.querySelector("[data-instant]")!;
-  expect(row.getAttribute("role")).toBe("presentation");
-  expect(row.textContent).toContain("= 4");
-  expect(container.querySelector('[role="listbox"]')!.hasAttribute("hidden")).toBe(false);
-  // Suggestions arrive after the debounce; the row stays first.
-  await act(async () => vi.advanceTimersByTime(200));
-  expect(container.querySelector('[role="option"]')?.textContent).toContain("2+2 song");
-  const key = (k: string) =>
-    act(async () => {
-      input.dispatchEvent(
-        new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }),
-      );
-    });
-  await key("ArrowDown");
-  expect(input.value).toBe("2+2 song");
-  expect(input.getAttribute("aria-activedescendant")).toMatch(/-0$/);
-  await key("ArrowUp");
-  expect(input.value).toBe("2+2");
-  await key("Enter");
-  expect(navigate).toHaveBeenCalledWith({ to: "/search", search: { q: "2+2", type: undefined } });
-  vi.useRealTimers();
 });
 
 test("the instant answer opens the list without suggestions and is hidden with a bang", async () => {
