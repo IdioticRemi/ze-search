@@ -583,8 +583,21 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, b
 	}
 
 	out.Results = merge(lists)
+	// Cursors carry their page number; older cursors without one (0) never
+	// set PrevFirst.
+	page := 1
+	if r.Cursor != "" {
+		page, _ = strconv.Atoi(cursors[pageKey])
+	}
+	if len(next) > 0 && page > 0 {
+		next[pageKey] = strconv.Itoa(page + 1)
+	}
+	if len(prev) > 0 && page > 2 {
+		prev[pageKey] = strconv.Itoa(page - 1)
+	}
 	out.Next = encodeCursor(next)
 	out.Prev = encodeCursor(prev)
+	out.PrevFirst = len(prev) > 0 && page == 2
 	out.TookMs = s.now().Sub(start).Milliseconds()
 
 	var aiSafe *api.SearchResponse
@@ -832,7 +845,9 @@ func appendUnique(dst []string, src ...string) []string {
 }
 
 // Cursors are a base64url JSON map of provider instance ID → that
-// provider's own opaque cursor.
+// provider's own opaque cursor, plus the page number under pageKey.
+const pageKey = "page"
+
 func encodeCursor(m map[string]string) string {
 	if len(m) == 0 {
 		return ""

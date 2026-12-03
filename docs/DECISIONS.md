@@ -592,9 +592,10 @@ reading thousands of lines of mock setup.
 - **Go HTTP tests stay** for the route access matrix, auth isolation, CSRF,
   redaction and provider wire formats; a browser adds nothing there.
 - **Offline by construction.** The stub answers SearXNG, AI (`/v1`) and every
-  `internal/fetch` request (`ZE_FETCH_STUB`, loopback IP only), and the
-  browser guard fails a test on any non-loopback request. Dev stacks use the
-  same stub, so browsing `vp run dev` no longer fetches real favicons.
+  `internal/fetch` request plus the hosted providers' APIs (`ZE_FETCH_STUB`,
+  loopback IP only), and the browser guard fails a test on any non-loopback
+  request. Dev stacks use the same stub, so browsing `vp run dev` no longer
+  fetches real favicons or calls a paid API.
 - No retries, no pixel-diff gate (fonts differ between Windows and Linux),
   no Firefox/WebKit. Screenshots are review evidence (`vp run shots`), not
   assertions.

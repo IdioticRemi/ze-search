@@ -172,6 +172,50 @@ test("reloading an image viewer deep link reopens the same image", async ({ page
   });
 });
 
+test("images from a second provider, Brave, are credited in the viewer and under the grid", async ({
+  page,
+}) => {
+  const providers = page.getByRole("region", { name: "Providers" });
+  const grid = page.getByRole("list", { name: "Images" });
+  const viewer = page.getByRole("dialog");
+  const braveTitle = "Aurora over & Tromsø";
+  await given("a Brave Search provider serving Images next to my SearXNG", async () => {
+    await page.goto("/settings#providers");
+    await providers.getByRole("button", { name: "Add provider" }).click();
+    await providers.getByRole("radio", { name: /^Brave Search/ }).check();
+    await providers.getByLabel("Name").fill("Brave");
+    await providers.getByLabel("API key").fill("stub-key");
+    await providers.getByRole("checkbox", { name: "Images" }).check();
+    // Paid providers start as fallback-only; ask Brave on every search.
+    await providers.getByRole("switch", { name: /^Fallback only/ }).uncheck();
+    await providers.getByRole("button", { name: "Add provider" }).click();
+    await expect(providers.getByRole("switch", { name: "Enable Brave" })).toBeChecked();
+  });
+  await when("I search Images", async () => {
+    await page.goto("/search?q=red+panda&type=images");
+  });
+  await then("Brave's images join SearXNG's and the grid credits Brave", async () => {
+    await expect(grid.getByRole("link", { name: /Red Panda \(25193861686\)/ })).toBeVisible();
+    await expect(grid.getByRole("link", { name: new RegExp(braveTitle) })).toBeVisible();
+    await expect(page.getByText("Results include Brave Search.")).toBeVisible();
+  });
+  await when("I open a Brave image", async () => {
+    await grid.getByRole("link", { name: new RegExp(braveTitle) }).click();
+  });
+  await then("the viewer says it came via Brave Search", async () => {
+    await expect(viewer).toHaveAccessibleName(braveTitle);
+    await expect(viewer.getByText("via Brave Search")).toBeVisible();
+  });
+  await when("I move to an image from SearXNG", async () => {
+    await page.keyboard.press("Escape");
+    await grid.getByRole("link", { name: /Red Panda \(25193861686\)/ }).click();
+  });
+  await then("the viewer credits SearXNG's engine instead", async () => {
+    await expect(viewer).toHaveAccessibleName(/Red Panda \(25193861686\)/);
+    await expect(viewer.getByText(/^via /)).not.toHaveText(/Brave/);
+  });
+});
+
 test("news shows publisher and age above titles, filters by time, and finds other coverage", async ({
   page,
 }) => {
@@ -281,8 +325,11 @@ test("maps renders places, filters by Open at, and opens and closes the directio
     await page.getByLabel("Date").fill("2026-11-22");
     await page.getByRole("combobox", { name: "Hour" }).click();
     await page.getByRole("option", { name: "10" }).click();
-    await expect(page.getByRole("listbox")).toBeHidden();
-    await page.getByRole("combobox", { name: "Minute" }).click();
+    const minute = page.getByRole("combobox", { name: "Minute" });
+    await minute.click();
+    await expect(minute).toHaveAttribute("aria-expanded", "true");
+    // Straight from Hour: the closing Hour list must not expose its own "00".
+    expect(await page.getByRole("listbox").count()).toBe(1);
     await page.getByRole("option", { name: "00" }).click();
     await page.getByRole("button", { name: "Apply" }).click();
   });

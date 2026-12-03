@@ -54,7 +54,8 @@ type Config struct {
 	// wizard (the pre-wizard behaviour; ZE_AUTH must then be set).
 	SkipSetup bool
 	// FetchStub sends untrusted outbound fetches (favicons, images, pages,
-	// rates) to a loopback stub instead of the internet. Dev and e2e only.
+	// rates) and hosted provider APIs to a loopback stub instead of the
+	// internet. Dev and e2e only.
 	FetchStub *url.URL
 }
 

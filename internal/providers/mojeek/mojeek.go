@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/fetch"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/search/urlnorm"
 )
@@ -77,7 +78,11 @@ type Client struct {
 }
 
 func New(c Config, s Secrets) (*Client, error) {
-	return newWithBaseURL(defaultBaseURL, c, s)
+	cl, err := newWithBaseURL(defaultBaseURL, c, s)
+	if tr, ok := fetch.StubTransport(); ok && err == nil {
+		cl.http.Transport = tr
+	}
+	return cl, err
 }
 
 func newWithBaseURL(baseURL string, c Config, s Secrets) (*Client, error) {

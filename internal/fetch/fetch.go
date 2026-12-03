@@ -65,7 +65,7 @@ type Options struct {
 }
 
 func New(o Options) *Client {
-	if tr, ok := stubbed(); ok {
+	if tr, ok := StubTransport(); ok {
 		return newWithTransport(o, tr)
 	}
 	dialer := &net.Dialer{

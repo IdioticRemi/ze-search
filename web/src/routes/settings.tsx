@@ -510,6 +510,7 @@ function DomainsSection() {
         <button
           type="submit"
           disabled={add.isPending || !domain.trim()}
+          aria-label="Add site rule"
           className="h-10 pointer-coarse:min-h-11 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
         >
           Add

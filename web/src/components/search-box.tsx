@@ -295,6 +295,12 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
       e.preventDefault();
       removeChip(true);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (!open) {
+        // Suggestions only load while open, so reopen first (e.g. after Escape).
+        e.preventDefault();
+        setOpen(true);
+        return;
+      }
       if (n === 0) return;
       e.preventDefault();
       setOpen(true);
@@ -388,6 +394,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={active >= 0 && showList ? `${listId}-${active}` : undefined}
+          aria-describedby={showList && instant ? `${listId}-instant` : undefined}
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
@@ -450,8 +457,10 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
           className={`mb-1 h-px bg-line ${lg ? "mx-5" : "mx-3.5"}`}
         />
         {instant && (
-          // Not an option: arrow keys skip it and Enter still searches.
+          // Not an option: arrow keys skip it and Enter still searches. It
+          // describes the combobox so screen readers can read it on demand.
           <li
+            id={`${listId}-instant`}
             role="presentation"
             data-instant
             onMouseDown={(e) => e.preventDefault()}

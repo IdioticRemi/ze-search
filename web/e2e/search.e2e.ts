@@ -96,6 +96,13 @@ test("I can pick an autocomplete suggestion with the keyboard", async ({ page })
     await expect(page.getByRole("listbox", { name: "Suggestions" })).toBeHidden();
     await expect(box).toHaveValue("rust");
   });
+  await when("I press ArrowDown", async () => {
+    await page.keyboard.press("ArrowDown");
+  });
+  await then("the suggestions open again without changing what I typed", async () => {
+    await expect(page.getByRole("option", { name: "rust tutorial" })).toBeVisible();
+    await expect(box).toHaveValue("rust");
+  });
   await when("I type again, arrow down twice and press Enter", async () => {
     await box.fill("rus");
     await box.pressSequentially("t");
@@ -125,7 +132,8 @@ test("I can page forward to the next results and back", async ({ page }) => {
   await when("I follow Previous", async () => {
     await page.getByRole("link", { name: "Previous" }).click();
   });
-  await then("I am on the first page again", async () => {
+  await then("I am on the first page again, at its plain address", async () => {
+    await expect(page).toHaveURL(/\/search\?q=rust\+axum$/);
     await expect(page.getByRole("link", { name: "Next" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Previous" })).toHaveCount(0);
   });
@@ -267,6 +275,7 @@ test("calculator, unit and currency answers appear above the results straight aw
       const list = page.getByRole("listbox", { name: "Suggestions" });
       await box.fill("2+2");
       await expect(list.getByText("= 4")).toBeVisible();
+      await expect(box).toHaveAccessibleDescription("= 4");
       await expect(list.getByRole("option", { name: "2+2 tutorial" })).toBeVisible();
       await page.keyboard.press("ArrowDown");
       await expect(box).toHaveValue("2+2 tutorial");

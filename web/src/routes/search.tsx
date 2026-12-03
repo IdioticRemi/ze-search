@@ -789,6 +789,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                         lang={lang}
                         omit={omit}
                         prev={data.prev}
+                        prevFirst={data.prevFirst}
                         next={data.next}
                       />
                     )}
