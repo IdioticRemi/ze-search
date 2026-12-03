@@ -638,9 +638,8 @@ func TestPrevFirstMarksTheWayBackToPageOne(t *testing.T) {
 	back := at(p3.Prev)
 	// A cursor from before page numbers were recorded.
 	old := at(encodeCursor(map[string]string{"1": "2"}))
-	oldNext, _ := decodeCursor(old.Next)
-	if _, ok := oldNext[pageKey]; ok {
-		t.Errorf("old cursor's next got a page number: %v", oldNext)
+	if oldNext, err := decodeCursor(old.Next); err != nil || len(oldNext) != 1 || oldNext["1"] != "3" {
+		t.Errorf("old cursor's next = %v (%v), want only provider 1 at page 3", oldNext, err)
 	}
 	for _, tc := range []struct {
 		name      string

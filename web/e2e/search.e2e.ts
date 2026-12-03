@@ -96,6 +96,13 @@ test("I can pick an autocomplete suggestion with the keyboard", async ({ page })
     await expect(page.getByRole("listbox", { name: "Suggestions" })).toBeHidden();
     await expect(box).toHaveValue("rust");
   });
+  await when("I press ArrowUp or Shift+ArrowDown", async () => {
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Shift+ArrowDown");
+  });
+  await then("the list stays closed, so the keys still move the caret", async () => {
+    await expect(page.getByRole("listbox", { name: "Suggestions" })).toBeHidden();
+  });
   await when("I press ArrowDown", async () => {
     await page.keyboard.press("ArrowDown");
   });
