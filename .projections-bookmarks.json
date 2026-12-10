@@ -1,0 +1,104 @@
+{
+  "format": "projections.bookmarks",
+  "version": 0,
+  "bookmarks": [
+    {
+      "id": "workspace-dependencies-596055c5",
+      "title": "fix: theme dropdowns and stabilize AI answers",
+      "projectionId": "workspace-dependencies",
+      "before": "8d7c98ddabc8abdb60529ad01ab73fe14ed21573",
+      "after": "596055c5159fd72686e124609bcd3f11f88504dc"
+    },
+    {
+      "id": "workspace-dependencies-pr-79",
+      "title": "#79 test: prove user flows with real-browser journeys instead of mocked jsdom tests",
+      "projectionId": "workspace-dependencies",
+      "before": "8bda4ab869cba9892e6c3b450007d0770b80fc58",
+      "after": "ad652a541741f8556afa0ad81c7127615e6c9d0d"
+    },
+    {
+      "id": "workspace-dependencies-pr-62",
+      "title": "#62 feat(maps): send place directions to your phone with a locally generated QR code",
+      "projectionId": "workspace-dependencies",
+      "before": "81887bcb394f2fa313c245711459526e7246fe23",
+      "after": "1bf1d40c1d1bbee678da7e2e4392c1a025766091"
+    },
+    {
+      "id": "go-dependencies-pr-39",
+      "title": "#39 feat(ai): go deeper by reading the top result pages",
+      "projectionId": "go-dependencies",
+      "before": "f8b3b46a8c34f01a5681cd2c5a0dc28dd6dc9e55",
+      "after": "2bbfc070f287d72801fbea755a40024b5c55398c"
+    },
+    {
+      "id": "go-dependencies-pr-76",
+      "title": "#76 feat(dev): make the safe local run the easy one for parallel agents",
+      "projectionId": "go-dependencies",
+      "before": "8c25d7dfe4c2929c55d592c54f609999f66f32d3",
+      "after": "d3af9d479d3f94aaf73322f56a78a12dfdf6eed2"
+    },
+    {
+      "id": "go-dependencies-672571a2",
+      "title": "feat: publish container image to GHCR",
+      "projectionId": "go-dependencies",
+      "before": "9dbf7c4c20cb1565079d54d2c9e8158d7d364a10",
+      "after": "672571a23cb41579a7bb27cf59505140034e6af6"
+    },
+    {
+      "id": "github-actions-jobs-ci-672571a2",
+      "title": "feat: publish container image to GHCR",
+      "projectionId": "github-actions-jobs-ci",
+      "before": "9dbf7c4c20cb1565079d54d2c9e8158d7d364a10",
+      "after": "672571a23cb41579a7bb27cf59505140034e6af6"
+    },
+    {
+      "id": "github-actions-jobs-ci-pr-79",
+      "title": "#79 test: prove user flows with real-browser journeys instead of mocked jsdom tests",
+      "projectionId": "github-actions-jobs-ci",
+      "before": "8bda4ab869cba9892e6c3b450007d0770b80fc58",
+      "after": "ad652a541741f8556afa0ad81c7127615e6c9d0d"
+    },
+    {
+      "id": "github-actions-jobs-ci-06bfd228",
+      "title": "fix: actionable error for unwritable data dir; real version strings",
+      "projectionId": "github-actions-jobs-ci",
+      "before": "4387ef97d5a0c93d3c976e761c9a664c68c4941e",
+      "after": "06bfd2280b1ba974cd847b666d05d655b84de115"
+    },
+    {
+      "id": "route-surfaces-pr-75",
+      "title": "#75 first-run onboarding wizard",
+      "projectionId": "route-surfaces",
+      "before": "a56ef2269bdc041e059ad0438cb2b6c827400888",
+      "after": "8c25d7dfe4c2929c55d592c54f609999f66f32d3"
+    },
+    {
+      "id": "provider-registry-pr-74",
+      "title": "#74 Brave serves more verticals",
+      "projectionId": "provider-registry",
+      "before": "399122e56bf57e5dcabc6c2abd1b632b6db5ec27",
+      "after": "a56ef2269bdc041e059ad0438cb2b6c827400888"
+    },
+    {
+      "id": "provider-registry-pr-36",
+      "title": "#36 video search",
+      "projectionId": "provider-registry",
+      "before": "41e4e6d5e0c3d2527e329e7a75047cccb2d6202f",
+      "after": "3ce08133619ebf419a276ab068a07f9282fab095"
+    },
+    {
+      "id": "egress-map-1611b152",
+      "title": "AI answers from OpenAI-compatible APIs",
+      "projectionId": "egress-map",
+      "before": "06bfd2280b1ba974cd847b666d05d655b84de115",
+      "after": "1611b152c485ed013b9cbf091885de2b3620e001"
+    },
+    {
+      "id": "egress-map-pr-3",
+      "title": "#3 image search",
+      "projectionId": "egress-map",
+      "before": "432ff2b27e4fd82df6369dc912510b83f8c8700b",
+      "after": "0e2031705d5b64fd206bf88a7fd11d11b2b424ea"
+    }
+  ]
+}

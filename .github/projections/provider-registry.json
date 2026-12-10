@@ -1,0 +1,18 @@
+{
+  "id": "provider-registry",
+  "title": "Provider registry",
+  "description": "The provider types that packages under internal/providers register with provider.Register, the search verticals each serves, and the optional interfaces (Suggester, Tester, Policy) its client implements.",
+  "extractor": {
+    "sources": [".github/projections/provider-registry/extract.mjs", ".github/projections/lib/go-source.mjs"],
+    "access": "files",
+    "command": ["node", ".github/projections/provider-registry/extract.mjs"]
+  },
+  "execution": {
+    "scope": ["go.mod", "go.sum", "internal"],
+    "timeoutMs": 180000,
+    "environment": ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "GOPATH", "GOMODCACHE", "GOCACHE", "GOROOT"],
+    "determinism": "environmental"
+  },
+  "relevance": ["internal/provider/**", "internal/providers/**", "internal/api/**"],
+  "renderer": "graph"
+}
