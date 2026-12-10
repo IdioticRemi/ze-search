@@ -53,6 +53,34 @@ jobs:
       - name: Build binary with embedded UI
         run: vp run build
 
+  projections:
+    # Extracts .github/projections (route surfaces, provider registry, egress
+    # map, dependencies, CI graph) for this commit, uploads them as the
+    # `projections` artifact, and on PRs keeps one comment with snapshots.
+    # Runs the PR's extractors (`trust`), like `check` runs its tests; the
+    # checkout keeps no token, and fork PRs only get a read-only one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # snapshots on the projections-snapshots branch
+      pull-requests: write # the PR comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Go modules for the provider-registry probe (it runs offline)
+        run: go mod download
+      - uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
+        with:
+          version: v0.4.0
+          trust: true
+          comment: true
+          snapshots: route-surfaces, provider-registry, egress-map
+          snapshots-branch: projections-snapshots
+
   docker:
     # Builds the image once, smoke-tests it, and (on main / version tags only)
     # pushes exactly the image that was tested, after `check` has passed.
