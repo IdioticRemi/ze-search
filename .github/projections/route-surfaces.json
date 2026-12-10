@@ -1,0 +1,16 @@
+{
+  "id": "route-surfaces",
+  "title": "Route surfaces",
+  "description": "Every HTTP route ze-search registers, under the require* wrapper that guards it: public, session bootstrap, profile, management, first-run setup, or ZE_AUTH=none only.",
+  "extractor": {
+    "sources": [".github/projections/route-surfaces/extract.mjs", ".github/projections/lib/go-source.mjs"],
+    "access": "files",
+    "command": ["node", ".github/projections/route-surfaces/extract.mjs"]
+  },
+  "execution": {
+    "scope": ["internal/server", "internal/imgproxy/imgproxy.go"],
+    "determinism": "pure"
+  },
+  "relevance": ["internal/server/*.go", "internal/imgproxy/imgproxy.go"],
+  "renderer": "graph"
+}

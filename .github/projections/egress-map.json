@@ -1,0 +1,16 @@
+{
+  "id": "egress-map",
+  "title": "Egress map",
+  "description": "Which packages make the server talk to the outside world: through the SSRF-hardened internal/fetch for untrusted URLs, or their own HTTP client for provider APIs, the operator's AI endpoint and the local healthcheck.",
+  "extractor": {
+    "sources": [".github/projections/egress-map/extract.mjs", ".github/projections/lib/go-source.mjs"],
+    "access": "files",
+    "command": ["node", ".github/projections/egress-map/extract.mjs"]
+  },
+  "execution": {
+    "scope": ["go.mod", "internal", "cmd"],
+    "determinism": "pure"
+  },
+  "relevance": ["internal/**/*.go", "cmd/**/*.go"],
+  "renderer": "graph"
+}
