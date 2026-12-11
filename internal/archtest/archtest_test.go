@@ -126,8 +126,9 @@ func TestNoQueryStringsInLogs(t *testing.T) {
 						t.Errorf("%s: logs %s; never log URLs or query strings (they contain search terms)",
 							gf.fset.Position(s.Pos()), s.Sel.Name)
 					}
-					if s.Sel.Name == "SecretKey" || s.Sel.Name == "LegacySecretKey" || s.Sel.Name == "AccountKey" || s.Sel.Name == "OwnerClaimToken" || s.Sel.Name == "SessionToken" {
-						t.Errorf("%s: logs %s; never log credentials, keys or tokens",
+					if s.Sel.Name == "SecretKey" || s.Sel.Name == "LegacySecretKey" || s.Sel.Name == "AccountKey" || s.Sel.Name == "OwnerClaimToken" || s.Sel.Name == "SessionToken" ||
+						s.Sel.Name == "APIKey" || s.Sel.Name == "Secrets" || s.Sel.Name == "ManagementKey" || s.Sel.Name == "Prompt" || s.Sel.Name == "Answer" || s.Sel.Name == "Messages" {
+						t.Errorf("%s: logs %s; never log credentials, keys, tokens, or AI prompts/answers",
 							gf.fset.Position(s.Pos()), s.Sel.Name)
 					}
 					return true
@@ -324,4 +325,381 @@ func hasAnyPrefix(s string, prefixes []string) bool {
 		}
 	}
 	return false
+}
+
+// Invariant: Go tests synchronize with channels, never time.Sleep.
+func TestNoTimeSleepInTests(t *testing.T) {
+	root := repoRoot(t)
+	for _, top := range []string{"cmd", "internal", "tools"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			fset := token.NewFileSet()
+			f, perr := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+			if perr != nil {
+				t.Fatalf("parse %s: %v", path, perr)
+			}
+			timeName := importName(f, "time")
+			if timeName == "" {
+				return nil
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == timeName && sel.Sel.Name == "Sleep" {
+					t.Errorf("%s: calls time.Sleep in a test; synchronize with channels instead", fset.Position(sel.Pos()))
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Invariant: internal/api holds pure JSON wire types with no behaviour, and
+// response structs never return plaintext secrets (write-only inputs only).
+func TestAPITypesPureAndNoSecretFields(t *testing.T) {
+	root := repoRoot(t)
+	forbidden := map[string]bool{
+		"Secrets": true, "APIKey": true, "SecretKey": true,
+		"Password": true, "ManagementKey": true, "Token": true,
+	}
+	err := filepath.WalkDir(filepath.Join(root, "internal", "api"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		fset := token.NewFileSet()
+		f, perr := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if perr != nil {
+			t.Fatalf("parse %s: %v", path, perr)
+		}
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				t.Errorf("%s: function/method %s in internal/api; keep wire types free of behaviour", fset.Position(fn.Pos()), fn.Name.Name)
+			}
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok {
+					continue
+				}
+				st, ok := ts.Type.(*ast.StructType)
+				if !ok {
+					continue
+				}
+				name := ts.Name.Name
+				if strings.HasSuffix(name, "Input") || strings.HasSuffix(name, "Request") || name == "IssuedKeyResponse" {
+					continue
+				}
+				for _, field := range st.Fields.List {
+					for _, id := range field.Names {
+						if forbidden[id.Name] {
+							t.Errorf("%s: response struct %s exposes secret field %s; use HasSecrets/HasAPIKey instead",
+								fset.Position(id.Pos()), name, id.Name)
+						}
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Invariant: every non-SPA route prefix registered on the Go server has a dev
+// proxy entry in web/vite.config.ts so `vp run dev` matches production routing.
+func TestViteDevProxyCoversServerPrefixes(t *testing.T) {
+	root := repoRoot(t)
+	viteCfg := readFile(t, filepath.Join(root, "web", "vite.config.ts"))
+	proxyBlockIdx := strings.Index(viteCfg, "proxy:")
+	if proxyBlockIdx < 0 {
+		t.Fatal("web/vite.config.ts missing server.proxy block")
+	}
+	proxyBlock := viteCfg[proxyBlockIdx:]
+	proxyKeyRe := regexp.MustCompile(`"(/[^"]+)":`)
+	proxied := map[string]bool{}
+	for _, m := range proxyKeyRe.FindAllStringSubmatch(proxyBlock, -1) {
+		proxied[m[1]] = true
+	}
+
+	// SPA shells served directly by Vite in dev do not need backend proxies.
+	spaShells := map[string]bool{
+		"/": true, "/access": true, "/invite": true, "/claim": true,
+		"/recover": true, "/manage": true, "/setup": true,
+	}
+	routeRe := regexp.MustCompile(`HandleFunc\("([^"]+)"\s*,`)
+	for _, rel := range []string{"internal/server/server.go", "internal/server/setup.go"} {
+		src := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, m := range routeRe.FindAllStringSubmatch(src, -1) {
+			pat := m[1]
+			if _, after, ok := strings.Cut(pat, " "); ok {
+				pat = after
+			}
+			if pat == "" || spaShells[pat] {
+				continue
+			}
+			covered := false
+			for prefix := range proxied {
+				if pat == prefix || strings.HasPrefix(pat, prefix+"/") || strings.HasPrefix(pat, prefix+"{") {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				t.Errorf("%s registers %q with no matching server.proxy prefix in web/vite.config.ts", rel, pat)
+			}
+		}
+	}
+	if !proxied["/img"] {
+		t.Errorf("web/vite.config.ts missing server.proxy entry for /img")
+	}
+}
+
+var (
+	tailwindPaletteColorRe = regexp.MustCompile(`\b(?:bg|text|border|ring|fill|stroke|from|via|to|outline|decoration|accent|caret|divide|placeholder)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-[0-9]{2,3}\b`)
+	rawColorLiteralRe      = regexp.MustCompile(`(?i)(?:["'\x60][^"'\x60]*#[0-9a-f]{3,8}\b[^"'\x60]*["'\x60]|\brgba?\s*\(|\bhsla?\s*\()`)
+)
+
+func findUntokenizedColor(src string) string {
+	if m := tailwindPaletteColorRe.FindString(src); m != "" {
+		return m
+	}
+	for _, line := range strings.Split(src, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
+			continue
+		}
+		if m := rawColorLiteralRe.FindString(line); m != "" {
+			// Ignore URL hash fragments like "/access#k=" or "#0" inside links/selectors.
+			if strings.Contains(m, "://") || strings.Contains(m, "/#") || strings.Contains(m, "#k=") || strings.Contains(m, "#t=") {
+				continue
+			}
+			return m
+		}
+	}
+	return ""
+}
+
+// Invariant: UI components use design tokens from web/src/index.css, not
+// Tailwind default palette classes or raw color literals.
+func TestNoUntokenizedColorsInWeb(t *testing.T) {
+	root := repoRoot(t)
+	// device.ts writes <meta name="theme-color"> hex values matching index.css.
+	allowRaw := map[string]bool{"web/src/lib/device.ts": true}
+	err := filepath.WalkDir(filepath.Join(root, "web", "src"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel := relSlash(root, path)
+		if strings.HasPrefix(rel, "web/src/gen/") || strings.HasSuffix(rel, ".test.ts") || strings.HasSuffix(rel, ".test.tsx") {
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".ts") && !strings.HasSuffix(rel, ".tsx") {
+			return nil
+		}
+		if allowRaw[rel] {
+			return nil
+		}
+		if bad := findUntokenizedColor(readFile(t, path)); bad != "" {
+			t.Errorf("%s uses untokenized color %q; use a semantic token from web/src/index.css", rel, bad)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUntokenizedColorDetection(t *testing.T) {
+	tests := []struct {
+		src     string
+		wantBad bool
+	}{
+		{`<div className="bg-surface text-fg border-line text-accent" />`, false},
+		{`<div className="bg-red-500 text-fg" />`, true},
+		{`<span className="text-gray-400" />`, true},
+		{`<div style={{ color: "#ff0000" }} />`, true},
+		{`<div style={{ background: "rgba(0,0,0,0.5)" }} />`, true},
+		{`// comment mentioning #123456`, false},
+	}
+	for _, tt := range tests {
+		got := findUntokenizedColor(tt.src) != ""
+		if got != tt.wantBad {
+			t.Errorf("findUntokenizedColor(%q) = %v, want %v", tt.src, got, tt.wantBad)
+		}
+	}
+}
+
+// Invariant: SQLite migrations are strictly sequential 00001..0000N goose files.
+func TestMigrationsSequentialAndWellFormed(t *testing.T) {
+	root := repoRoot(t)
+	dir := filepath.Join(root, "internal", "store", "migrations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`^(\d{5})_[a-z0-9_]+\.sql$`)
+	var nums []int
+	for _, e := range entries {
+		if e.IsDir() {
+			t.Errorf("unexpected subdirectory in migrations: %s", e.Name())
+			continue
+		}
+		m := re.FindStringSubmatch(e.Name())
+		if m == nil {
+			t.Errorf("migration %q does not match NNNNN_name.sql", e.Name())
+			continue
+		}
+		n, _ := strconv.Atoi(m[1])
+		nums = append(nums, n)
+		content := readFile(t, filepath.Join(dir, e.Name()))
+		if !strings.Contains(content, "-- +goose Up") {
+			t.Errorf("migration %q missing -- +goose Up directive", e.Name())
+		}
+	}
+	for i, n := range nums {
+		if n != i+1 {
+			t.Errorf("migration sequence broken at index %d: got %05d, want %05d", i, n, i+1)
+		}
+	}
+}
+
+var mdLinkRe = regexp.MustCompile(`!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+
+// Invariant: no tracked plan/archive/scratch folders, no orphaned docs or
+// unreferenced committed screenshots, no broken local markdown links, and no
+// duplicated skill trees across .agents/ and .claude/.
+func TestNoTrackedPlansArchivesOrOrphanDocs(t *testing.T) {
+	root := repoRoot(t)
+	skipDirs := map[string]bool{
+		".git": true, "node_modules": true, "bin": true, "test-results": true,
+		".design": true, ".t3": true, ".vite-hooks": true,
+	}
+	bannedDirs := map[string]bool{
+		"plan": true, "plans": true, "archive": true, "archives": true,
+		"scratch": true, "notes": true, "pr-screenshots": true,
+	}
+	bannedFileRe := regexp.MustCompile(`(?i)^(?:plan|todo|notes)\.md$|(?:^|[-_])plan\.md$|^plan[-_].*\.md$`)
+	imgExts := map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true}
+
+	var docFiles []string
+	var docImages []string
+	mdFiles := map[string]string{}
+	agentSkills := map[string]bool{}
+	claudeSkills := map[string]bool{}
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == root {
+			return nil
+		}
+		rel := relSlash(root, path)
+		if d.IsDir() {
+			if skipDirs[d.Name()] || rel == "internal/webui/dist" {
+				return filepath.SkipDir
+			}
+			if bannedDirs[strings.ToLower(d.Name())] {
+				t.Errorf("tracked plan/archive directory %q is forbidden (keep plans out of git; git history is the archive)", rel)
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if bannedFileRe.MatchString(d.Name()) {
+			t.Errorf("tracked plan/scratch file %q is forbidden", rel)
+		}
+		if strings.HasPrefix(rel, ".agents/") {
+			agentSkills[strings.TrimPrefix(rel, ".agents/")] = true
+		}
+		if strings.HasPrefix(rel, ".claude/") {
+			claudeSkills[strings.TrimPrefix(rel, ".claude/")] = true
+		}
+		ext := strings.ToLower(filepath.Ext(rel))
+		if ext == ".md" {
+			mdFiles[rel] = readFile(t, path)
+			if strings.HasPrefix(rel, "docs/") {
+				docFiles = append(docFiles, rel)
+			}
+		}
+		if imgExts[ext] && (strings.HasPrefix(rel, "docs/") || !strings.Contains(rel, "/")) {
+			docImages = append(docImages, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for sub := range agentSkills {
+		if claudeSkills[sub] {
+			t.Errorf("duplicate agent skill file in both .agents/%s and .claude/%s", sub, sub)
+		}
+	}
+
+	// Verify all relative markdown links resolve and record referenced files.
+	referenced := map[string]bool{}
+	linkedFromEntry := map[string]bool{}
+	for mdRel, content := range mdFiles {
+		baseDir := filepath.Dir(filepath.FromSlash(mdRel))
+		for _, m := range mdLinkRe.FindAllStringSubmatch(content, -1) {
+			rawTarget := m[1]
+			if strings.HasPrefix(rawTarget, "http://") || strings.HasPrefix(rawTarget, "https://") ||
+				strings.HasPrefix(rawTarget, "mailto:") || strings.HasPrefix(rawTarget, "#") {
+				continue
+			}
+			targetPath, _, _ := strings.Cut(rawTarget, "#")
+			if targetPath == "" {
+				continue
+			}
+			resolved := filepath.Clean(filepath.Join(root, baseDir, filepath.FromSlash(targetPath)))
+			if _, statErr := os.Stat(resolved); statErr != nil {
+				t.Errorf("%s links to missing path %q", mdRel, rawTarget)
+				continue
+			}
+			resRel := relSlash(root, resolved)
+			referenced[resRel] = true
+			if mdRel == "AGENTS.md" || mdRel == "README.md" {
+				linkedFromEntry[resRel] = true
+			}
+		}
+	}
+
+	for _, doc := range docFiles {
+		if !linkedFromEntry[doc] {
+			t.Errorf("unlinked doc %q: link it from AGENTS.md or README.md, or delete it", doc)
+		}
+	}
+	for _, img := range docImages {
+		if !referenced[img] {
+			t.Errorf("unreferenced image %q: never commit PR-only or orphaned screenshots", img)
+		}
+	}
+}
+
+// Invariant: running `vp fmt` from the repository root must never reformat
+// generated TS bindings, Go testdata fixtures, projections, or markdown docs.
+func TestRootViteFmtProtectsNonWebFiles(t *testing.T) {
+	root := repoRoot(t)
+	cfg := readFile(t, filepath.Join(root, "vite.config.ts"))
+	for _, pat := range []string{`"web/src/gen/**"`, `"internal/**"`, `".github/**"`, `"docs/**"`, `"*.md"`} {
+		if !strings.Contains(cfg, pat) {
+			t.Errorf("root vite.config.ts fmt.ignorePatterns must include %s", pat)
+		}
+	}
 }
