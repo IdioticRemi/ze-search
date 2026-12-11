@@ -65,8 +65,8 @@ func New(get Getter) *Reader {
 }
 
 // NewDefault reads pages through the hardened fetcher. It sends the
-// server's usual honest user agent; robots.txt is not consulted (see
-// docs/DECISIONS.md).
+// server's usual honest user agent; robots.txt is not consulted because this
+// is a single user-initiated fetch of pages the user is about to open, not a crawl.
 func NewDefault() *Reader {
 	return New(fetch.New(fetch.Options{
 		Timeout:      pageTimeout,

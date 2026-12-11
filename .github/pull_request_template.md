@@ -4,7 +4,7 @@
 
 ## Change
 
-<!-- What you changed and why this approach. Link docs/DECISIONS.md if you added an entry. -->
+<!-- What you changed and why this approach. -->
 
 ## Verification
 

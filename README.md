@@ -111,16 +111,12 @@ vp run check    # codegen drift, gofmt, vet, staticcheck, Go tests, web fmt/lint
 vp run build    # codegen → web build → bin/ze-search (frontend embedded)
 ```
 
-Read **[AGENTS.md](AGENTS.md)** before contributing—especially rule 5: develop against `vp run dev`, never the maintainer's live instance.
+Read **[AGENTS.md](AGENTS.md)** before contributing—develop against `vp run dev`, never the maintainer's live instance.
 
 ### Project docs
 
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — install, configuration, multi-user operations, backup/restore, and upgrades
-- [AGENTS.md](AGENTS.md) — contributor conventions, invariants, and checklists
-- [docs/VISION.md](docs/VISION.md) — goals, roadmap, and non-goals
-- [docs/DESIGN.md](docs/DESIGN.md) — UI design philosophy and tokens
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system architecture and request flows
-- [docs/DECISIONS.md](docs/DECISIONS.md) — architectural decision log
+- [AGENTS.md](AGENTS.md) — host safety rules and verification commands
 
 ## Credits and licences
 

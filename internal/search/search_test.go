@@ -24,6 +24,7 @@ type stubProvider struct {
 	next    string
 	calls   atomic.Int32
 	started chan struct{} // closed on first call, if set
+	entered chan struct{} // sent to on each call, if set
 	gate    chan struct{} // if set, Search blocks until closed
 	mu      sync.Mutex
 	seen    []provider.Query
@@ -44,6 +45,9 @@ func (s *stubProvider) Search(ctx context.Context, q provider.Query) (*provider.
 	s.mu.Unlock()
 	if s.calls.Add(1) == 1 && s.started != nil {
 		close(s.started)
+	}
+	if s.entered != nil {
+		s.entered <- struct{}{}
 	}
 	if s.gate != nil {
 		<-s.gate
@@ -703,6 +707,7 @@ func TestLanguageCacheAndSingleflightIsolation(t *testing.T) {
 	// Concurrent in-flight searches with distinct languages must not coalesce together.
 	concurrent := &stubProvider{
 		results: []api.Result{res("1", "a.com", "x")},
+		entered: make(chan struct{}, 2),
 		gate:    make(chan struct{}),
 	}
 	s2 := NewService([]provider.Instance{{ID: 1, Name: "p", Provider: concurrent}})
@@ -715,9 +720,8 @@ func TestLanguageCacheAndSingleflightIsolation(t *testing.T) {
 			errs <- err
 		}()
 	}
-	for concurrent.calls.Load() < 2 {
-		time.Sleep(time.Millisecond)
-	}
+	<-concurrent.entered
+	<-concurrent.entered
 	close(concurrent.gate)
 	for range 4 {
 		if err := <-errs; err != nil {

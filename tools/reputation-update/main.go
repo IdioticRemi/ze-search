@@ -137,7 +137,7 @@ var (
 // rspTag maps an RSP status to a tag: only "generally reliable" and
 // "deprecated"/"blacklisted" carry a tag. "Generally unreliable" also covers
 // user-generated sites such as YouTube, Reddit and Wikipedia itself, so it is
-// deliberately left untagged (see docs/DECISIONS.md).
+// deliberately left untagged so "hide unreliable" does not drop them.
 func rspTag(status string) api.DomainTag {
 	switch status {
 	case "gr":
