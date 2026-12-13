@@ -265,6 +265,9 @@ test("a bang becomes a chip I can remove, and the home shortcuts add one", async
     await expect.poll(() => external).toHaveLength(1);
     expect(external[0]).toMatch(/^https:\/\/github\.com\/search\?.*q=axum/);
     external.length = 0;
+    // The guard records the redirect before the blocked page commits; let it
+    // land so the next goto isn't interrupted by it.
+    await page.waitForURL(/\/search\?/);
   });
   await when("I remove the chip by clicking it", async () => {
     await page.goto("/");
