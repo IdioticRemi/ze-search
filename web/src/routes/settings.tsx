@@ -565,6 +565,13 @@ function DomainsSection() {
       id="domains"
       title="Site rules"
       description="Pin, raise, lower or block sites. Rules apply to a site and its subdomains, within each page of results."
+      status={
+        change.isPending || add.isPending || remove.isPending
+          ? "Saving…"
+          : change.isSuccess || add.isSuccess || remove.isSuccess
+            ? "Saved"
+            : null
+      }
     >
       <form onSubmit={onSubmit} className="flex flex-wrap gap-2 py-4">
         <label htmlFor="block-domain" className="sr-only">
@@ -588,6 +595,7 @@ function DomainsSection() {
         />
         <Select
           label="Action for new site rule"
+          triggerClassName="min-h-10"
           value={action}
           onChange={setAction}
           items={RULE_ACTIONS}
@@ -600,17 +608,16 @@ function DomainsSection() {
         >
           Add
         </button>
+        {add.isError ? (
+          <p id="block-domain-err" className="basis-full text-sm text-danger">
+            {add.error instanceof ApiError ? add.error.message : "Couldn't add this domain."}
+          </p>
+        ) : !isPending && rules.length === 0 ? (
+          <p className="basis-full text-sm text-muted">
+            No site rules yet. You can also add one from a result’s ⋯ menu.
+          </p>
+        ) : null}
       </form>
-      {add.isError && (
-        <p id="block-domain-err" className="-mt-2 pb-3 text-sm text-danger">
-          {add.error instanceof ApiError ? add.error.message : "Couldn't add this domain."}
-        </p>
-      )}
-      {!isPending && rules.length === 0 && (
-        <p className="py-4 text-sm text-muted">
-          No site rules yet. Use the ⋯ menu on any result to add one.
-        </p>
-      )}
       {remove.isError && (
         <p role="alert" className="py-3 text-sm text-danger">
           Couldn't remove this rule.
@@ -621,13 +628,6 @@ function DomainsSection() {
           Couldn't save this rule.
         </p>
       )}
-      <p role="status" className="text-sm text-muted">
-        {change.isPending || add.isPending || remove.isPending
-          ? "Saving…"
-          : change.isSuccess || add.isSuccess || remove.isSuccess
-            ? "Saved"
-            : ""}
-      </p>
       {[...rules]
         .sort(
           (a, b) =>

@@ -146,12 +146,25 @@ test("Settings adds a site rule and a site tag, each with its own Add button", a
   const github = page.getByRole("article").filter({ has: result(page, repoTitle) });
   await given("Site rules in Settings", async () => {
     await page.goto("/settings#domains");
+    await expect(siteRules(page).getByText(/No site rules yet/)).toBeVisible();
+    for (const label of ["Site domain", "Site to tag"]) {
+      const input = siteRules(page).getByLabel(label, { exact: true });
+      const { height, buttons } = await input.evaluate((field: HTMLInputElement) => ({
+        height: field.offsetHeight,
+        buttons: Array.from(
+          field.form!.querySelectorAll("button"),
+          (button) => button.offsetHeight,
+        ),
+      }));
+      expect(buttons).toEqual([height, height]);
+    }
   });
   await when("I block docs.rs from the site rules form", async () => {
     await siteRules(page).getByLabel("Site domain").fill("docs.rs");
     await siteRules(page).getByRole("button", { name: "Add site rule" }).click();
   });
   await then("the rule is listed", async () => {
+    await expect(siteRules(page).getByText(/No site rules yet/)).toHaveCount(0);
     await expect(siteRules(page).getByRole("combobox", { name: "Action for docs.rs" })).toHaveText(
       "Block",
     );
