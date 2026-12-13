@@ -74,7 +74,7 @@ export function SwitchButton({
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:-inset-x-0.5 pointer-coarse:before:-inset-y-2.5 ${checked ? "bg-link" : "bg-muted"} ${className}`}
+      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:-inset-x-0.5 pointer-coarse:before:-inset-y-2.5 ${checked ? "bg-control" : "bg-muted"} ${className}`}
     >
       <span
         aria-hidden

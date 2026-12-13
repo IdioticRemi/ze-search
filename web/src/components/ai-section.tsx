@@ -320,7 +320,7 @@ function AIForm({
         <button
           type="submit"
           disabled={!dirty || save.isPending}
-          className="inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-50"
+          className="inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg bg-action px-3.5 text-sm font-medium text-on-action disabled:opacity-50"
         >
           {save.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
           Save

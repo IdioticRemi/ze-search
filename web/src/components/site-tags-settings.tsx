@@ -188,7 +188,7 @@ export function SiteTagsSettings() {
           type="submit"
           disabled={!domain.trim() || save.isPending || !query.data}
           aria-label="Add tagged site"
-          className="h-10 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+          className="h-10 rounded-xl bg-action px-4 text-sm font-medium text-on-action disabled:opacity-50 pointer-coarse:min-h-11"
         >
           Add
         </button>

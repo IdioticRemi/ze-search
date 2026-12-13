@@ -393,6 +393,32 @@ test("I can hide a search tab on this device and bring it back", async ({ page }
   });
 });
 
+test("settings accents update immediately and persist across themes and reloads", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const picker = page.getByRole("radiogroup", { name: "Accent color" });
+  const theme = page.getByRole("radiogroup", { name: "Theme" });
+  const active = page.locator('nav [aria-current="location"]');
+  const toggle = page
+    .getByRole("region", { name: "Appearance" })
+    .getByRole("switch", { name: "Images", exact: true });
+  await expect(picker.getByRole("radio", { name: /vermilion/i })).toBeChecked();
+  await theme.getByText("Dark", { exact: true }).click();
+  await expect(toggle).toHaveCSS("background-color", "rgb(255, 128, 105)");
+  await picker.getByText(/^ember$/i).click();
+  await expect(toggle).toHaveCSS("background-color", "rgb(255, 158, 89)");
+  await expect(active).toHaveCSS("color", "rgb(255, 158, 89)");
+  await page.keyboard.press("ArrowRight");
+  await expect(picker.getByRole("radio", { name: /coral/i })).toBeChecked();
+  await theme.getByText("Light", { exact: true }).click();
+  await page.reload();
+  await expect(picker.getByRole("radio", { name: /coral/i })).toBeChecked();
+  await expect(toggle).toHaveCSS("background-color", "rgb(177, 37, 68)");
+  await picker.getByText(/^blue$/i).click();
+  await expect(toggle).toHaveCSS("background-color", "oklch(0.48 0.14 255)");
+});
+
 test("my results language and light, dark and black themes survive a reload", async ({ page }) => {
   const language = page.getByRole("combobox", { name: "Results language", exact: true });
   const theme = page.getByRole("radiogroup", { name: "Theme", exact: true });

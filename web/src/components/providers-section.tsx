@@ -1512,7 +1512,7 @@ function Field({
 const inputCls =
   "h-10 pointer-coarse:min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link";
 const primaryBtn =
-  "inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-60";
+  "inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg bg-action px-3.5 text-sm font-medium text-on-action disabled:opacity-60";
 const secondaryBtn =
   "inline-flex h-9 pointer-coarse:min-h-11 items-center gap-2 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-60";
 const ghostBtn =

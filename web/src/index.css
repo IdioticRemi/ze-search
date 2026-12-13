@@ -29,6 +29,9 @@
   --color-visited: var(--ze-visited);
   --color-accent: var(--ze-accent);
   --color-on-accent: var(--ze-on-accent);
+  --color-control: var(--ze-control);
+  --color-action: var(--ze-action);
+  --color-on-action: var(--ze-on-action);
   --color-mark: var(--ze-mark);
   --color-danger: var(--ze-danger);
   --color-warn: var(--ze-warn);
@@ -100,6 +103,33 @@
   --ze-line-strong: oklch(0.3 0.006 260);
   --ze-shadow-sm: 0 0 0 transparent;
   --ze-shadow-lg: 0 16px 40px -14px oklch(0 0 0 / 0.9);
+}
+
+/* Settings use a brighter tone for dark-mode switches and text than for
+   filled buttons. The logo and result link colors stay independent. */
+:root,
+[data-accent="vermilion"] {
+  --ze-control: light-dark(#b52d1c, #ff8069);
+  --ze-action: var(--ze-accent);
+  --ze-on-action: var(--ze-on-accent);
+}
+
+[data-accent="ember"] {
+  --ze-control: light-dark(#a33c08, #ff9e59);
+  --ze-action: light-dark(#b4480e, #bc4b10);
+  --ze-on-action: var(--ze-on-accent);
+}
+
+[data-accent="coral"] {
+  --ze-control: light-dark(#b12544, #ff8295);
+  --ze-action: light-dark(#c02f4c, #cb3854);
+  --ze-on-action: var(--ze-on-accent);
+}
+
+[data-accent="blue"] {
+  --ze-control: var(--ze-link);
+  --ze-action: var(--ze-fg);
+  --ze-on-action: var(--ze-bg);
 }
 
 [data-density="compact"] {

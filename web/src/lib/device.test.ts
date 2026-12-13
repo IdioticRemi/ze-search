@@ -23,6 +23,20 @@ afterEach(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
+test("accent matches the saved preference at first paint and falls back to vermilion", () => {
+  for (const value of [...device.ACCENTS, "invalid", ""]) {
+    localStorage.setItem("ze.accent", value);
+    runInNewContext(boot, {
+      localStorage,
+      matchMedia: () => media,
+      document,
+      location: { pathname: "/" },
+    });
+    expect(document.documentElement.dataset.accent).toBe(device.getAccent());
+    expect(device.getAccent()).toBe(value === "invalid" || !value ? "vermilion" : value);
+  }
+});
+
 test.each([
   { theme: "light", systemDark: true, color: "#fafaf9", dark: false },
   { theme: "dark", systemDark: false, color: "#111113", dark: true },

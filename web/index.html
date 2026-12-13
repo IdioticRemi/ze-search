@@ -20,10 +20,12 @@
     <script id="ze-boot">
       (function () {
         var t = "system",
+          a = "vermilion",
           d = "comfortable",
           e = document.documentElement;
         try {
           t = localStorage.getItem("ze.theme") || "system";
+          a = localStorage.getItem("ze.accent") || "vermilion";
           d = localStorage.getItem("ze.density") || "comfortable";
         } catch (_) {}
         if (["system", "light", "dark", "black"].indexOf(t) === -1) t = "system";
@@ -41,6 +43,7 @@
             t === "black" ? "#000000" : e.classList.contains("dark") ? "#111113" : "#fafaf9",
           );
         e.dataset.density = d;
+        e.dataset.accent = ["ember", "coral", "blue"].includes(a) ? a : "vermilion";
         var l = location;
         if (l.pathname === "/search" && /[?&]q=[^&]/.test(l.search)) {
           // A reloaded or restored entry keeps the profile that created it, so

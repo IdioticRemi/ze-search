@@ -48,8 +48,11 @@ import {
   useProfileMutation,
 } from "../lib/auth";
 import {
+  ACCENTS,
+  setAccent,
   setDensity,
   setTheme,
+  useAccent,
   useDensity,
   useTheme,
   type Density,
@@ -286,7 +289,7 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
                     e.preventDefault();
                     jumpTo(s.id);
                   }}
-                  className={`flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm focus-visible:-outline-offset-2 md:min-h-9 pointer-coarse:min-h-11 ${active === s.id ? "bg-link/10 font-medium text-link" : "text-fg-soft hover:bg-raised hover:text-fg"}`}
+                  className={`flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm focus-visible:-outline-offset-2 md:min-h-9 pointer-coarse:min-h-11 ${active === s.id ? "bg-control/12 font-medium text-control" : "text-fg-soft hover:bg-raised hover:text-fg"}`}
                 >
                   <s.icon aria-hidden className="hidden size-4 shrink-0 md:block" />
                   {s.label}
@@ -307,6 +310,46 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           <BangsSection />
           <BrowserSection keyMode={keyMode} />
         </main>
+      </div>
+    </div>
+  );
+}
+
+function AccentPicker() {
+  const accent = useAccent();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3">
+      <span id="accent-label" className="text-[0.95rem]">
+        Accent color
+      </span>
+      <div
+        role="radiogroup"
+        aria-labelledby="accent-label"
+        className="grid w-full grid-cols-2 gap-1.5 sm:flex sm:w-auto"
+      >
+        {ACCENTS.map((color) => (
+          <label
+            key={color}
+            data-accent={color}
+            className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-line px-2.5 text-sm capitalize hover:bg-hover has-checked:border-control has-checked:bg-control/10 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-control sm:min-h-9 pointer-coarse:min-h-11"
+          >
+            <input
+              type="radio"
+              name="accent"
+              value={color}
+              checked={accent === color}
+              onChange={() => setAccent(color)}
+              className="sr-only"
+            />
+            <span
+              aria-hidden
+              className="grid size-4 shrink-0 place-items-center rounded-full bg-control text-bg"
+            >
+              {accent === color && <Check className="size-3" strokeWidth={3} />}
+            </span>
+            {color}
+          </label>
+        ))}
       </div>
     </div>
   );
@@ -335,6 +378,7 @@ function AppearanceSection() {
           },
         ]}
       />
+      <AccentPicker />
       <div className="py-3 text-sm font-medium">Tabs on this device</div>
       <div className="flex justify-between py-3 text-sm">
         <span>Web</span>
@@ -552,7 +596,7 @@ function DomainsSection() {
           type="submit"
           disabled={add.isPending || !domain.trim()}
           aria-label="Add site rule"
-          className="h-10 pointer-coarse:min-h-11 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
+          className="h-10 pointer-coarse:min-h-11 rounded-xl bg-action px-4 text-sm font-medium text-on-action disabled:opacity-50"
         >
           Add
         </button>

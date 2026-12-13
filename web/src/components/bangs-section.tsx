@@ -128,7 +128,7 @@ export function BangsSection() {
           <button
             type="submit"
             disabled={add.isPending}
-            className="h-10 pointer-coarse:min-h-11 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
+            className="h-10 pointer-coarse:min-h-11 rounded-xl bg-action px-4 text-sm font-medium text-on-action disabled:opacity-50"
           >
             Add
           </button>
