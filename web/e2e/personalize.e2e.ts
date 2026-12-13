@@ -358,6 +358,9 @@ test("a custom bang opens my destination and deleting it restores normal search"
   await then("the browser attempts to open the destination with my query", async () => {
     await expect.poll(() => [...external]).toEqual(["https://docs.example/search?q=rust+axum"]);
     external.length = 0;
+    // The guard records the redirect before the blocked page commits; let it
+    // land so the next goto isn't interrupted by it.
+    await page.waitForURL(/\/search\?/);
   });
   await when("I delete that bang and submit the same search again", async () => {
     await page.goto("/settings");
