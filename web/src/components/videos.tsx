@@ -1,3 +1,4 @@
+import { EmptyResults } from "./empty-results";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ImageOff } from "lucide-react";
@@ -32,11 +33,13 @@ export function VideoResults({
   newTab,
   favicons,
   siteRules,
+  onEditQuery,
   editsDisabled,
 }: {
   q: string;
   time?: string;
   lang?: SearchLanguage;
+  onEditQuery: () => void;
   newTab: boolean;
   favicons: boolean;
   siteRules: SiteRules;
@@ -136,40 +139,13 @@ export function VideoResults({
                   retrying={isFetching}
                 />
               ) : (
-                <div className="py-6 text-fg-soft">
-                  <p>No videos found for “{q}”.</p>
-                  {time && (
-                    <p className="mt-3">
-                      <Link
-                        to="/search"
-                        search={{ q, lang, type: "videos" }}
-                        className="text-link hover:underline"
-                      >
-                        Search any time
-                      </Link>
-                    </p>
-                  )}
-                  {lang && (
-                    <p className="mt-3">
-                      <Link
-                        to="/search"
-                        search={{ q, time, type: "videos" }}
-                        className="text-link hover:underline"
-                      >
-                        Use my default language
-                      </Link>
-                    </p>
-                  )}
-                  <p className="mt-3">
-                    <Link
-                      to="/search"
-                      search={{ q, time, lang }}
-                      className="text-link hover:underline"
-                    >
-                      Search Web
-                    </Link>
-                  </p>
-                </div>
+                <EmptyResults
+                  type="videos"
+                  q={q}
+                  time={time}
+                  lang={lang}
+                  onEditQuery={onEditQuery}
+                />
               )
             ) : (
               <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">

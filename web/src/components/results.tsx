@@ -402,7 +402,7 @@ export function HiddenResultsNote({ hidden }: { hidden: number }) {
   if (!hidden) return null;
   return (
     <p className="text-sm text-muted">
-      {hidden} results hidden by your site rules.{" "}
+      {hidden} {hidden === 1 ? "result" : "results"} hidden by your site rules.{" "}
       <a href="/settings#domains" className="text-link hover:underline">
         Site rules
       </a>

@@ -16,6 +16,24 @@ async function choose(page: Page, label: string, option: string) {
   await page.getByRole("option", { name: option, exact: true }).click();
 }
 
+test("mobile settings can jump between sections and toggle a row by its description", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/settings");
+  const picker = page.getByRole("combobox", { name: "Jump to settings section" });
+  await picker.selectOption("browser");
+  await expect(page.locator("#browser")).toBeFocused();
+  await picker.selectOption("search");
+  await expect(page.locator("#search")).toBeFocused();
+  const icons = page.getByRole("switch", { name: "Show site icons" });
+  await expect(icons).toHaveAccessibleDescription(/Icons are fetched/);
+  const checked = await icons.isChecked();
+  await page.getByText(/Icons are fetched/).click();
+  await expect(icons).toBeChecked({ checked: !checked });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
 test("a blocked site disappears until I undo or remove its rule", async ({ page }) => {
   const docs = result(page, docsTitle);
   const remove = siteRules(page).getByRole("button", { name: "Remove rule for docs.rs" });
@@ -128,12 +146,25 @@ test("Settings adds a site rule and a site tag, each with its own Add button", a
   const github = page.getByRole("article").filter({ has: result(page, repoTitle) });
   await given("Site rules in Settings", async () => {
     await page.goto("/settings#domains");
+    await expect(siteRules(page).getByText(/No site rules yet/)).toBeVisible();
+    for (const label of ["Site domain", "Site to tag"]) {
+      const input = siteRules(page).getByLabel(label, { exact: true });
+      const { height, buttons } = await input.evaluate((field: HTMLInputElement) => ({
+        height: field.offsetHeight,
+        buttons: Array.from(
+          field.form!.querySelectorAll("button"),
+          (button) => button.offsetHeight,
+        ),
+      }));
+      expect(buttons).toEqual([height, height]);
+    }
   });
   await when("I block docs.rs from the site rules form", async () => {
     await siteRules(page).getByLabel("Site domain").fill("docs.rs");
     await siteRules(page).getByRole("button", { name: "Add site rule" }).click();
   });
   await then("the rule is listed", async () => {
+    await expect(siteRules(page).getByText(/No site rules yet/)).toHaveCount(0);
     await expect(siteRules(page).getByRole("combobox", { name: "Action for docs.rs" })).toHaveText(
       "Block",
     );
@@ -373,6 +404,32 @@ test("I can hide a search tab on this device and bring it back", async ({ page }
   await then("Images is available again", async () => {
     await expect(images).toBeVisible();
   });
+});
+
+test("settings accents update immediately and persist across themes and reloads", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const picker = page.getByRole("radiogroup", { name: "Accent color" });
+  const theme = page.getByRole("radiogroup", { name: "Theme" });
+  const active = page.locator('nav [aria-current="location"]');
+  const toggle = page
+    .getByRole("region", { name: "Appearance" })
+    .getByRole("switch", { name: "Images", exact: true });
+  await expect(picker.getByRole("radio", { name: /vermilion/i })).toBeChecked();
+  await theme.getByText("Dark", { exact: true }).click();
+  await expect(toggle).toHaveCSS("background-color", "rgb(255, 128, 105)");
+  await picker.getByText(/^ember$/i).click();
+  await expect(toggle).toHaveCSS("background-color", "rgb(255, 158, 89)");
+  await expect(active).toHaveCSS("color", "rgb(255, 158, 89)");
+  await page.keyboard.press("ArrowRight");
+  await expect(picker.getByRole("radio", { name: /coral/i })).toBeChecked();
+  await theme.getByText("Light", { exact: true }).click();
+  await page.reload();
+  await expect(picker.getByRole("radio", { name: /coral/i })).toBeChecked();
+  await expect(toggle).toHaveCSS("background-color", "rgb(177, 37, 68)");
+  await picker.getByText(/^blue$/i).click();
+  await expect(toggle).toHaveCSS("background-color", "oklch(0.48 0.14 255)");
 });
 
 test("my results language and light, dark and black themes survive a reload", async ({ page }) => {

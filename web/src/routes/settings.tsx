@@ -6,7 +6,27 @@ import { useHiddenTabs, setTabHidden } from "../lib/device";
 import { invalidateResults } from "../lib/ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Check, Circle, Copy, Monitor, Moon, Sun, Trash2, TriangleAlert } from "lucide-react";
+import {
+  List,
+  Palette,
+  UserRound,
+  Search,
+  Server,
+  PanelsTopLeft,
+  Sparkles,
+  ListFilter,
+  ScanSearch,
+  Zap,
+  Globe,
+  Check,
+  Circle,
+  Copy,
+  Monitor,
+  Moon,
+  Sun,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Segmented, SelectRow, Switch } from "../components/controls";
 import { AccountSection, RotatedKeyLostNotice } from "../components/account-section";
@@ -28,8 +48,11 @@ import {
   useProfileMutation,
 } from "../lib/auth";
 import {
+  ACCENTS,
+  setAccent,
   setDensity,
   setTheme,
+  useAccent,
   useDensity,
   useTheme,
   type Density,
@@ -43,26 +66,26 @@ import { SiteTagsSettings } from "../components/site-tags-settings";
 import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs, type PrefsPatch } from "../lib/queries";
 
 const NONE_SECTIONS = [
-  { id: "appearance", label: "Appearance" },
-  { id: "search", label: "Search" },
-  { id: "providers", label: "Providers" },
-  { id: "tabs", label: "Search tabs" },
-  { id: "ai", label: "AI answers" },
-  { id: "domains", label: "Site rules" },
-  { id: "lenses", label: "Lenses" },
-  { id: "bangs", label: "Bangs" },
-  { id: "browser", label: "Browser setup" },
+  { id: "appearance", icon: Palette, label: "Appearance" },
+  { id: "search", icon: Search, label: "Search" },
+  { id: "providers", icon: Server, label: "Providers" },
+  { id: "tabs", icon: PanelsTopLeft, label: "Search tabs" },
+  { id: "ai", icon: Sparkles, label: "AI answers" },
+  { id: "domains", icon: ListFilter, label: "Site rules" },
+  { id: "lenses", icon: ScanSearch, label: "Lenses" },
+  { id: "bangs", icon: Zap, label: "Bangs" },
+  { id: "browser", icon: Globe, label: "Browser setup" },
 ];
 
 const KEY_SECTIONS = [
-  { id: "account", label: "Account" },
-  { id: "appearance", label: "Appearance" },
-  { id: "search", label: "Search" },
-  { id: "ai", label: "AI answers" },
-  { id: "domains", label: "Site rules" },
-  { id: "lenses", label: "Lenses" },
-  { id: "bangs", label: "Bangs" },
-  { id: "browser", label: "Browser setup" },
+  { id: "account", icon: UserRound, label: "Account" },
+  { id: "appearance", icon: Palette, label: "Appearance" },
+  { id: "search", icon: Search, label: "Search" },
+  { id: "ai", icon: Sparkles, label: "AI answers" },
+  { id: "domains", icon: ListFilter, label: "Site rules" },
+  { id: "lenses", icon: ScanSearch, label: "Lenses" },
+  { id: "bangs", icon: Zap, label: "Bangs" },
+  { id: "browser", icon: Globe, label: "Browser setup" },
 ];
 
 function SettingsRotatedKey({
@@ -134,6 +157,14 @@ export function SettingsPage() {
 function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
   const sections = keyMode ? KEY_SECTIONS : NONE_SECTIONS;
   const [active, setActive] = useState(sections[0].id);
+  function jumpTo(id: string) {
+    const section = document.getElementById(id);
+    if (!section) return;
+    clickedSection.current = id;
+    section.scrollIntoView();
+    section.focus({ preventScroll: true });
+    setActive(id);
+  }
   const navRef = useRef<HTMLUListElement>(null);
   const clickedSection = useRef<string | null>(null);
   useEffect(() => {
@@ -215,22 +246,37 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
 
   return (
     <div className="mx-auto max-w-[56rem] [--settings-left:max(1rem,env(safe-area-inset-left))] [--settings-right:max(1rem,env(safe-area-inset-right))] pl-[var(--settings-left)] pr-[var(--settings-right)] pt-4 pb-24 sm:[--settings-left:max(1.5rem,env(safe-area-inset-left))] sm:[--settings-right:max(1.5rem,env(safe-area-inset-right))]">
-      <header className="mb-8 flex items-center gap-3">
+      <header className="mb-3 flex items-center gap-3 md:mb-8">
         <BackLink label="Back" />
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
       </header>
 
       {/* minmax(0,1fr) on mobile too: an implicit auto track grows to the widest
           control and pushes the whole page past the viewport. */}
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-10 md:grid-cols-[11rem_minmax(0,1fr)]">
-        {/* Stays reachable on phones too: the page is seven sections long. */}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 md:gap-10 md:grid-cols-[11rem_minmax(0,1fr)]">
+        {/* Stays reachable on phones too: the picker also reaches sections outside the strip. */}
         <nav
           aria-label="Settings sections"
-          className="sticky top-0 z-10 -ml-[var(--settings-left)] -mr-[var(--settings-right)] min-w-0 border-b border-line bg-bg pl-[var(--settings-left)] pr-[var(--settings-right)] md:static md:mx-0 md:border-0 md:px-0"
+          className="sticky top-0 z-10 flex items-center md:block -ml-[var(--settings-left)] -mr-[var(--settings-right)] min-w-0 border-b border-line bg-bg pl-[var(--settings-left)] pr-[var(--settings-right)] md:static md:mx-0 md:border-0 md:px-0"
         >
+          <label className="relative mr-1 grid size-11 shrink-0 place-items-center rounded-lg text-fg-soft hover:bg-raised focus-within:ring-2 focus-within:ring-link md:hidden">
+            <List aria-hidden className="size-5" />
+            <select
+              aria-label="Jump to settings section"
+              className="absolute inset-0 size-full cursor-pointer opacity-0"
+              value={active}
+              onChange={(event) => jumpTo(event.target.value)}
+            >
+              {sections.map(({ id, label }) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
           <ul
             ref={navRef}
-            className="flex overflow-x-auto overscroll-x-contain [scrollbar-width:none] md:sticky md:top-6 md:block md:space-y-0.5"
+            className="flex min-w-0 overflow-x-auto overscroll-x-contain [scrollbar-width:none] md:sticky md:top-6 md:block md:max-h-[calc(100dvh-3rem)] md:space-y-1 md:overflow-y-auto"
           >
             {sections.map((s) => (
               <li key={s.id} className="shrink-0">
@@ -241,20 +287,18 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
                   // still leaves settings in one step.
                   onClick={(e) => {
                     e.preventDefault();
-                    clickedSection.current = s.id;
-                    document.getElementById(s.id)?.scrollIntoView();
-                    document.getElementById(s.id)?.focus({ preventScroll: true });
-                    setActive(s.id);
+                    jumpTo(s.id);
                   }}
-                  className={`flex min-h-11 items-center rounded-lg px-3 py-1.5 text-sm md:min-h-0 pointer-coarse:min-h-11 ${active === s.id ? "bg-raised font-medium text-fg" : "text-muted hover:bg-raised hover:text-fg"}`}
+                  className={`flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm focus-visible:-outline-offset-2 md:min-h-9 pointer-coarse:min-h-11 ${active === s.id ? "bg-control/12 font-medium text-control" : "text-fg-soft hover:bg-raised hover:text-fg"}`}
                 >
+                  <s.icon aria-hidden className="hidden size-4 shrink-0 md:block" />
                   {s.label}
                 </a>
               </li>
             ))}
           </ul>
         </nav>
-        <div className="space-y-10">
+        <main className="space-y-10">
           {keyMode && <AccountSection />}
           <AppearanceSection />
           <SearchSection />
@@ -265,7 +309,47 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           <LensesSection />
           <BangsSection />
           <BrowserSection keyMode={keyMode} />
-        </div>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function AccentPicker() {
+  const accent = useAccent();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3">
+      <span id="accent-label" className="text-[0.95rem]">
+        Accent color
+      </span>
+      <div
+        role="radiogroup"
+        aria-labelledby="accent-label"
+        className="grid w-full grid-cols-2 gap-1.5 sm:flex sm:w-auto"
+      >
+        {ACCENTS.map((color) => (
+          <label
+            key={color}
+            data-accent={color}
+            className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-line px-2.5 text-sm capitalize hover:bg-hover has-checked:border-control has-checked:bg-control/10 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-control sm:min-h-9 pointer-coarse:min-h-11"
+          >
+            <input
+              type="radio"
+              name="accent"
+              value={color}
+              checked={accent === color}
+              onChange={() => setAccent(color)}
+              className="sr-only"
+            />
+            <span
+              aria-hidden
+              className="grid size-4 shrink-0 place-items-center rounded-full bg-control text-bg"
+            >
+              {accent === color && <Check className="size-3" strokeWidth={3} />}
+            </span>
+            {color}
+          </label>
+        ))}
       </div>
     </div>
   );
@@ -294,6 +378,7 @@ function AppearanceSection() {
           },
         ]}
       />
+      <AccentPicker />
       <div className="py-3 text-sm font-medium">Tabs on this device</div>
       <div className="flex justify-between py-3 text-sm">
         <span>Web</span>
@@ -480,6 +565,13 @@ function DomainsSection() {
       id="domains"
       title="Site rules"
       description="Pin, raise, lower or block sites. Rules apply to a site and its subdomains, within each page of results."
+      status={
+        change.isPending || add.isPending || remove.isPending
+          ? "Saving…"
+          : change.isSuccess || add.isSuccess || remove.isSuccess
+            ? "Saved"
+            : null
+      }
     >
       <form onSubmit={onSubmit} className="flex flex-wrap gap-2 py-4">
         <label htmlFor="block-domain" className="sr-only">
@@ -503,6 +595,7 @@ function DomainsSection() {
         />
         <Select
           label="Action for new site rule"
+          triggerClassName="min-h-10"
           value={action}
           onChange={setAction}
           items={RULE_ACTIONS}
@@ -511,21 +604,20 @@ function DomainsSection() {
           type="submit"
           disabled={add.isPending || !domain.trim()}
           aria-label="Add site rule"
-          className="h-10 pointer-coarse:min-h-11 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
+          className="h-10 pointer-coarse:min-h-11 rounded-xl bg-action px-4 text-sm font-medium text-on-action disabled:opacity-50"
         >
           Add
         </button>
+        {add.isError ? (
+          <p id="block-domain-err" className="basis-full text-sm text-danger">
+            {add.error instanceof ApiError ? add.error.message : "Couldn't add this domain."}
+          </p>
+        ) : !isPending && rules.length === 0 ? (
+          <p className="basis-full text-sm text-muted">
+            No site rules yet. You can also add one from a result’s ⋯ menu.
+          </p>
+        ) : null}
       </form>
-      {add.isError && (
-        <p id="block-domain-err" className="-mt-2 pb-3 text-sm text-danger">
-          {add.error instanceof ApiError ? add.error.message : "Couldn't add this domain."}
-        </p>
-      )}
-      {!isPending && rules.length === 0 && (
-        <p className="py-4 text-sm text-muted">
-          No site rules yet. Use the ⋯ menu on any result to add one.
-        </p>
-      )}
       {remove.isError && (
         <p role="alert" className="py-3 text-sm text-danger">
           Couldn't remove this rule.
@@ -536,13 +628,6 @@ function DomainsSection() {
           Couldn't save this rule.
         </p>
       )}
-      <p role="status" className="text-sm text-muted">
-        {change.isPending || add.isPending || remove.isPending
-          ? "Saving…"
-          : change.isSuccess || add.isSuccess || remove.isSuccess
-            ? "Saved"
-            : ""}
-      </p>
       {[...rules]
         .sort(
           (a, b) =>

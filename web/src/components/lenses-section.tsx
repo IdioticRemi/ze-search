@@ -247,7 +247,7 @@ export function LensesSection() {
             <button
               type="submit"
               disabled={save.isPending || remove.isPending}
-              className="min-h-11 rounded-lg bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50"
+              className="min-h-11 rounded-lg bg-action px-4 text-sm font-medium text-on-action disabled:opacity-50"
             >
               {save.isPending ? "Saving…" : editing === null ? "Create lens" : "Save lens"}
             </button>

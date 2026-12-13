@@ -180,6 +180,8 @@ export function ManagePage() {
                 <div className="flex gap-2">
                   <input
                     id="ze-manage-key"
+                    aria-invalid={login.isError}
+                    aria-describedby={login.isError ? "ze-manage-error" : "ze-manage-help"}
                     type={showKey ? "text" : "password"}
                     autoComplete="off"
                     autoCapitalize="off"
@@ -192,7 +194,7 @@ export function ManagePage() {
                       setKey(e.target.value);
                       login.reset();
                     }}
-                    className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 font-mono text-base text-fg placeholder:text-muted focus-visible:border-link sm:text-sm pointer-coarse:min-h-11"
+                    className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 font-mono text-base text-fg aria-invalid:border-danger placeholder:text-muted focus-visible:border-link sm:text-sm pointer-coarse:min-h-11"
                   />
                   <button
                     type="button"
@@ -207,14 +209,14 @@ export function ManagePage() {
                     )}
                   </button>
                 </div>
-                <p className="mt-1.5 text-[0.78rem] text-muted">
+                <p id="ze-manage-help" className="mt-1.5 text-[0.82rem] text-muted">
                   Pick up once from the container terminal with{" "}
                   <code className="font-mono">ze-search management take-key</code> (or replace with{" "}
                   <code className="font-mono">management rotate-key</code>).
                 </p>
               </div>
               {login.isError && (
-                <p role="alert" className="text-sm text-danger">
+                <p id="ze-manage-error" role="alert" className="text-sm text-danger">
                   {login.error instanceof ApiError
                     ? login.error.message
                     : "Could not sign in to installation management."}

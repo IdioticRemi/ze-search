@@ -44,29 +44,35 @@ export function HomePage() {
       <header className="safe-area-x flex justify-end py-2 [--page-gutter:0.5rem] sm:py-3 sm:[--page-gutter:0.75rem]">
         <SettingsLink />
       </header>
-      <main className="safe-area-x flex flex-1 flex-col items-center pt-[12vh] sm:pt-[18vh]">
+      <main className="safe-area-x flex flex-1 flex-col items-center pt-[12dvh] pb-6 sm:pt-[18dvh] [@media(max-height:500px)]:pt-2">
         <h1 className="sr-only">ze-search</h1>
-        <div className="mb-9">
+        <div className="mb-7 sm:mb-9 [@media(max-height:500px)]:mb-4">
           <Logo size="lg" wordmark="always" />
         </div>
         <div className="w-full max-w-[40rem]">
           <SearchBox ref={box} size="lg" autoFocus />
           <nav
             aria-label="Bang shortcuts"
-            className="mt-5 flex flex-wrap items-center justify-center gap-2"
+            className="mx-auto mt-5 grid max-w-sm grid-cols-2 gap-2 sm:flex sm:max-w-none sm:justify-center"
           >
             {SHORTCUTS.map((s) => (
               <button
                 key={s.trigger}
                 type="button"
                 onClick={() => box.current?.insertBang(s.trigger)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
+                className="group inline-flex min-h-11 items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 text-sm text-fg-soft hover:border-line-strong hover:bg-hover hover:text-fg sm:min-h-9 pointer-coarse:min-h-11"
               >
                 {s.name}
-                <span className="font-mono text-[0.8rem] text-muted">!{s.trigger}</span>
+                <span className="font-mono text-[0.8rem] text-muted group-hover:text-link">
+                  !{s.trigger}
+                </span>
               </button>
             ))}
           </nav>
+          <p className="mt-3 text-center text-sm text-muted">
+            Type <kbd className="font-mono font-medium text-fg">!</kbd> to search other sites
+            directly.
+          </p>
         </div>
       </main>
     </div>

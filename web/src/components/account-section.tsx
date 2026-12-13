@@ -252,7 +252,7 @@ export function AccountSection() {
                 type="button"
                 disabled={rotate.isPending}
                 onClick={() => rotate.mutate()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-fg px-3.5 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-action px-3.5 text-sm font-medium text-on-action disabled:opacity-50 pointer-coarse:min-h-11"
               >
                 {rotate.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
                 Confirm key replacement

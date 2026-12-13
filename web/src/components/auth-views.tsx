@@ -27,7 +27,7 @@ import {
 import { Logo } from "./chrome";
 
 const inputCls =
-  "h-10 pointer-coarse:min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link";
+  "h-10 pointer-coarse:min-h-11 w-full rounded-xl border border-line bg-bg px-3 aria-invalid:border-danger text-base sm:text-sm text-fg placeholder:text-muted focus-visible:border-link";
 
 const DEFAULT_SESSION_ERROR = "Can't reach ze-search. Check your connection and try again.";
 
@@ -95,6 +95,10 @@ export function SignInGate({
   const inviteTabRef = useRef<HTMLButtonElement>(null);
   const [key, setKey] = useState("");
   const [showKey, setShowKey] = useState(false);
+  function selectMode(next: "signin" | "invite") {
+    if (next !== mode) setShowKey(false);
+    setMode(next);
+  }
   const [inviteText, setInviteText] = useState("");
   const [inviteError, setInviteError] = useState("");
 
@@ -172,7 +176,7 @@ export function SignInGate({
               if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                 e.preventDefault();
                 const next = mode === "signin" ? "invite" : "signin";
-                setMode(next);
+                selectMode(next);
                 (next === "signin" ? signInTabRef : inviteTabRef).current?.focus();
               }
             }}
@@ -186,7 +190,7 @@ export function SignInGate({
               aria-selected={mode === "signin"}
               aria-controls="ze-panel-signin"
               tabIndex={mode === "signin" ? 0 : -1}
-              onClick={() => setMode("signin")}
+              onClick={() => selectMode("signin")}
               className={`min-h-10 rounded-[0.6rem] px-3 text-sm font-medium pointer-coarse:min-h-11 ${
                 mode === "signin" ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg"
               }`}
@@ -201,7 +205,7 @@ export function SignInGate({
               aria-selected={mode === "invite"}
               aria-controls="ze-panel-invite"
               tabIndex={mode === "invite" ? 0 : -1}
-              onClick={() => setMode("invite")}
+              onClick={() => selectMode("invite")}
               className={`min-h-10 rounded-[0.6rem] px-3 text-sm font-medium pointer-coarse:min-h-11 ${
                 mode === "invite" ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg"
               }`}
@@ -220,6 +224,8 @@ export function SignInGate({
                   <div className="flex gap-2">
                     <input
                       id="ze-account-key"
+                      aria-invalid={signIn.isError}
+                      aria-describedby={signIn.isError ? "ze-signin-error" : undefined}
                       type={showKey ? "text" : "password"}
                       autoComplete="off"
                       autoCapitalize="off"
@@ -249,7 +255,7 @@ export function SignInGate({
                   </div>
                 </div>
                 {signIn.isError && (
-                  <p role="alert" className="text-sm text-danger">
+                  <p id="ze-signin-error" role="alert" className="text-sm text-danger">
                     {signIn.error instanceof ApiError
                       ? signIn.error.message
                       : "Couldn't sign in right now."}
@@ -278,6 +284,8 @@ export function SignInGate({
                   </label>
                   <input
                     id="ze-invite-input"
+                    aria-invalid={!!inviteError}
+                    aria-describedby={inviteError ? "ze-invite-error" : "ze-invite-hint"}
                     type="password"
                     autoComplete="off"
                     autoCapitalize="off"
@@ -292,12 +300,12 @@ export function SignInGate({
                     }}
                     className={`${inputCls} font-mono`}
                   />
-                  <p className="mt-1.5 text-[0.78rem] text-muted">
+                  <p id="ze-invite-hint" className="mt-1.5 text-[0.82rem] text-muted">
                     Invitations are issued by the installation operator and can only be used once.
                   </p>
                 </div>
                 {inviteError && (
-                  <p role="alert" className="text-sm text-danger">
+                  <p id="ze-invite-error" role="alert" className="text-sm text-danger">
                     {inviteError}
                   </p>
                 )}

@@ -7,6 +7,8 @@ import { useSyncExternalStore } from "react";
 
 export type Theme = "system" | "light" | "dark" | "black";
 export type Density = "comfortable" | "compact";
+export const ACCENTS = ["vermilion", "ember", "coral", "blue"] as const;
+export type Accent = (typeof ACCENTS)[number];
 
 const session = new Map<string, string>();
 const listeners = new Set<() => void>();
@@ -25,6 +27,7 @@ const THEMES = ["system", "light", "dark", "black"] as const;
 const DENSITIES = ["comfortable", "compact"] as const;
 
 export const getTheme = () => read<Theme>("ze.theme", THEMES, "system");
+export const getAccent = () => read<Accent>("ze.accent", ACCENTS, "vermilion");
 export const getDensity = () => read<Density>("ze.density", DENSITIES, "comfortable");
 
 function apply() {
@@ -39,6 +42,7 @@ function apply() {
       t === "black" ? "#000000" : el.classList.contains("dark") ? "#111113" : "#fafaf9",
     );
   el.dataset.density = getDensity();
+  el.dataset.accent = getAccent();
 }
 
 function write(key: string, value: string) {
@@ -53,6 +57,7 @@ function write(key: string, value: string) {
 }
 
 export const setTheme = (t: Theme) => write("ze.theme", t);
+export const setAccent = (accent: Accent) => write("ze.accent", accent);
 export const setDensity = (d: Density) => write("ze.density", d);
 
 dark?.addEventListener("change", apply);
@@ -70,6 +75,7 @@ function subscribe(l: () => void) {
 }
 
 export const useTheme = () => useSyncExternalStore(subscribe, getTheme);
+export const useAccent = () => useSyncExternalStore(subscribe, getAccent);
 export const useDensity = () => useSyncExternalStore(subscribe, getDensity);
 
 let hiddenSnapshot = "[]";

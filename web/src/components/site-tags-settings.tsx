@@ -88,7 +88,7 @@ export function SiteTagsSettings() {
     }
   }
   return (
-    <div className="mt-5 border-t border-line pt-5">
+    <div className="pt-4">
       <h3 className="font-medium text-fg">Tags</h3>
       <p className="mt-1 text-sm leading-relaxed text-muted">
         Tags are your own notes about a site. They show on results, and each tag can also move or
@@ -183,12 +183,18 @@ export function SiteTagsSettings() {
           inputMode="url"
           className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 text-base text-fg placeholder:text-muted sm:text-sm pointer-coarse:min-h-11"
         />
-        <Select label="Tag for new site" value={note} onChange={setNote} items={noteItems()} />
+        <Select
+          label="Tag for new site"
+          value={note}
+          onChange={setNote}
+          items={noteItems()}
+          triggerClassName="min-h-10"
+        />
         <button
           type="submit"
           disabled={!domain.trim() || save.isPending || !query.data}
           aria-label="Add tagged site"
-          className="h-10 rounded-xl bg-fg px-4 text-sm font-medium text-bg disabled:opacity-50 pointer-coarse:min-h-11"
+          className="h-10 rounded-xl bg-action px-4 text-sm font-medium text-on-action disabled:opacity-50 pointer-coarse:min-h-11"
         >
           Add
         </button>
