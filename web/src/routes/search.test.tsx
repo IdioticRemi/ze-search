@@ -508,7 +508,7 @@ test("video menu edits the source page and restores order and marks on Undo and 
   expect(menuExplanation()).toBeUndefined();
   await choose("Block");
   expect(titles()).toEqual(original.filter((title) => title !== "Result 2"));
-  expect(container.textContent).toContain("1 results hidden");
+  expect(container.textContent).toContain("1 result hidden");
   await act(async () => fail(new Error("offline")));
   expect(titles()).toEqual(original);
   expect(container.textContent).not.toContain("results hidden");
@@ -1528,7 +1528,7 @@ test("Undo leaves a replaced hidden result to the refreshed response", async () 
     [...container.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click(),
   );
   expect(container.textContent).not.toContain("Result 5");
-  expect(container.textContent).toContain("1 results hidden by your site rules.");
+  expect(container.textContent).toContain("1 result hidden by your site rules.");
 });
 test("contradictory tags clear each other and failed tag saves roll back", async () => {
   ruleResults();
@@ -3030,7 +3030,7 @@ test("an omitted News page whose results all came from the excluded site says so
   await render();
   expect(container.textContent).toContain("Excluding paper.be");
   expect(container.textContent).toContain("All remaining results on this page were from paper.be");
-  expect(container.textContent).toContain("1 results hidden by your site rules.");
+  expect(container.textContent).toContain("1 result hidden by your site rules.");
   expect(container.querySelector('a[rel="next"]')?.getAttribute("href")).toContain("omit=paper.be");
   const removeInBody = [...container.querySelectorAll("main a")].find(
     (a) => a.textContent === "Remove exclusion",

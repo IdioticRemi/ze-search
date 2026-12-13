@@ -16,6 +16,24 @@ async function choose(page: Page, label: string, option: string) {
   await page.getByRole("option", { name: option, exact: true }).click();
 }
 
+test("mobile settings can jump between sections and toggle a row by its description", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/settings");
+  const picker = page.getByRole("combobox", { name: "Jump to settings section" });
+  await picker.selectOption("browser");
+  await expect(page.locator("#browser")).toBeFocused();
+  await picker.selectOption("search");
+  await expect(page.locator("#search")).toBeFocused();
+  const icons = page.getByRole("switch", { name: "Show site icons" });
+  await expect(icons).toHaveAccessibleDescription(/Icons are fetched/);
+  const checked = await icons.isChecked();
+  await page.getByText(/Icons are fetched/).click();
+  await expect(icons).toBeChecked({ checked: !checked });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
 test("a blocked site disappears until I undo or remove its rule", async ({ page }) => {
   const docs = result(page, docsTitle);
   const remove = siteRules(page).getByRole("button", { name: "Remove rule for docs.rs" });

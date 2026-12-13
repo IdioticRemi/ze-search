@@ -490,18 +490,23 @@ function StepIndicator({ steps, current }: { steps: StepId[]; current: number })
           );
         })}
       </ol>
-      <div className="sm:hidden" aria-hidden>
-        <div className="flex gap-1">
+      <div className="sm:hidden">
+        <div aria-hidden className="flex gap-1">
           {steps.map((s, i) => (
             <span
               key={s}
-              className={`h-1 flex-1 rounded-full ${i <= current ? "bg-fg" : "bg-line"}`}
+              className={`h-1 flex-1 rounded-full ${i === current ? "bg-accent" : i < current ? "bg-fg" : "bg-line"}`}
             />
           ))}
         </div>
-        <p className="mt-2 text-[0.8125rem] font-medium text-fg-soft">
-          {STEP_LABEL[steps[current]]}
-        </p>
+        <div className="mt-2 flex flex-wrap justify-between gap-x-3 text-[0.8125rem]">
+          <span aria-current="step" className="font-medium text-fg">
+            {STEP_LABEL[steps[current]]}
+          </span>
+          {steps[current + 1] && (
+            <span className="text-muted">Next ? {STEP_LABEL[steps[current + 1]]}</span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -558,7 +563,7 @@ function StepFooter({
   children: ReactNode;
 }) {
   return (
-    <footer className="safe-area-x sticky bottom-0 z-10 border-t border-line bg-bg">
+    <footer className="safe-area-x sticky bottom-0 z-10 border-t border-line bg-bg pb-[env(safe-area-inset-bottom)] [@media(max-height:420px)]:static">
       <div className="mx-auto max-w-[44rem] py-3">
         {error && (
           <p role="alert" className="mb-2 text-sm text-danger">

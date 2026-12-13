@@ -6,7 +6,6 @@ import { useState, useEffect, useRef } from "react";
 import { DirectionsQrDialog } from "./directions-qr";
 import type { PlaceInfo, Result } from "../gen/api";
 import { isAndroid, useMapsTarget, type MapsTarget } from "../lib/device";
-import type { SearchLanguage } from "../lib/languages";
 import { linkProps } from "../lib/links";
 import { openingHours } from "../lib/opening-hours";
 
@@ -178,28 +177,6 @@ export function PlaceItem({
       )}
       <PlaceActions result={result} newTab={newTab} />
     </article>
-  );
-}
-
-export function PlacesEmpty({ q, lang }: { q: string; lang?: SearchLanguage }) {
-  return (
-    <div className="py-6">
-      <p>No places found for “{q}”</p>
-      <p className="mt-2 text-sm text-muted">
-        Try adding a city or region, or{" "}
-        <Link to="/search" search={{ q, lang }} className="text-link hover:underline">
-          search on Web
-        </Link>
-        .
-      </p>
-      {lang && (
-        <p className="mt-2 text-sm">
-          <Link to="/search" search={{ q, type: "maps" }} className="text-link hover:underline">
-            Use my default language
-          </Link>
-        </p>
-      )}
-    </div>
   );
 }
 

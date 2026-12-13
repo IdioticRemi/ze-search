@@ -121,6 +121,20 @@ test("I can pick an autocomplete suggestion with the keyboard", async ({ page })
   });
 });
 
+test("keyboard selection stays visible in a short suggestions list", async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.goto("/");
+  const box = page.getByRole("combobox", { name: "Search" });
+  await box.fill("!");
+  const options = page.getByRole("option");
+  await expect(options.nth(4)).toBeAttached();
+  await box.press("ArrowUp");
+  await expect(options.last()).toHaveAttribute("aria-selected", "true");
+  await expect(options.last()).toBeInViewport({ ratio: 0.95 });
+  await box.press("ArrowDown");
+  await expect(options.first()).toBeInViewport({ ratio: 0.95 });
+});
+
 test("I can page forward to the next results and back", async ({ page }) => {
   await given("the results of a query", async () => {
     await page.goto("/search?q=rust+axum");
@@ -323,15 +337,20 @@ test("calculator, unit and currency answers appear above the results straight aw
 
 test("an empty result set says so and offers ways forward", async ({ page }) => {
   await given("a query nothing matches", async () => {
+    await page.setViewportSize({ width: 320, height: 640 });
     await page.goto("/search?q=zz-empty");
   });
   await then("I am told there are no results for it, with suggestions", async () => {
     await expect(page.getByText("No results for")).toBeVisible();
     await expect(page.getByText("Try fewer or more general words.")).toBeVisible();
   });
-  await when("I search for something else", async () => {
-    await page.getByRole("combobox", { name: "Search" }).fill("rust axum");
-    await page.keyboard.press("Enter");
+  await when("I edit the unsuccessful search and submit it with the arrow", async () => {
+    await page.getByRole("button", { name: "Edit the search" }).click();
+    const box = page.getByRole("combobox", { name: "Search" });
+    await expect(box).toBeFocused();
+    await page.keyboard.type("rust axum");
+    await expect(box).toHaveValue("rust axum");
+    await page.getByRole("button", { name: "Submit search" }).click();
   });
   await then("results appear", async () => {
     await expect(page.getByRole("link", { name: AXUM })).toBeVisible();

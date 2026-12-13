@@ -1,3 +1,4 @@
+import { EmptyResults } from "./empty-results";
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, ExternalLink, ImageOff, RotateCw, X } from "lucide-react";
@@ -28,10 +29,21 @@ type Props = {
   lang?: SearchLanguage;
   img?: string;
   ip?: string;
+  onEditQuery: () => void;
   newTab: boolean;
 };
 
-export function ImageResults({ q, time, lens, lensName, lang, img, ip, newTab }: Props) {
+export function ImageResults({
+  q,
+  time,
+  lens,
+  lensName,
+  lang,
+  img,
+  ip,
+  newTab,
+  onEditQuery,
+}: Props) {
   const navigate = useNavigate();
   const query = useInfiniteQuery({
     ...imageSearchQuery({ q, time, lens, lang }),
@@ -187,7 +199,13 @@ export function ImageResults({ q, time, lens, lensName, lang, img, ip, newTab }:
               ) : lens ? (
                 <LensEmpty {...base} name={lensName ?? "this lens"} />
               ) : (
-                <ImagesEmpty q={q} time={time} lang={lang} />
+                <EmptyResults
+                  type="images"
+                  onEditQuery={onEditQuery}
+                  q={q}
+                  time={time}
+                  lang={lang}
+                />
               )
             ) : (
               <ImageGrid
@@ -355,48 +373,6 @@ function ShowMore({
         {failed && <RotateCw aria-hidden className={`size-4 ${loading ? "animate-spin" : ""}`} />}
         {loading ? "Loading…" : failed ? "Try again" : "Show more"}
       </button>
-    </div>
-  );
-}
-
-function ImagesEmpty({ q, time, lang }: { q: string; time?: string; lang?: SearchLanguage }) {
-  return (
-    <div className="py-6">
-      <p className="text-fg">
-        No images for <span className="font-semibold">“{q}”</span>
-      </p>
-      <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
-        {time && (
-          <li>
-            <Link
-              to="/search"
-              search={{ q, lang, type: "images" }}
-              className="text-link hover:underline"
-            >
-              Search any time
-            </Link>{" "}
-            instead of the selected range.
-          </li>
-        )}
-        {lang && (
-          <li>
-            <Link
-              to="/search"
-              search={{ q, time, type: "images" }}
-              className="text-link hover:underline"
-            >
-              Use my default language
-            </Link>{" "}
-            instead of the selected language.
-          </li>
-        )}
-        <li>
-          <Link to="/search" search={{ q, time, lang }} className="text-link hover:underline">
-            Search the web
-          </Link>{" "}
-          instead.
-        </li>
-      </ul>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import type { VerticalId } from "../lib/verticals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Search, X } from "lucide-react";
+import { ArrowRight, Search, X } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -73,6 +73,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
   const qc = useQueryClient();
   const prefs = usePrefs();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const listId = useId();
   const [value, setValue] = useState(initial);
   const [chip, setChip] = useState<Bang | null>(null);
@@ -212,6 +213,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
   }
 
   function update(v: string) {
+    if (listRef.current) listRef.current.scrollTop = 0;
     v = v.replace(/[\r\n]+/g, " ");
     setValue(v);
     setTyped(v);
@@ -295,11 +297,11 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
       e.preventDefault();
       removeChip(true);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
       if (!open) {
         // Suggestions only load while open, so a plain ArrowDown reopens the
         // list (e.g. after Escape); other arrows keep moving the caret.
-        const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
-        if (e.key !== "ArrowDown" || !plain) return;
+        if (e.key !== "ArrowDown") return;
         e.preventDefault();
         setOpen(true);
         return;
@@ -309,6 +311,11 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
       const next =
         e.key === "ArrowDown" ? ((active + 2) % (n + 1)) - 1 : ((active + n + 1) % (n + 1)) - 1;
       setActive(next);
+      const list = listRef.current;
+      if (list) {
+        if (next <= 0) list.scrollTop = 0;
+        else list.querySelectorAll('[role="option"]')[next]?.scrollIntoView?.({ block: "nearest" });
+      }
       if (!bangMode) setValue(next === -1 ? typed : (options[next] as { text: string }).text);
     } else if (e.key === "Tab" && bangMode && n > 0 && !e.shiftKey) {
       e.preventDefault();
@@ -332,11 +339,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
 
   const lg = size === "lg";
   const showList = open && (options.length > 0 || instant !== null);
-  const placeholder = chip
-    ? `Search ${chip.name}`
-    : lg
-      ? "Search the web, or type ! for a bang"
-      : "Search";
+  const placeholder = chip ? `Search ${chip.name}` : lg ? "Search the web" : "Search";
 
   return (
     <form
@@ -367,8 +370,8 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => removeChip(true)}
-            title={`Searching ${chip.name} (${chip.domain}). Click or Backspace to remove.`}
-            aria-label={`Bang active: ${chip.name}. Remove`}
+            title={`Searching ${chip.name} (${chip.domain}). Click or press Backspace to edit the shortcut.`}
+            aria-label={`Bang active: ${chip.name}. Edit shortcut`}
             className={[
               "group/chip relative -ml-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-raised pr-2 pl-1.5 font-medium text-fg ring-1 ring-line hover:ring-line-strong pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:-translate-y-1/2",
               lg
@@ -384,7 +387,10 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
             />
           </button>
         ) : (
-          <Search aria-hidden className="mt-1 size-[1.1rem] shrink-0 text-muted sm:mt-0" />
+          <Search
+            aria-hidden
+            className={`mt-1 size-[1.1rem] shrink-0 text-muted sm:mt-0 ${lg ? "" : "max-sm:hidden"}`}
+          />
         )}
         <textarea
           ref={inputRef}
@@ -392,6 +398,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
           rows={1}
           role="combobox"
           aria-label={chip ? `Search ${chip.name}` : "Search"}
+          aria-keyshortcuts="/"
           aria-expanded={showList && options.length > 0}
           aria-controls={listId}
           aria-autocomplete="list"
@@ -413,22 +420,34 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
             "block min-w-0 flex-1 resize-none overflow-x-hidden overflow-y-auto [scrollbar-width:none] border-0 bg-transparent p-0 text-fg outline-none placeholder:text-muted focus-visible:outline-none sm:overflow-hidden sm:whitespace-pre",
             lg ? "text-[1.06rem] leading-[26px]" : "text-base leading-6",
             lg && chip ? "col-span-3 row-start-2 sm:order-none" : "",
+            !lg && !chip ? "max-sm:col-span-2" : "",
           ].join(" ")}
         />
         {value || chip ? (
-          <button
-            type="button"
-            aria-label="Clear search"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setChip(null);
-              update("");
-              inputRef.current?.focus();
-            }}
-            className="relative col-start-3 row-start-1 -my-1 grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg sm:my-0 pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2"
-          >
-            <X aria-hidden className="size-4" />
-          </button>
+          <div className="col-start-3 row-start-1 -my-1.5 flex shrink-0 items-center gap-1 sm:my-0 pointer-coarse:gap-2">
+            <button
+              type="button"
+              aria-label="Clear search"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setChip(null);
+                update("");
+                inputRef.current?.focus();
+              }}
+              className="relative grid size-8 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg pointer-coarse:before:absolute pointer-coarse:before:inset-y-[-6px] pointer-coarse:before:-inset-x-1"
+            >
+              <X aria-hidden className="size-4" />
+            </button>
+            <button
+              type="submit"
+              aria-label="Submit search"
+              disabled={!chip && !value.trim()}
+              onMouseDown={(e) => e.preventDefault()}
+              className={`relative grid place-items-center rounded-lg bg-accent text-on-accent hover:brightness-110 disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:-inset-1 ${lg ? "size-9" : "size-8"}`}
+            >
+              <ArrowRight aria-hidden className="size-5" />
+            </button>
+          </div>
         ) : (
           !open && (
             <kbd
@@ -442,12 +461,13 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
       </div>
 
       <ul
+        ref={listRef}
         id={listId}
         role="listbox"
         aria-label={bangMode ? "Bangs" : "Suggestions"}
         hidden={!showList}
         className={[
-          "absolute inset-x-0 top-full z-30 overflow-hidden border border-t-0 border-link/55 bg-surface pt-1 pb-2",
+          "absolute inset-x-0 top-full z-30 max-h-[45dvh] overflow-x-hidden overflow-y-auto overscroll-contain border border-t-0 border-link/55 bg-surface pt-1 pb-2",
           // Continue the input's focus ring and shadow around the list, without a seam.
           "shadow-[var(--ze-shadow-lg),0_0_0_4px_color-mix(in_oklab,var(--ze-link)_12%,transparent)] [clip-path:inset(0_-48px_-48px_-48px)]",
           lg ? "rounded-b-2xl" : "rounded-b-xl",
@@ -487,12 +507,12 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
             role="option"
             aria-selected={i === active}
             onMouseDown={(e) => e.preventDefault()}
-            onMouseEnter={() => setActive(i)}
+            onMouseMove={() => setActive(i)}
             onClick={() => choose(o)}
             className={[
               "flex cursor-pointer items-center gap-3 text-fg-soft pointer-coarse:min-h-11",
               lg ? "px-5 py-2" : "px-3.5 py-1.5",
-              i === active ? "bg-hover text-fg" : "",
+              i === active ? "bg-link/10 text-fg" : "",
             ].join(" ")}
           >
             {o.kind === "query" ? (

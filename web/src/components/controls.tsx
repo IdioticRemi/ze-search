@@ -17,27 +17,36 @@ export function Switch({
 }) {
   const id = useId();
   return (
-    <div className="flex items-start justify-between gap-6 py-3">
-      <div>
-        <label htmlFor={id} className={`text-[0.95rem] ${disabled ? "text-muted" : "text-fg"}`}>
-          {label}
-        </label>
-        {description && <p className="mt-0.5 text-[0.82rem] text-muted">{description}</p>}
-      </div>
+    <label
+      className={
+        disabled
+          ? "flex items-start justify-between gap-4 py-3"
+          : "flex cursor-pointer items-start justify-between gap-4 py-3"
+      }
+    >
+      <span className="min-w-0 [overflow-wrap:anywhere]">
+        <span className={`text-[0.95rem] ${disabled ? "text-muted" : "text-fg"}`}>{label}</span>
+        {description && (
+          <span id={id} className="mt-0.5 block text-[0.82rem] leading-relaxed text-muted">
+            {description}
+          </span>
+        )}
+      </span>
       <SwitchButton
-        id={id}
+        describedBy={description ? id : undefined}
         checked={checked}
         disabled={disabled}
         onChange={onChange}
         label={label}
         className="mt-0.5"
       />
-    </div>
+    </label>
   );
 }
 
 export function SwitchButton({
   ref,
+  describedBy,
   id,
   checked,
   disabled,
@@ -46,6 +55,7 @@ export function SwitchButton({
   className = "",
 }: {
   ref?: Ref<HTMLButtonElement>;
+  describedBy?: string;
   id?: string;
   checked: boolean;
   disabled?: boolean;
@@ -60,10 +70,11 @@ export function SwitchButton({
       type="button"
       role="switch"
       aria-label={label}
+      aria-describedby={describedBy}
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:-inset-x-0.5 pointer-coarse:before:-inset-y-2.5 ${checked ? "bg-fg" : "bg-muted"} ${className}`}
+      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:-inset-x-0.5 pointer-coarse:before:-inset-y-2.5 ${checked ? "bg-link" : "bg-muted"} ${className}`}
     >
       <span
         aria-hidden
@@ -103,7 +114,9 @@ export function Segmented<T extends string>({
             key={o.value}
             className={[
               "flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-[0.6rem] px-1.5 py-1.5 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-link sm:min-h-0 sm:px-3 pointer-coarse:min-h-11",
-              value === o.value ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg",
+              value === o.value
+                ? "bg-surface font-medium text-fg shadow-sm ring-1 ring-line"
+                : "text-muted hover:text-fg",
             ].join(" ")}
           >
             <input

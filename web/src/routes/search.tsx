@@ -1,8 +1,9 @@
+import { EmptyResults } from "../components/empty-results";
 import { PlacesCard } from "../components/places-card";
 import { useWebPlaces } from "../lib/web-places";
 import { localIntent } from "../lib/places";
 import { verticalsQuery } from "../lib/available-verticals";
-import { HomeAreaHint, PlaceItem, PlacesEmpty } from "../components/places";
+import { HomeAreaHint, PlaceItem } from "../components/places";
 import { OpenAtPicker, OpenAtPlaces } from "../components/open-at";
 import { groupOpenAt, parseOpenAt } from "../lib/opening-hours";
 import { useAvailableVerticals } from "../lib/available-verticals";
@@ -559,6 +560,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
 
           {images ? (
             <ImageResults
+              onEditQuery={editQuery}
               q={q}
               lens={lens}
               lensName={activeLens?.name}
@@ -570,6 +572,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
             />
           ) : videos ? (
             <VideoResults
+              onEditQuery={editQuery}
               key={JSON.stringify([q, time, lang])}
               q={q}
               time={time}
@@ -711,10 +714,10 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                         data.hint === "home_area_required" ? (
                           <HomeAreaHint />
                         ) : (
-                          <PlacesEmpty q={q} lang={lang} />
+                          <EmptyResults type="maps" q={q} lang={lang} onEditQuery={editQuery} />
                         )
                       ) : (
-                        <EmptyState
+                        <EmptyResults
                           type={type}
                           q={q}
                           page={page}
@@ -722,7 +725,6 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                           lang={lang}
                           omit={omit}
                           omittedHosts={omittedHosts}
-                          hasPage={!!page}
                           onEditQuery={editQuery}
                         />
                       )
@@ -892,100 +894,6 @@ function OmittedEmpty({
           {type === "news" ? "Edit headline" : "Edit search"}
         </button>
       </div>
-    </div>
-  );
-}
-
-function EmptyState({
-  q,
-  page,
-  time,
-  lang,
-  omit,
-  omittedHosts,
-  hasPage,
-  type,
-  onEditQuery,
-}: {
-  q: string;
-  page?: string;
-  time?: string;
-  lang?: SearchLanguage;
-  omit?: string;
-  omittedHosts: string[];
-  hasPage: boolean;
-  type?: VerticalId;
-  onEditQuery: () => void;
-}) {
-  return (
-    <div className="py-6">
-      <p className="text-fg">
-        {hasPage ? "No more results for " : "No results for "}
-        <span className="font-semibold">“{q}”</span>
-      </p>
-      <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
-        {omittedHosts.length > 0 && (
-          <>
-            <li>
-              <button
-                type="button"
-                onClick={onEditQuery}
-                className="cursor-pointer text-link hover:underline max-sm:min-h-11 pointer-coarse:min-h-11"
-              >
-                {type === "news" ? "Edit the headline" : "Edit the search"}
-              </button>{" "}
-              to try shorter or broader terms.
-            </li>
-            <li>
-              <Link
-                to="/search"
-                search={{ q, page, time, type, lang }}
-                className="inline-flex items-center text-link hover:underline max-sm:min-h-11 pointer-coarse:min-h-11"
-              >
-                {omittedHosts.length === 1 ? "Remove exclusion" : "Remove exclusions"}
-              </Link>{" "}
-              to include {omittedHosts.length === 1 ? omittedHosts[0] : "excluded sites"} again.
-            </li>
-          </>
-        )}
-        {time && (
-          <li>
-            <Link
-              to="/search"
-              search={{ q, type, lang, omit }}
-              className="text-link hover:underline"
-            >
-              Search any time
-            </Link>{" "}
-            instead of the selected range.
-          </li>
-        )}
-        {lang && (
-          <li>
-            <Link
-              to="/search"
-              search={{ q, type, time, omit }}
-              className="text-link hover:underline"
-            >
-              Use my default language
-            </Link>{" "}
-            instead of the selected language.
-          </li>
-        )}
-        <li>Try fewer or more general words.</li>
-        <li>Check the spelling.</li>
-        {type === "news" && (
-          <li>
-            <Link
-              to="/search"
-              search={{ q, time, lang, omit }}
-              className="text-link hover:underline"
-            >
-              Search Web
-            </Link>
-          </li>
-        )}
-      </ul>
     </div>
   );
 }
