@@ -1,17 +1,61 @@
-import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
-import { expect, test } from "../fixtures.ts";
+import { expect, test, type Stack } from "../fixtures.ts";
 import { root } from "../paths.ts";
-
-const THEMES = ["light", "dark", "black"] as const;
-const WIDTHS = [
-  { name: "desktop", width: 1440, height: 900 },
-  { name: "mobile", width: 390, height: 844 },
-] as const;
+import {
+  ALL_THEMES,
+  ALL_WIDTHS,
+  parseCsvList,
+  parseViews,
+  viewsInGroup,
+  type ThemeName,
+  type ViewName,
+  type WidthName,
+} from "./views.ts";
 
 const QUERY = "rust axum";
 const FIXED_TIME = new Date("2026-01-15T12:00:00Z");
+
+const label = process.env.ZE_SHOTS_LABEL;
+const selectedViews = parseViews(process.env.ZE_SHOTS_VIEWS ?? "core");
+const selectedThemes = parseCsvList(
+  process.env.ZE_SHOTS_THEMES ?? ALL_THEMES.join(","),
+  ALL_THEMES,
+  "theme",
+);
+const selectedWidths = parseCsvList(
+  process.env.ZE_SHOTS_WIDTHS ?? ALL_WIDTHS.map((w) => w.name).join(","),
+  ALL_WIDTHS.map((w) => w.name),
+  "width",
+).map((name) => ALL_WIDTHS.find((w) => w.name === name)!);
+
+const noneViews = viewsInGroup(selectedViews, "none");
+const noneRulesViews = viewsInGroup(selectedViews, "none-rules");
+const noneAIViews = viewsInGroup(selectedViews, "none-ai");
+const keyViews = viewsInGroup(selectedViews, "key");
+const setupViews = viewsInGroup(selectedViews, "setup");
+
+function getOutDir() {
+  if (!label) throw new Error("ZE_SHOTS_LABEL is required (run via `vp run shots <label>`)");
+  return resolve(root, ".design", "shots", label);
+}
+
+async function preparePage(page: Page) {
+  await page.clock.setFixedTime(FIXED_TIME);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  // Stabilize server-reported elapsed time (`0.00 s` vs `0.01 s`) across runs.
+  await page.route("**/api/search?*", async (route) => {
+    const response = await route.fetch();
+    const ct = response.headers()["content-type"] ?? "";
+    if (!ct.includes("application/json")) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body = (await response.json()) as Record<string, unknown>;
+    body.tookMs = 0;
+    await route.fulfill({ response, json: body });
+  });
+}
 
 async function waitForReady(page: Page) {
   await page.evaluate(async () => {
@@ -35,7 +79,13 @@ async function waitForReady(page: Page) {
   });
 }
 
-async function capture(page: Page, outDir: string, view: string, theme: string, width: string) {
+async function capture(
+  page: Page,
+  outDir: string,
+  view: string,
+  theme: ThemeName,
+  width: WidthName,
+) {
   await waitForReady(page);
   await page.screenshot({
     path: resolve(outDir, `${view}-${theme}-${width}.png`),
@@ -44,68 +94,294 @@ async function capture(page: Page, outDir: string, view: string, theme: string, 
   });
 }
 
-test("capture UI screenshot matrix", async ({ page }) => {
-  const label = process.env.ZE_SHOTS_LABEL;
-  if (!label) throw new Error("ZE_SHOTS_LABEL is required (run via `vp run shots <label>`)");
+async function openSettingsSection(page: Page, id: string) {
+  await page.goto("/settings");
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  await expect(page.getByText("Safe search")).toBeVisible();
+  await expect(page.getByText("Loading…")).toHaveCount(0);
+  const section = page.locator(`#${id}`);
+  await expect(section).toBeVisible();
+  await section.scrollIntoViewIfNeeded();
+}
 
-  const outDir = resolve(root, ".design", "shots", label);
-  await rm(outDir, { recursive: true, force: true });
-  await mkdir(outDir, { recursive: true });
-
-  await page.clock.setFixedTime(FIXED_TIME);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-
-  // Stabilize server-reported elapsed time (`0.00 s` vs `0.01 s`) across runs.
-  await page.route("**/api/search?*", async (route) => {
-    const response = await route.fetch();
-    const ct = response.headers()["content-type"] ?? "";
-    if (!ct.includes("application/json")) {
-      await route.fulfill({ response });
-      return;
-    }
-    const body = (await response.json()) as Record<string, unknown>;
-    body.tookMs = 0;
-    await route.fulfill({ response, json: body });
-  });
-
-  // Establish the app origin before writing device preferences.
-  await page.goto("/");
-
-  for (const theme of THEMES) {
-    // Saved preference key read by `#ze-boot` and `web/src/lib/device.ts`.
-    await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
-
-    for (const vp of WIDTHS) {
-      await page.setViewportSize({ width: vp.width, height: vp.height });
-
-      // 1. Home
+async function captureNoneView(page: Page, view: ViewName) {
+  switch (view) {
+    case "home":
       await page.goto("/");
       await expect(page.getByRole("combobox", { name: "Search" })).toBeVisible();
-      await capture(page, outDir, "home", theme, vp.name);
-
-      // 2. Web results
+      break;
+    case "results":
       await page.goto(`/search?q=${encodeURIComponent(QUERY)}`);
       await expect(page.getByRole("link", { name: "axum - Rust - Docs.rs" })).toBeVisible();
-      await capture(page, outDir, "results", theme, vp.name);
-
-      // 3. Web results with site menu open
+      break;
+    case "results-menu": {
+      await page.goto(`/search?q=${encodeURIComponent(QUERY)}`);
+      await expect(page.getByRole("link", { name: "axum - Rust - Docs.rs" })).toBeVisible();
       const trigger = page.getByRole("button", { name: /^Site rules for / }).first();
       await trigger.click();
       await expect(page.getByRole("menu", { name: /^Site rules for / })).toBeVisible();
-      await capture(page, outDir, "results-menu", theme, vp.name);
-
-      // 4. Images tab
+      break;
+    }
+    case "images":
       await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=images`);
       await expect(page.getByRole("list", { name: "Images" })).toBeVisible();
       await expect(page.locator("[data-image-id]").first()).toBeVisible();
-      await capture(page, outDir, "images", theme, vp.name);
-
-      // 5. Settings
+      break;
+    case "news":
+      await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=news`);
+      await expect(
+        page.getByRole("link", { name: /ISS astronauts 3D print human cells/ }),
+      ).toBeVisible();
+      break;
+    case "videos":
+      await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=videos`);
+      await expect(page.getByRole("link", { name: /Ascent \(2012\)/ })).toBeVisible();
+      break;
+    case "maps":
+      await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=maps`);
+      await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+      break;
+    case "suggestions": {
+      await page.goto("/");
+      const box = page.getByRole("combobox", { name: "Search" });
+      await box.fill(QUERY);
+      await expect(page.getByRole("listbox")).toBeVisible();
+      break;
+    }
+    case "viewer":
+      await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=images`);
+      await expect(page.locator("[data-image-id]").first()).toBeVisible();
+      await page.locator("[data-image-id]").first().click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      break;
+    case "empty-web":
+      await page.goto("/search?q=zz-empty");
+      await expect(page.getByText(/No results for/)).toBeVisible();
+      break;
+    case "empty-images":
+      await page.goto("/search?q=zz-empty&type=images");
+      await expect(page.getByText(/No images for/)).toBeVisible();
+      break;
+    case "empty-news":
+      await page.goto("/search?q=zz-empty&type=news");
+      await expect(page.getByText(/No results for/)).toBeVisible();
+      break;
+    case "empty-videos":
+      await page.goto("/search?q=zz-empty&type=videos");
+      await expect(page.getByText(/No videos found for/)).toBeVisible();
+      break;
+    case "empty-maps":
+      await page.goto("/search?q=zz-empty&type=maps");
+      await expect(page.getByText(/No places found for/)).toBeVisible();
+      break;
+    case "down":
+      await page.goto("/search?q=zz-down");
+      await expect(page.getByRole("button", { name: /Try again/i })).toBeVisible();
+      break;
+    case "not-found":
+      await page.goto("/does-not-exist");
+      await expect(page.getByRole("heading", { name: "This page doesn't exist" })).toBeVisible();
+      break;
+    case "settings":
       await page.goto("/settings");
       await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
       await expect(page.getByText("Safe search")).toBeVisible();
       await expect(page.getByText("Loading…")).toHaveCount(0);
-      await capture(page, outDir, "settings", theme, vp.name);
-    }
+      break;
+    case "settings-appearance":
+      await openSettingsSection(page, "appearance");
+      break;
+    case "settings-search":
+      await openSettingsSection(page, "search");
+      break;
+    case "settings-providers":
+      await openSettingsSection(page, "providers");
+      break;
+    case "settings-tabs":
+      await openSettingsSection(page, "tabs");
+      break;
+    case "settings-ai":
+      await openSettingsSection(page, "ai");
+      break;
+    case "settings-domains":
+      await openSettingsSection(page, "domains");
+      break;
+    case "settings-lenses":
+      await openSettingsSection(page, "lenses");
+      break;
+    case "settings-bangs":
+      await openSettingsSection(page, "bangs");
+      break;
+    case "settings-browser":
+      await openSettingsSection(page, "browser");
+      break;
+    default:
+      throw new Error(`Unhandled none-mode view: ${view}`);
   }
+}
+
+async function seedRulesAndTags(page: Page) {
+  await page.evaluate(async () => {
+    const post = (url: string, method: string, body: unknown) =>
+      fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }).then((r) => {
+        if (!r.ok) throw new Error(`${method} ${url} failed: ${r.status}`);
+      });
+    await post("/api/domain-rules", "POST", { domain: "example.com", action: "block" });
+    await post("/api/domain-rules", "POST", { domain: "docs.rs", action: "raise" });
+    await post("/api/domain-tags", "PUT", {
+      domain: "github.com",
+      tags: ["trusted"],
+      dismissed: [],
+    });
+    await post("/api/domain-tags", "PUT", {
+      domain: "news.example",
+      tags: ["paywall"],
+      dismissed: [],
+    });
+  });
+}
+
+async function enableAI(page: Page, stack: Stack) {
+  await page.goto("/settings");
+  const section = page.getByRole("region", { name: "AI answers" });
+  await section.getByRole("textbox", { name: "Endpoint URL" }).fill(`${stack.stub}/v1`);
+  await section.getByRole("button", { name: "Find models" }).click();
+  await expect(section.getByText(/Connected: 1 models/)).toBeVisible();
+  await section.getByRole("combobox", { name: "Model", exact: true }).click();
+  await page.getByRole("option", { name: "stub-model", exact: true }).click();
+  await section.getByRole("switch", { name: "Enable AI answers" }).click();
+  await section.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(section.getByText("Saved", { exact: true })).toBeVisible();
+}
+
+test.describe("shots: none auth", () => {
+  test.skip(noneViews.length === 0, "no none-mode views selected");
+
+  test("capture selected views", async ({ page }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await page.goto("/");
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        for (const view of noneViews) {
+          await captureNoneView(page, view);
+          await capture(page, outDir, view, theme, vp.name);
+        }
+      }
+    }
+  });
+});
+
+test.describe("shots: populated site rules", () => {
+  test.skip(noneRulesViews.length === 0, "settings-rules-populated not selected");
+
+  test("capture populated site rules", async ({ page }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await page.goto("/");
+    await seedRulesAndTags(page);
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await openSettingsSection(page, "domains");
+        await expect(page.getByText("example.com")).toBeVisible();
+        await capture(page, outDir, "settings-rules-populated", theme, vp.name);
+      }
+    }
+  });
+});
+
+test.describe("shots: ai answer", () => {
+  test.skip(noneAIViews.length === 0, "ai-answer not selected");
+
+  test("capture AI answer panel", async ({ page, stack }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await enableAI(page, stack);
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.goto(`/search?q=${encodeURIComponent(QUERY)}`);
+        await expect(page.getByRole("link", { name: "axum - Rust - Docs.rs" })).toBeVisible();
+        await page.getByRole("button", { name: "Ask AI", exact: true }).click();
+        const region = page.getByRole("region", { name: "AI answer", exact: true });
+        await expect(region.getByText(/builds on Tokio/)).toBeVisible();
+        await capture(page, outDir, "ai-answer", theme, vp.name);
+      }
+    }
+  });
+});
+
+test.describe("shots: key auth", () => {
+  test.use({ stackOptions: { auth: "key", setup: false } });
+  test.skip(keyViews.length === 0, "no key-mode views selected");
+
+  test("capture key-mode screens", async ({ page, stack }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await page.goto("/");
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        for (const view of keyViews) {
+          if (view === "sign-in") {
+            await page.goto("/");
+            await expect(
+              page.getByRole("heading", { name: "Private search profiles" }),
+            ).toBeVisible();
+          } else if (view === "claim") {
+            await page.goto(stack.links.claim!);
+            await expect(
+              page.getByRole("heading", { name: "Claim your personal profile" }),
+            ).toBeVisible();
+          } else if (view === "manage") {
+            await page.goto("/manage");
+            await expect(
+              page.getByRole("heading", { name: "Installation management" }),
+            ).toBeVisible();
+          }
+          await capture(page, outDir, view, theme, vp.name);
+        }
+      }
+    }
+  });
+});
+
+test.describe("shots: setup wizard", () => {
+  test.use({ stackOptions: { auth: "", setup: true } });
+  test.skip(setupViews.length === 0, "setup view not selected");
+
+  test("capture first-run setup screen", async ({ page, stack }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await page.goto(stack.links.setup!);
+    await expect(
+      page.getByRole("heading", { name: "How will people reach ze-search?" }),
+    ).toBeVisible();
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.goto("/setup");
+        await expect(
+          page.getByRole("heading", { name: "How will people reach ze-search?" }),
+        ).toBeVisible();
+        await capture(page, outDir, "setup", theme, vp.name);
+      }
+    }
+  });
 });

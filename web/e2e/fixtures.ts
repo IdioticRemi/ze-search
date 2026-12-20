@@ -45,7 +45,11 @@ export const test = base.extend<Fixtures>({
   // Own budget, so a slow start never eats into the journey's timeout.
   stack: [
     async ({ stackOptions }, use, testInfo) => {
-      const args = ["-bin", serverBin, "-json", `-auth=${stackOptions.auth}`];
+      const activeServerBin =
+        process.env.ZE_SHOTS_RUN === "1" && process.env.ZE_SHOTS_SERVER_BIN
+          ? process.env.ZE_SHOTS_SERVER_BIN
+          : serverBin;
+      const args = ["-bin", activeServerBin, "-json", `-auth=${stackOptions.auth}`];
       if (stackOptions.setup) args.push("-setup");
       const proc = spawn(devBin, args, { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
       let log = "";
@@ -70,7 +74,7 @@ export const test = base.extend<Fixtures>({
           ...r,
           links: r.links ?? {},
           cli: async (...cmd) =>
-            (await run(serverBin, cmd, { env: { ...cliEnv, ...r.env } })).stdout,
+            (await run(activeServerBin, cmd, { env: { ...cliEnv, ...r.env } })).stdout,
           release: async () => {
             await fetch(`${r.stub}/stub/release`, { method: "POST" });
           },
