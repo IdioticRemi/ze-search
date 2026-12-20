@@ -26,8 +26,19 @@ export const VerticalImages: Vertical = "images";
 export const VerticalMaps: Vertical = "maps";
 export const VerticalNews: Vertical = "news";
 export const VerticalVideos: Vertical = "videos";
+/**
+ * MapBounds is a normalized WGS84 geographic bounding box for bounded place
+ * searches. South < North and West < East (dateline-crossing boxes are rejected).
+ */
+export interface MapBounds {
+  west: number /* float64 */;
+  south: number /* float64 */;
+  east: number /* float64 */;
+  north: number /* float64 */;
+}
 export interface VerticalsResponse {
   verticals: Vertical[];
+  mapAreaSearch?: boolean;
 }
 /**
  * PlaceInfo is a text-only place answer; maps are explicit outbound links.

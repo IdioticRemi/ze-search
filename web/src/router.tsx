@@ -39,6 +39,8 @@ export type SearchRouteParams = {
   ip?: string;
   /** Maps only: `YYYY-MM-DDTHH:mm` wall-clock time at the venue. Never in the provider query or cache key. */
   openAt?: string;
+  /** Maps only: canonical `west,south,east,north` viewport bounds for bounded area search. */
+  bbox?: string;
 };
 
 const TIME_RANGES = new Set(["day", "week", "month", "year"]);
@@ -64,6 +66,12 @@ export const searchRoute = createRoute({
       img: str(raw.img) || undefined,
       ip: str(raw.ip) || undefined,
       openAt: raw.type === "maps" && parseOpenAt(openAt) ? openAt : undefined,
+      bbox:
+        raw.type === "maps" && raw.bbox !== undefined
+          ? typeof raw.bbox === "string"
+            ? raw.bbox
+            : "__invalid__"
+          : undefined,
     };
   },
   component: SearchPage,
@@ -128,7 +136,15 @@ export const router = createRouter({
   scrollRestoration: true,
   // Plain `?q=rust+lang` URLs (the default JSON encoding would quote values,
   // which breaks browser search-engine templates and looks noisy).
-  parseSearch: (s) => Object.fromEntries(new URLSearchParams(s)),
+  parseSearch: (s) => {
+    const qs = new URLSearchParams(s);
+    const obj: Record<string, string> = Object.fromEntries(qs);
+    // Keep duplicate bbox params as an invalid composite value so validation
+    // rejects them instead of silently running the last box.
+    const bboxes = qs.getAll("bbox");
+    if (bboxes.length > 1) obj.bbox = bboxes.join(";");
+    return obj;
+  },
   stringifySearch: (obj) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(obj)) {

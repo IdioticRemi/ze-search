@@ -7,7 +7,8 @@ import { HomeAreaHint, PlaceItem } from "../components/places";
 import { MapResults } from "../components/map-results";
 import { OpenAtPicker, OpenAtPlaces } from "../components/open-at";
 import { groupOpenAt, parseOpenAt } from "../lib/opening-hours";
-import { useAvailableVerticals } from "../lib/available-verticals";
+import { useAvailableVerticals, useMapAreaSearchSupported } from "../lib/available-verticals";
+import { formatMapBounds, normalizeViewportBounds, parseMapBounds } from "../lib/map-bounds";
 import { useHiddenTabs } from "../lib/device";
 import { VERTICALS, supportsLens, supportsOmit, type VerticalId } from "../lib/verticals";
 import { LensEmpty, SearchAllSites } from "../components/lens-state";
@@ -16,8 +17,9 @@ import { SetupGapState } from "../components/setup-gaps";
 import { isSetupGap } from "../lib/api";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Clock, Languages, Sparkles, X } from "lucide-react";
+import { Clock, Languages, Loader2, MapPin, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { MapBounds } from "../gen/api";
 import { AIAnswer } from "../components/ai-answer";
 import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { VideoResults } from "../components/videos";
@@ -213,6 +215,27 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const videos = type === "videos";
   const maps = type === "maps";
   const web = !type || type === "web";
+  const rawBbox = maps ? params.bbox : undefined;
+  const hasBbox = maps && rawBbox !== undefined;
+  const committedBounds = useMemo(() => parseMapBounds(rawBbox), [rawBbox]);
+  const invalidBbox = Boolean(hasBbox && !committedBounds);
+  const canonicalBbox = committedBounds ? formatMapBounds(committedBounds) : undefined;
+  const mapAreaSupported = useMapAreaSearchSupported(maps);
+  const [prevMapKey, setPrevMapKey] = useState<string | null>(null);
+  const [viewportState, setViewportState] = useState<{
+    key: string;
+    bounds: MapBounds | null;
+    moved: boolean;
+    warning: string | null;
+  }>({ key: "", bounds: null, moved: false, warning: null });
+  const viewportKey = JSON.stringify([q, lang ?? "", canonicalBbox ?? ""]);
+  const activeViewport =
+    viewportState.key === viewportKey
+      ? viewportState
+      : { key: viewportKey, bounds: null, moved: false, warning: null };
+  const handleBoundsChange = (bounds: MapBounds, moved: boolean) => {
+    setViewportState({ key: viewportKey, bounds, moved, warning: null });
+  };
   const available = useAvailableVerticals();
   const availability = useQuery(verticalsQuery);
   const hidden = useHiddenTabs();
@@ -242,9 +265,22 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
       : aiReady && (explicit || autoAllowed === true)
         ? true
         : null;
+  // Keep SiteMenuProvider stable across area-search bbox changes so the
+  // Leaflet map instance and viewport never tear down on "Search this area".
+  const siteMenuKey = JSON.stringify([q, time, page, params.ai, type, lens, lang, omit]);
   // Freeze the automatic reservation for this displayed search. Background
   // recovery must not insert a panel above results already on screen.
-  const decisionKey = JSON.stringify([q, time, page, params.ai, type, lens, lang, omit]);
+  const decisionKey = JSON.stringify([
+    q,
+    time,
+    page,
+    params.ai,
+    type,
+    lens,
+    lang,
+    omit,
+    canonicalBbox,
+  ]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
     setPanel({ key: decisionKey, decision, asked: false });
@@ -263,20 +299,33 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
       lens,
       lang,
       omit,
+      bbox: maps ? canonicalBbox : undefined,
     }),
-    enabled: q.trim() !== "" && !images && !videos,
+    enabled: q.trim() !== "" && !images && !videos && !invalidBbox,
     placeholderData: (previous, previousQuery) =>
       sameResultScope(previousQuery?.queryKey, lens, lang, omit)
         ? keepPreviousData(previous)
         : undefined,
   });
   const { data: cachedData, error, isPending, isFetching, isPlaceholderData, refetch } = query;
+  const retrySearch = () => void refetch();
   const invalidLens = error instanceof ApiError && error.code === "invalid_lens";
-  const data = invalidLens ? undefined : cachedData;
+  const areaUnsupported = error instanceof ApiError && error.code === "area_search_unsupported";
+  const apiInvalidBbox = error instanceof ApiError && error.code === "invalid_bbox";
+  const data = invalidLens || invalidBbox ? undefined : cachedData;
   const siteRules = useSiteRules(
     videos
       ? videoSearchQuery({ q, time, lang }).queryKey
-      : searchQuery({ q, page, time, type, lens, lang, omit }).queryKey,
+      : searchQuery({
+          q,
+          page,
+          time,
+          type,
+          lens,
+          lang,
+          omit,
+          bbox: maps ? canonicalBbox : undefined,
+        }).queryKey,
     decisionKey,
   );
   // Keep the displayed infobox and its disclosure stable during background refreshes.
@@ -377,7 +426,124 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   );
   if (!q.trim()) return null;
   const setOpenAt = (value: string | undefined) =>
-    void navigate({ to: "/search", search: { q, type, lang, openAt: value } });
+    void navigate({
+      to: "/search",
+      search: { ...params, q, type, lang, openAt: value, bbox: maps ? rawBbox : undefined },
+    });
+  const clearArea = () => {
+    setViewportState({ key: "", bounds: null, moved: false, warning: null });
+    void navigate({ to: "/search", search: { ...params, q, type, lang, bbox: undefined } });
+  };
+  const searchThisArea = () => {
+    if (!activeViewport.bounds) return;
+    const norm = normalizeViewportBounds(activeViewport.bounds);
+    if (!norm.ok) {
+      const warning =
+        norm.reason === "dateline"
+          ? "Area crosses the date line. Zoom in or pan away from 180°."
+          : "Zoom out or pan to choose a valid map area.";
+      setViewportState((prev) => ({ ...prev, key: viewportKey, warning }));
+      return;
+    }
+    const nextBbox = formatMapBounds(norm.bounds);
+    if (nextBbox === canonicalBbox) {
+      setViewportState({ key: viewportKey, bounds: norm.bounds, moved: false, warning: null });
+      return;
+    }
+    void navigate({
+      to: "/search",
+      search: { ...params, q, type: "maps", lang, bbox: nextBbox },
+    });
+  };
+  const searchingArea = Boolean(
+    mapAreaSupported && isFetching && canonicalBbox && !activeViewport.moved && !error,
+  );
+  const showAreaButton = Boolean(
+    maps && !activeViewport.warning && mapAreaSupported && (activeViewport.moved || searchingArea),
+  );
+  const areaToolbar = maps && (
+    <>
+      {activeViewport.warning ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-full border border-warn/40 bg-surface px-3.5 py-1.5 text-center text-xs font-medium text-fg shadow-sm"
+        >
+          {activeViewport.warning}
+        </div>
+      ) : showAreaButton ? (
+        <button
+          type="button"
+          onClick={searchThisArea}
+          disabled={!activeViewport.moved && searchingArea}
+          aria-busy={!activeViewport.moved && searchingArea}
+          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-4 text-sm font-medium text-fg shadow-md hover:border-link/60 hover:bg-hover disabled:cursor-default disabled:opacity-80 pointer-coarse:min-h-11"
+        >
+          {!activeViewport.moved && searchingArea ? (
+            <Loader2 aria-hidden className="size-3.5 animate-spin text-link" />
+          ) : (
+            <MapPin aria-hidden className="size-3.5 text-link" />
+          )}
+          {!activeViewport.moved && searchingArea ? "Searching…" : "Search this area"}
+        </button>
+      ) : null}
+    </>
+  );
+  const showAreaToolbar = maps && (Boolean(activeViewport.warning) || showAreaButton);
+  const mapFitKey = JSON.stringify([q, lang ?? "", Boolean(committedBounds)]);
+  const areaActionCls =
+    "inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-line bg-surface px-3 text-sm font-medium text-fg-soft hover:border-line-strong hover:bg-hover hover:text-fg pointer-coarse:min-h-11";
+  const mapsPlaceResults =
+    data !== undefined &&
+    data.results.length > 0 &&
+    data.results.every((r) => r.kind === "place" && r.place);
+  const mapBaseKey = maps ? JSON.stringify([q, lang ?? ""]) : null;
+  const keepPlaceholderMap = Boolean(
+    maps && isPlaceholderData && prevMapKey === mapBaseKey && !error,
+  );
+  const renderSingleMap = Boolean(
+    maps &&
+    aiDecided &&
+    !invalidBbox &&
+    !areaUnsupported &&
+    !apiInvalidBbox &&
+    !(error && isSetupGap(error)) &&
+    (committedBounds !== null || mapsPlaceResults || keepPlaceholderMap),
+  );
+  if (renderSingleMap && prevMapKey !== mapBaseKey) {
+    setPrevMapKey(mapBaseKey);
+  } else if (!maps && prevMapKey !== null) {
+    setPrevMapKey(null);
+  }
+  const areaErrorBody =
+    invalidBbox || apiInvalidBbox ? (
+      <div className="py-6">
+        <p className="text-lg font-medium text-fg">This map area isn&apos;t valid</p>
+        <p className="mt-1 text-sm text-muted">
+          {error instanceof ApiError && apiInvalidBbox
+            ? error.message
+            : "Bounding-box coordinates must be valid and cannot cross the date line."}
+        </p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" onClick={clearArea} className={areaActionCls}>
+            Clear area
+          </button>
+        </div>
+      </div>
+    ) : areaUnsupported ? (
+      <div className="py-6">
+        <p className="text-lg font-medium text-fg">Area search isn&apos;t configured</p>
+        <p className="mt-1 text-sm text-muted">
+          Add a bounded maps provider (such as a self-hosted Nominatim instance) to search a map
+          viewport.
+        </p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" onClick={clearArea} className={areaActionCls}>
+            Clear area
+          </button>
+        </div>
+      </div>
+    ) : null;
   const errMsg =
     error instanceof ApiError
       ? error.message
@@ -439,8 +605,18 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 }
               />
             )}
-            {maps && (openAt || (hasData && data.results.length > 0)) && (
+            {maps && (openAt || (hasData && !error && data.results.length > 0)) && (
               <OpenAtPicker value={params.openAt} onChange={setOpenAt} triggerRef={openAtTrigger} />
+            )}
+            {hasBbox && (
+              <button
+                type="button"
+                onClick={clearArea}
+                className="inline-flex h-9 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-link/40 bg-link/8 px-3 text-sm font-medium text-link hover:border-link/60 pointer-coarse:min-h-11"
+              >
+                <span>Clear area</span>
+                <X aria-hidden className="size-3.5 shrink-0" />
+              </button>
             )}
             <Select<typeof DEFAULT_LANGUAGE_VALUE | SearchLanguage>
               label="Results language"
@@ -468,6 +644,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                     lang: value === DEFAULT_LANGUAGE_VALUE ? undefined : value,
                     omit,
                     openAt: params.openAt,
+                    bbox: maps ? rawBbox : undefined,
                   },
                 })
               }
@@ -641,21 +818,130 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
 
               <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
                 <SiteRuleNotice siteRules={siteRules} />
-                {(isPending || !aiDecided) && <ResultSkeleton />}
+                {(isPending || !aiDecided) && !invalidBbox && !renderSingleMap && (
+                  <ResultSkeleton />
+                )}
 
-                {error && !data && aiDecided && isSetupGap(error) && (
+                {invalidBbox && aiDecided && areaErrorBody}
+
+                {error && !data && !invalidBbox && aiDecided && isSetupGap(error) && (
                   <SetupGapState error={error} q={q} type={type} />
                 )}
-                {error && !data && aiDecided && !isSetupGap(error) && (
-                  <ErrorState
-                    title={invalidLens ? "This lens is unavailable" : undefined}
-                    message={errMsg}
-                    onRetry={invalidLens ? undefined : () => void refetch()}
-                    retrying={isFetching}
-                  />
+                {error &&
+                  !data &&
+                  !invalidBbox &&
+                  aiDecided &&
+                  !isSetupGap(error) &&
+                  !renderSingleMap &&
+                  (areaErrorBody ?? (
+                    <ErrorState
+                      title={invalidLens ? "This lens is unavailable" : undefined}
+                      message={errMsg}
+                      onRetry={invalidLens ? undefined : retrySearch}
+                      retrying={isFetching}
+                    />
+                  ))}
+
+                {renderSingleMap && (
+                  <MapResults
+                    key={JSON.stringify([q, lang ?? ""])}
+                    results={mapsPlaceResults ? data.results : []}
+                    groups={mapsPlaceResults ? openGroups : null}
+                    committedBounds={committedBounds}
+                    fitKey={mapFitKey}
+                    isPlaceholder={isPlaceholderData}
+                    keepMap={committedBounds !== null || keepPlaceholderMap}
+                    onBoundsChange={handleBoundsChange}
+                    toolbar={showAreaToolbar ? areaToolbar : undefined}
+                  >
+                    <div className="space-y-3">
+                      {error && (
+                        <div className="space-y-3">
+                          <ErrorState
+                            message={errMsg}
+                            onRetry={retrySearch}
+                            retrying={isFetching}
+                          />
+                          {hasBbox && (
+                            <button type="button" onClick={clearArea} className={areaActionCls}>
+                              Clear area
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {!data || (isPlaceholderData && !mapsPlaceResults) ? (
+                        !error && <ResultSkeleton />
+                      ) : data.results.length === 0 ? (
+                        !error &&
+                        (data.degraded.length > 0 && !data.hidden && !omittedCount ? (
+                          <div className="space-y-3">
+                            <SourcesFailure
+                              items={data.degraded}
+                              onRetry={retrySearch}
+                              retrying={isFetching}
+                            />
+                            {hasBbox && (
+                              <button type="button" onClick={clearArea} className={areaActionCls}>
+                                Clear area
+                              </button>
+                            )}
+                          </div>
+                        ) : data.hint === "home_area_required" ? (
+                          <HomeAreaHint />
+                        ) : (
+                          <div className="py-6 [overflow-wrap:anywhere]">
+                            <p className="text-lg text-fg">
+                              No places found in this area for{" "}
+                              <span className="font-semibold">&ldquo;{q}&rdquo;</span>
+                            </p>
+                            <p className="mt-1 text-sm text-muted">
+                              Move or zoom out on the map and search again, or clear the area
+                              filter.
+                            </p>
+                            <div className="mt-4 flex flex-wrap gap-2">
+                              <button type="button" onClick={clearArea} className={areaActionCls}>
+                                Clear area
+                              </button>
+                              <button
+                                type="button"
+                                onClick={editQuery}
+                                className="inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-line bg-surface px-3 text-sm text-fg-soft hover:border-line-strong hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
+                              >
+                                Edit the search
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      ) : mapsPlaceResults ? (
+                        <>
+                          {openGroups && openAt ? (
+                            <OpenAtPlaces
+                              groups={openGroups}
+                              at={openAt}
+                              newTab={prefs.openInNewTab}
+                              onClear={() => {
+                                // The clear button unmounts; keep keyboard focus on the persistent trigger.
+                                openAtTrigger.current?.focus();
+                                setOpenAt(undefined);
+                              }}
+                            />
+                          ) : (
+                            data.results.map((r) =>
+                              r.kind === "place" && r.place ? (
+                                <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
+                              ) : null,
+                            )
+                          )}
+                          <DegradedNote items={data.degraded} />
+                        </>
+                      ) : (
+                        <ResultSkeleton />
+                      )}
+                    </div>
+                  </MapResults>
                 )}
 
-                {data && aiDecided && (
+                {!renderSingleMap && data && aiDecided && (
                   <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
                     {data.corrections.length > 0 && (
                       <p className="text-[0.95rem] text-fg-soft">
@@ -680,7 +966,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                       data.degraded.length > 0 && !data.hidden && !omittedCount ? (
                         <SourcesFailure
                           items={data.degraded}
-                          onRetry={() => void refetch()}
+                          onRetry={retrySearch}
                           retrying={isFetching}
                         />
                       ) : omittedCount > 0 ? (
@@ -731,29 +1017,6 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                           onEditQuery={editQuery}
                         />
                       )
-                    ) : maps && data.results.every((r) => r.kind === "place" && r.place) ? (
-                      <MapResults
-                        key={JSON.stringify([data.query, lang, params.openAt])}
-                        results={data.results}
-                        groups={openGroups}
-                      >
-                        {openGroups && openAt ? (
-                          <OpenAtPlaces
-                            groups={openGroups}
-                            at={openAt}
-                            newTab={prefs.openInNewTab}
-                            onClear={() => {
-                              // The clear button unmounts; keep keyboard focus on the persistent trigger.
-                              openAtTrigger.current?.focus();
-                              setOpenAt(undefined);
-                            }}
-                          />
-                        ) : (
-                          data.results.map((r) => (
-                            <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
-                          ))
-                        )}
-                      </MapResults>
                     ) : (
                       data.results.map((r) =>
                         r.kind === "place" && r.place ? (
@@ -836,7 +1099,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
     contents
   ) : (
     <SiteMenuProvider
-      key={decisionKey}
+      key={siteMenuKey}
       query={q}
       siteRules={siteRules}
       disabled={stale || !prefsQ.data}

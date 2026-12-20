@@ -55,6 +55,13 @@ export function sameResultScope(
   if (previousKey[1] === "@images" && previousKey.length === 6) {
     return previousKey.at(-2) === (lens ?? "") && previousKey.at(-1) === (lang ?? "");
   }
+  if (previousKey.length === 9) {
+    return (
+      previousKey.at(-4) === (lens ?? "") &&
+      previousKey.at(-3) === (lang ?? "") &&
+      previousKey.at(-2) === (omit ?? "")
+    );
+  }
   return (
     previousKey.at(-3) === (lens ?? "") &&
     previousKey.at(-2) === (lang ?? "") &&
@@ -73,6 +80,7 @@ export const searchQuery = (p: SearchParams) =>
       p.lens ?? "",
       p.lang ?? "",
       p.omit ?? "",
+      ...(p.bbox ? [p.bbox] : []),
     ],
     queryFn: ({ signal }) => fetchSearch(p, signal),
     staleTime: 5 * 60_000,

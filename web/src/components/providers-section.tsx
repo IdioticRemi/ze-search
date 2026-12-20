@@ -89,6 +89,17 @@ const ADVANCED_BOUNDS = new Map<string, AdvancedBounds>([
     },
   ],
   [
+    "nominatim",
+    {
+      timeoutMin: 1000,
+      timeoutMax: 30000,
+      timeoutDefault: 8000,
+      maxConcMin: 1,
+      maxConcMax: 16,
+      maxConcDefault: 4,
+    },
+  ],
+  [
     "brave",
     {
       timeoutMin: 1000,
@@ -640,7 +651,11 @@ function rowSubtitle(p: ProviderInstance): { text: string; mono?: boolean; tone?
   if (p.secretError) {
     return { text: "Key unreadable — enter it again", tone: "warn" };
   }
-  if (p.type === "searxng" && typeof p.config.url === "string" && p.config.url) {
+  if (
+    (p.type === "searxng" || p.type === "nominatim") &&
+    typeof p.config.url === "string" &&
+    p.config.url
+  ) {
     return { text: p.config.url, mono: true };
   }
   if (secretKind(p.type) === "required" && !p.hasSecrets) {
@@ -1008,10 +1023,14 @@ function ProviderEditor({
         )}
       </Field>
 
-      {draft.type === "searxng" && (
+      {(draft.type === "searxng" || draft.type === "nominatim") && (
         <Field
           label="Instance URL"
-          hint="Use the internal address if both run on the same Docker network."
+          hint={
+            draft.type === "nominatim"
+              ? "Address of your self-hosted Nominatim server (no public geocoder is used by default). Use the internal address if both run on the same Docker network."
+              : "Use the internal address if both run on the same Docker network."
+          }
         >
           {(id) => (
             <input
@@ -1019,7 +1038,9 @@ function ProviderEditor({
               required
               type="url"
               inputMode="url"
-              placeholder="https://searx.example.com"
+              placeholder={
+                draft.type === "nominatim" ? "http://nominatim:8080" : "https://searx.example.com"
+              }
               value={typeof draft.config.url === "string" ? draft.config.url : ""}
               onChange={(e) => setConfig("url", e.target.value)}
               className={`${inputCls} font-mono`}

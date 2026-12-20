@@ -46,6 +46,13 @@ var ErrAllFailed = errors.New("all providers failed")
 // ErrNoProviders is returned when nothing serves the requested vertical.
 var ErrNoProviders = errors.New("no provider configured for this vertical")
 
+// ErrBoundedMapsUnsupported is returned when a bounded maps search is requested
+// but no enabled provider supports bounded bounding-box queries.
+var ErrBoundedMapsUnsupported = errors.New("no provider supports bounded map search")
+
+// ErrBadBounds is returned for invalid or misplaced map bounding-box requests.
+var ErrBadBounds = errors.New("invalid map bounds")
+
 type Service struct {
 	mu        sync.RWMutex
 	instances []provider.Instance
@@ -146,6 +153,17 @@ func (s *Service) AvailableVerticals() []api.Vertical {
 	return out
 }
 
+// CanSearchBoundedMaps reports whether at least one enabled maps provider
+// implements genuine bounded bounding-box search.
+func (s *Service) CanSearchBoundedMaps() bool {
+	for _, in := range s.instancesFor(provider.VerticalMaps) {
+		if provider.CanSearchBoundedMaps(in.Provider) {
+			return true
+		}
+	}
+	return false
+}
+
 type Request struct {
 	// Scope isolates user-derived caches, flights and per-profile admission in
 	// key mode (non-secret profile ID). Empty in none mode.
@@ -156,6 +174,9 @@ type Request struct {
 	Language   string
 	SafeSearch int
 	TimeRange  api.TimeRange
+	// Bounds restricts Maps searches to providers implementing BoundedMapsSearcher
+	// and is included in the server cache key.
+	Bounds *api.MapBounds
 	// Rules apply to copies after the shared cache.
 	Rules      []api.DomainRule
 	Tags       []api.DomainTags
@@ -212,7 +233,22 @@ func (s *Service) acquireScope(ctx context.Context, scope string) (func(), error
 
 func (s *Service) Search(ctx context.Context, r Request) (*api.SearchResponse, error) {
 	r.Text = strings.Join(strings.Fields(r.Text), " ")
+	boundsKey := ""
+	if r.Bounds != nil {
+		if r.Vertical != provider.VerticalMaps {
+			return nil, ErrBadBounds
+		}
+		norm, err := provider.NormalizeBounds(*r.Bounds)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrBadBounds, err)
+		}
+		r.Bounds = &norm
+		boundsKey = provider.FormatBounds(norm)
+	}
 	key := strings.Join([]string{string(r.Vertical), r.Text, r.Cursor, r.Language, strconv.Itoa(r.SafeSearch), string(r.TimeRange)}, "\x00")
+	if boundsKey != "" {
+		key += "\x00bbox=" + boundsKey
+	}
 	if r.Scope != "" {
 		key = r.Scope + "\x00" + key
 	}
@@ -388,10 +424,24 @@ func (s *Service) runWave(ctx context.Context, instances []provider.Instance, cu
 			wctx, cancel := context.WithTimeout(ctx, budget)
 			defer cancel()
 			started := s.now()
-			resp, err := in.Provider.Search(wctx, provider.Query{
+			pq := provider.Query{
 				Text: r.Text, Vertical: r.Vertical, Cursor: cur,
 				Language: r.Language, SafeSearch: r.SafeSearch, TimeRange: r.TimeRange,
-			})
+			}
+			var (
+				resp *provider.Response
+				err  error
+			)
+			if r.Bounds != nil {
+				bm, ok := in.Provider.(provider.BoundedMapsSearcher)
+				if !ok || !bm.SupportsBoundedMaps() {
+					err = ErrBoundedMapsUnsupported
+				} else {
+					resp, err = bm.SearchBoundedMaps(wctx, pq, *r.Bounds)
+				}
+			} else {
+				resp, err = in.Provider.Search(wctx, pq)
+			}
 			elapsed := s.now().Sub(started)
 			var rl *provider.RateLimitedError
 			if errors.As(err, &rl) {
@@ -450,6 +500,18 @@ func (s *Service) fanOut(ctx context.Context, r Request) (*api.SearchResponse, b
 	instances := s.instancesFor(r.Vertical)
 	if len(instances) == 0 {
 		return nil, false, nil, ErrNoProviders
+	}
+	if r.Bounds != nil {
+		bounded := make([]provider.Instance, 0, len(instances))
+		for _, in := range instances {
+			if provider.CanSearchBoundedMaps(in.Provider) {
+				bounded = append(bounded, in)
+			}
+		}
+		if len(bounded) == 0 {
+			return nil, false, nil, ErrBoundedMapsUnsupported
+		}
+		instances = bounded
 	}
 	cursors, err := decodeCursor(r.Cursor)
 	if err != nil {

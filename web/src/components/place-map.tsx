@@ -1,9 +1,10 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { Hand, Maximize2, Minus, Plus } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { Result } from "../gen/api";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import type { MapBounds, Result } from "../gen/api";
 import { getActiveProfileHeader } from "../lib/api";
+import { boundsRoughlyEqual, normalizeViewportBounds } from "../lib/map-bounds";
 import "./place-map.css";
 
 const MAX_ZOOM = 19;
@@ -13,9 +14,47 @@ type Props = {
   results: Result[];
   selection: { id: string } | null;
   onSelect: (id: string) => void;
+  /** Committed viewport bounds currently driving results (from URL), if any. */
+  committedBounds?: MapBounds | null;
+  /** Changes when a new query or area mode starts so unbounded searches re-fit. */
+  fitKey?: string;
+  /** True while `results` are TanStack Query placeholderData; unbounded fits
+   * wait until real results for `fitKey` arrive. */
+  isPlaceholder?: boolean;
+  /** Called with settled raw bounds after user pan/zoom (and refreshed after
+   * resize or programmatic centering). `moved` is true only after meaningful
+   * user movement away from the last framed/committed view. */
+  onBoundsChange?: (bounds: MapBounds, moved: boolean) => void;
+  /** Optional toolbar slot rendered above the map canvas (e.g. "Search this area"). */
+  toolbar?: ReactNode;
 };
 
-function fit(map: L.Map, results: Result[]) {
+type Anchor = { center: L.LatLng; zoom: number };
+
+function rawBounds(map: L.Map): MapBounds {
+  const b = map.getBounds();
+  return {
+    west: b.getWest(),
+    south: b.getSouth(),
+    east: b.getEast(),
+    north: b.getNorth(),
+  };
+}
+
+function isMeaningfulMove(map: L.Map, anchor: Anchor | null): boolean {
+  if (!anchor) return false;
+  const zoom = map.getZoom();
+  if (Math.abs(zoom - anchor.zoom) >= 1) return true;
+  const size = map.getSize();
+  const a = map.project(anchor.center, zoom);
+  const b = map.project(map.getCenter(), zoom);
+  const minX = Math.max(24, size.x * 0.15);
+  const minY = Math.max(24, size.y * 0.15);
+  return Math.abs(b.x - a.x) >= minX || Math.abs(b.y - a.y) >= minY;
+}
+
+function fitPlaces(map: L.Map, results: Result[]) {
+  if (!results.length) return;
   const bounds = L.latLngBounds(
     results.map(({ place }) => [place!.lat, place!.lon] as L.LatLngTuple),
   );
@@ -27,17 +66,56 @@ function fit(map: L.Map, results: Result[]) {
   });
 }
 
-export default function PlaceMap({ results, selection, onSelect }: Props) {
+function fitBox(map: L.Map, b: MapBounds) {
+  map.fitBounds(
+    [
+      [b.south, b.west],
+      [b.north, b.east],
+    ],
+    { padding: [0, 0], animate: false },
+  );
+}
+
+function matchesCommitted(map: L.Map, committed: MapBounds): boolean {
+  const norm = normalizeViewportBounds(rawBounds(map));
+  if (!norm.ok) return false;
+  return boundsRoughlyEqual(norm.bounds, committed);
+}
+
+export default function PlaceMap({
+  results,
+  selection,
+  onSelect,
+  committedBounds = null,
+  fitKey = "",
+  isPlaceholder = false,
+  onBoundsChange,
+  toolbar,
+}: Props) {
   const mapElRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layer = useRef<L.TileLayer | null>(null);
   const pins = useRef(new Map<string, { marker: L.Marker; button: HTMLButtonElement }>());
+  const anchorRef = useRef<Anchor | null>(null);
+  const movedRef = useRef(false);
+  const programmaticRef = useRef(false);
+  const mountedRef = useRef(false);
+  const lastFitKeyRef = useRef(fitKey);
+  const fittedKeyRef = useRef<string | null>(null);
+  const lastCommittedRef = useRef<MapBounds | null>(committedBounds);
+  const lastSelectionRef = useRef<{ id: string } | null>(selection);
+  const selectionRef = useRef<{ id: string } | null>(selection);
+  selectionRef.current = selection;
   const select = useEffectEvent(onSelect);
+  const notifyBounds = useEffectEvent((b: MapBounds, moved: boolean) => {
+    onBoundsChange?.(b, moved);
+  });
   const [zoom, setZoom] = useState(0);
-  const [failedResults, setFailedResults] = useState<Result[] | null>(null);
-  const failed = failedResults === results;
+  const [failed, setFailed] = useState(false);
   const [pan, setPan] = useState(false);
 
+  // Create the Leaflet map once so area refreshes replace pins without
+  // tearing down tiles or jumping the viewport.
   useEffect(() => {
     const el = mapElRef.current!;
     const map = L.map(el, {
@@ -49,9 +127,44 @@ export default function PlaceMap({ results, selection, onSelect }: Props) {
       fadeAnimation: false,
     });
     mapRef.current = map;
+
+    const runProgrammatic = (fn: () => void) => {
+      programmaticRef.current = true;
+      try {
+        fn();
+      } finally {
+        programmaticRef.current = false;
+      }
+    };
+
     map.on("zoomend", () => setZoom(map.getZoom()));
+    map.on("moveend", () => {
+      if (programmaticRef.current) return;
+      const moved = isMeaningfulMove(map, anchorRef.current);
+      movedRef.current = moved;
+      notifyBounds(rawBounds(map), moved);
+    });
+
     // Fit before adding tiles to avoid fetching an unrelated initial viewport.
-    fit(map, results);
+    runProgrammatic(() => {
+      if (committedBounds) {
+        fitBox(map, committedBounds);
+        fittedKeyRef.current = fitKey;
+      } else if (results.length) {
+        fitPlaces(map, results);
+        if (!isPlaceholder) {
+          fittedKeyRef.current = fitKey;
+        }
+      } else {
+        map.setView([0, 0], 2, { animate: false });
+      }
+    });
+    setZoom(map.getZoom());
+    anchorRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+    lastFitKeyRef.current = fitKey;
+    lastCommittedRef.current = committedBounds;
+    mountedRef.current = true;
+
     const profile = getActiveProfileHeader();
     const url = "/api/tiles/{z}/{x}/{y}" + (profile ? `?_p=${encodeURIComponent(profile)}` : "");
     const tiles = L.tileLayer(url, { maxZoom: MAX_ZOOM, keepBuffer: 0 });
@@ -59,13 +172,110 @@ export default function PlaceMap({ results, selection, onSelect }: Props) {
     const errors = new Set<HTMLElement>();
     tiles.on("tileerror", ({ tile }: L.TileErrorEvent) => {
       errors.add(tile);
-      setFailedResults(results);
+      setFailed(true);
     });
     tiles.on("tileunload", ({ tile }: L.TileEvent) => {
-      if (errors.delete(tile) && !errors.size) setFailedResults(null);
+      if (errors.delete(tile) && !errors.size) setFailed(false);
     });
     tiles.addTo(map);
+
+    const observer = new ResizeObserver(() => {
+      runProgrammatic(() => map.invalidateSize({ animate: false }));
+      // Refresh bounds for the post-resize viewport without letting a changed
+      // pixel threshold flip whether the user moved the map.
+      notifyBounds(rawBounds(map), movedRef.current);
+    });
+    observer.observe(el);
+
     const entries = pins.current;
+    return () => {
+      mountedRef.current = false;
+      observer.disconnect();
+      tiles.off("tileunload");
+      map.remove();
+      entries.clear();
+      mapRef.current = null;
+      layer.current = null;
+    };
+    // Initial framing reads initial props once; subsequent updates run in dedicated effects.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-frame only when committed bounds change to a box different from the
+  // current viewport (e.g. Back/Forward), or when real (non-placeholder)
+  // results arrive for a new unbounded fitKey.
+  useEffect(() => {
+    if (!mountedRef.current) return;
+    const map = mapRef.current;
+    if (!map) return;
+    const prevKey = lastFitKeyRef.current;
+    const prevBounds = lastCommittedRef.current;
+    lastFitKeyRef.current = fitKey;
+    lastCommittedRef.current = committedBounds;
+
+    const boundsChanged =
+      (committedBounds === null) !== (prevBounds === null) ||
+      (committedBounds !== null &&
+        prevBounds !== null &&
+        !boundsRoughlyEqual(committedBounds, prevBounds));
+    const keyChanged = fitKey !== prevKey;
+
+    if (committedBounds) {
+      if (!boundsChanged && !keyChanged) return;
+      const raw = rawBounds(map);
+      const wrapShift = Math.floor((raw.west + 180) / 360) * 360;
+      if (!matchesCommitted(map, committedBounds)) {
+        programmaticRef.current = true;
+        try {
+          fitBox(map, committedBounds);
+        } finally {
+          programmaticRef.current = false;
+        }
+      } else if (wrapShift !== 0) {
+        // Keep the viewport in [-180, 180) so markers returned in canonical
+        // WGS84 longitudes appear inside the visible map.
+        const c = map.getCenter();
+        programmaticRef.current = true;
+        try {
+          map.setView([c.lat, c.lng - wrapShift], map.getZoom(), { animate: false });
+        } finally {
+          programmaticRef.current = false;
+        }
+      }
+      anchorRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+      movedRef.current = false;
+      fittedKeyRef.current = fitKey;
+      notifyBounds(rawBounds(map), false);
+      return;
+    }
+
+    if (keyChanged && isPlaceholder) {
+      fittedKeyRef.current = null;
+      return;
+    }
+    if (!isPlaceholder && results.length && (keyChanged || fittedKeyRef.current !== fitKey)) {
+      programmaticRef.current = true;
+      try {
+        fitPlaces(map, results);
+      } finally {
+        programmaticRef.current = false;
+      }
+      anchorRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+      movedRef.current = false;
+      fittedKeyRef.current = fitKey;
+      notifyBounds(rawBounds(map), false);
+    }
+  }, [committedBounds, fitKey, isPlaceholder, results]);
+
+  // Sync markers in place without altering the map viewport or tile layer.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const entries = pins.current;
+    for (const { marker } of entries.values()) {
+      marker.remove();
+    }
+    entries.clear();
     results.forEach((result, index) => {
       const button = document.createElement("button");
       button.type = "button";
@@ -89,34 +299,61 @@ export default function PlaceMap({ results, selection, onSelect }: Props) {
         iconAnchor: [14, 14],
       });
 
+      const active = result.id === selectionRef.current?.id;
+      button.setAttribute("aria-current", String(active));
       const marker = L.marker([result.place!.lat, result.place!.lon], {
         icon,
         keyboard: false,
+        zIndexOffset: active ? 1000 : 0,
       }).addTo(map);
       entries.set(result.id, { marker, button });
     });
-    const observer = new ResizeObserver(() => map.invalidateSize({ animate: false }));
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      tiles.off("tileunload");
-      map.remove();
-      entries.clear();
-      mapRef.current = null;
-      layer.current = null;
-    };
   }, [results]);
 
+  // Pan to a newly selected place, updating anchor & clearing stale moved
+  // bounds so selecting a pin neither triggers Search this area on a tiny
+  // nudge nor submits pre-selection coordinates.
   useEffect(() => {
+    const selectionChanged = lastSelectionRef.current !== selection;
+    lastSelectionRef.current = selection;
+    if (!selectionChanged) return;
+    let panned = false;
     for (const [id, { marker, button }] of pins.current) {
       const active = id === selection?.id;
       button.setAttribute("aria-current", String(active));
       marker.setZIndexOffset(active ? 1000 : 0);
-      if (active) mapRef.current?.panTo(marker.getLatLng(), { animate: false });
+      if (active && mapRef.current) {
+        programmaticRef.current = true;
+        try {
+          mapRef.current.panTo(marker.getLatLng(), { animate: false });
+          panned = true;
+        } finally {
+          programmaticRef.current = false;
+        }
+      }
     }
-  }, [selection, results]);
+    if (panned && mapRef.current) {
+      anchorRef.current = { center: mapRef.current.getCenter(), zoom: mapRef.current.getZoom() };
+      movedRef.current = false;
+      notifyBounds(rawBounds(mapRef.current), false);
+    }
+  }, [selection]);
 
   const selected = results.find((result) => result.id === selection?.id);
+
+  const showAllPlaces = () => {
+    const map = mapRef.current;
+    if (!map || !results.length) return;
+    programmaticRef.current = true;
+    try {
+      fitPlaces(map, results);
+    } finally {
+      programmaticRef.current = false;
+    }
+    anchorRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+    movedRef.current = false;
+    onBoundsChange?.(rawBounds(map), false);
+  };
 
   return (
     <div className="ze-place-map relative isolate size-full">
@@ -134,32 +371,45 @@ export default function PlaceMap({ results, selection, onSelect }: Props) {
         aria-label="Interactive map"
       />
 
-      {selected && !failed && (
+      {(selected || failed || toolbar) && (
+        <div className="pointer-events-none absolute top-3 right-18 left-3 z-[500] flex flex-col items-center gap-2">
+          {failed && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-auto inline-flex items-center gap-2 self-start rounded-xl border border-line bg-surface px-3 py-1 text-xs shadow-sm"
+            >
+              <span>Map tiles unavailable</span>
+              <button
+                type="button"
+                className="min-h-8 font-medium text-link hover:underline pointer-coarse:min-h-11"
+                onClick={() => layer.current?.redraw()}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {toolbar && <div className="pointer-events-auto max-w-full">{toolbar}</div>}
+          {selected && !failed && !toolbar && (
+            <button
+              type="button"
+              className="pointer-events-auto max-w-full cursor-pointer self-start truncate rounded-xl border border-line bg-surface px-3 py-2 text-sm font-medium text-link shadow-sm hover:underline pointer-coarse:min-h-11"
+              onClick={() => onSelect(selected.id)}
+            >
+              {selected.title}
+            </button>
+          )}
+        </div>
+      )}
+
+      {selected && !failed && toolbar && (
         <button
           type="button"
-          className="absolute top-3 left-3 z-[500] max-w-[calc(100%-5rem)] cursor-pointer truncate rounded-xl border border-line bg-surface px-3 py-2 text-sm font-medium text-link shadow-sm hover:underline pointer-coarse:min-h-11"
+          className="absolute bottom-9 left-2 z-[500] max-w-[calc(100%-1rem)] cursor-pointer truncate rounded-xl border border-line bg-surface px-3 py-1.5 text-sm font-medium text-link shadow-sm hover:underline pointer-coarse:min-h-11 sm:bottom-2 sm:max-w-[calc(100%-14rem)]"
           onClick={() => onSelect(selected.id)}
         >
           {selected.title}
         </button>
-      )}
-      {failed && (
-        <div
-          className="pointer-events-none absolute top-3 right-18 left-3 z-[500]"
-          role="status"
-          aria-live="polite"
-        >
-          <div className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-1 text-xs shadow-sm">
-            <span>Map tiles unavailable</span>
-            <button
-              type="button"
-              className="min-h-8 font-medium text-link hover:underline pointer-coarse:min-h-11"
-              onClick={() => layer.current?.redraw()}
-            >
-              Retry
-            </button>
-          </div>
-        </div>
       )}
 
       <div className="absolute top-3 right-3 z-[500] grid gap-2">
@@ -204,7 +454,8 @@ export default function PlaceMap({ results, selection, onSelect }: Props) {
             className="ze-place-map-btn"
             aria-label="Show all places"
             title="Show all places"
-            onClick={() => mapRef.current && fit(mapRef.current, results)}
+            disabled={!results.length}
+            onClick={showAllPlaces}
           >
             <Maximize2 aria-hidden className="size-4" />
           </button>
@@ -214,7 +465,7 @@ export default function PlaceMap({ results, selection, onSelect }: Props) {
       <div className="absolute right-2 bottom-2 z-[500] rounded-md bg-surface/95 px-2 py-1 text-[0.6875rem] text-fg-soft">
         ©{" "}
         <a
-          className="hover:underline text-link"
+          className="text-link hover:underline"
           href="https://www.openstreetmap.org/copyright"
           target="_blank"
           rel="noopener noreferrer"

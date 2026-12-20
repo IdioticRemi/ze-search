@@ -15,7 +15,10 @@ var nearPhrases = []string{
 	"around me", "near me", "nearby", "dichtbij",
 }
 
-func nearbyQuery(q, label string) (string, bool) {
+// stripNearbyPhrase removes a "near me"-style phrase unless the query already
+// names another location target. Used when an explicit map viewport replaces
+// implicit proximity.
+func stripNearbyPhrase(q string) (string, bool) {
 	words := queryWords.FindAllStringIndex(q, -1)
 	for _, phrase := range nearPhrases {
 		parts := strings.Fields(phrase)
@@ -41,15 +44,26 @@ func nearbyQuery(q, label string) (string, bool) {
 			if explicitPlace(rest) {
 				return q, false
 			}
-			if len(queryWords.FindAllString(rest, -1)) == 0 || label == "" {
+			if len(queryWords.FindAllString(rest, -1)) == 0 {
 				return "", true
 			}
-			// The capped upstream experiment favoured "in" (60 nearby results)
-			// over "near" (57) and a plain suffix (18).
-			return rest + " in " + label, true
+			return rest, true
 		}
 	}
 	return q, false
+}
+
+func nearbyQuery(q, label string) (string, bool) {
+	rest, matched := stripNearbyPhrase(q)
+	if !matched {
+		return q, false
+	}
+	if rest == "" || label == "" {
+		return "", true
+	}
+	// The capped upstream experiment favoured "in" (60 nearby results)
+	// over "near" (57) and a plain suffix (18).
+	return rest + " in " + label, true
 }
 
 func explicitPlace(rest string) bool {

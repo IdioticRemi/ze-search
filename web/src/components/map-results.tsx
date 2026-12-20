@@ -1,6 +1,6 @@
 import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from "react";
 import { MapSelection } from "../lib/map-selection";
-import type { Result } from "../gen/api";
+import type { MapBounds, Result } from "../gen/api";
 import { hasCoordinates } from "../lib/map-links";
 import type { OpenAtGroups } from "../lib/opening-hours";
 
@@ -9,22 +9,42 @@ const PlaceMap = lazy(() => import("./place-map"));
 export function MapResults({
   results,
   groups,
+  committedBounds = null,
+  fitKey = "",
+  isPlaceholder = false,
+  keepMap = false,
+  onBoundsChange,
+  toolbar,
   children,
 }: {
   results: Result[];
   groups: OpenAtGroups | null;
+  committedBounds?: MapBounds | null;
+  fitKey?: string;
+  isPlaceholder?: boolean;
+  /** Keeps the map mounted even when there are zero pins (e.g. empty or failed area search). */
+  keepMap?: boolean;
+  onBoundsChange?: (bounds: MapBounds, moved: boolean) => void;
+  toolbar?: ReactNode;
   children: ReactNode;
 }) {
   // Each selection recenters the map, even after panning away from the same pin.
   const [selection, select] = useState<{ id: string } | null>(null);
-  const selectedId = selection?.id ?? null;
   const map = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const pins = useMemo(() => {
     const visible = groups ? [...groups.open, ...groups.unknown] : results;
     return visible.filter((r) => r.place && hasCoordinates(r.place));
   }, [groups, results]);
-  if (!pins.length) return children;
+  // Clear selection once its pin leaves non-placeholder results so Back/Forward
+  // never resurrects an old selection and overrides the restored viewport.
+  if (selection && !isPlaceholder && !pins.some((pin) => pin.id === selection.id)) {
+    select(null);
+  }
+  const selectedId = selection && pins.some((pin) => pin.id === selection.id) ? selection.id : null;
+  const activeSelection = selectedId ? selection : null;
+
+  if (!pins.length && !keepMap && !committedBounds) return children;
 
   function show(id: string) {
     select({ id });
@@ -54,7 +74,16 @@ export function MapResults({
             <p className="grid h-full place-items-center text-sm text-muted">Loading map…</p>
           }
         >
-          <PlaceMap results={pins} selection={selection} onSelect={reveal} />
+          <PlaceMap
+            results={pins}
+            selection={activeSelection}
+            onSelect={reveal}
+            committedBounds={committedBounds}
+            fitKey={fitKey}
+            isPlaceholder={isPlaceholder}
+            onBoundsChange={onBoundsChange}
+            toolbar={toolbar}
+          />
         </Suspense>
       </div>
     </div>
