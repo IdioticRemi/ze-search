@@ -4,6 +4,7 @@ import { useWebPlaces } from "../lib/web-places";
 import { localIntent } from "../lib/places";
 import { verticalsQuery } from "../lib/available-verticals";
 import { HomeAreaHint, PlaceItem } from "../components/places";
+import { MapResults } from "../components/map-results";
 import { OpenAtPicker, OpenAtPlaces } from "../components/open-at";
 import { groupOpenAt, parseOpenAt } from "../lib/opening-hours";
 import { useAvailableVerticals } from "../lib/available-verticals";
@@ -366,13 +367,15 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
     if (!q.trim()) void navigate({ to: "/", replace: true });
   }, [q, navigate]);
 
-  if (!q.trim()) return null;
-
   const stale = isFetching && isPlaceholderData;
   // Only regroups loaded places: openAt is never part of the API request or its cache key.
   // Placeholder rows can be another vertical's, so never group them or offer the picker on them.
-  const openAt = maps ? parseOpenAt(params.openAt) : null;
-  const openGroups = openAt && hasData ? groupOpenAt(data.results, openAt) : null;
+  const openAt = useMemo(() => (maps ? parseOpenAt(params.openAt) : null), [maps, params.openAt]);
+  const openGroups = useMemo(
+    () => (openAt && hasData ? groupOpenAt(data.results, openAt) : null),
+    [openAt, hasData, data],
+  );
+  if (!q.trim()) return null;
   const setOpenAt = (value: string | undefined) =>
     void navigate({ to: "/search", search: { q, type, lang, openAt: value } });
   const errMsg =
@@ -405,7 +408,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
 
       <div className="safe-area-x mx-auto flex max-w-[80rem] gap-8 pt-4 pb-16 sm:[--page-gutter:1.5rem]">
         <div aria-hidden className="hidden shrink-0 md:block md:w-40" />
-        <div className={`min-w-0 flex-1 ${images ? "" : "md:max-w-[44rem]"}`}>
+        <div className={`min-w-0 flex-1 ${images || maps ? "" : "md:max-w-[44rem]"}`}>
           <div className="mb-3 flex min-h-11 flex-wrap items-center gap-2 sm:gap-3">
             <VerticalTabs
               q={q}
@@ -728,17 +731,29 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                           onEditQuery={editQuery}
                         />
                       )
-                    ) : openGroups && openAt ? (
-                      <OpenAtPlaces
+                    ) : maps && data.results.every((r) => r.kind === "place" && r.place) ? (
+                      <MapResults
+                        key={JSON.stringify([data.query, lang, params.openAt])}
+                        results={data.results}
                         groups={openGroups}
-                        at={openAt}
-                        newTab={prefs.openInNewTab}
-                        onClear={() => {
-                          // The clear button unmounts; keep keyboard focus on the persistent trigger.
-                          openAtTrigger.current?.focus();
-                          setOpenAt(undefined);
-                        }}
-                      />
+                      >
+                        {openGroups && openAt ? (
+                          <OpenAtPlaces
+                            groups={openGroups}
+                            at={openAt}
+                            newTab={prefs.openInNewTab}
+                            onClear={() => {
+                              // The clear button unmounts; keep keyboard focus on the persistent trigger.
+                              openAtTrigger.current?.focus();
+                              setOpenAt(undefined);
+                            }}
+                          />
+                        ) : (
+                          data.results.map((r) => (
+                            <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
+                          ))
+                        )}
+                      </MapResults>
                     ) : (
                       data.results.map((r) =>
                         r.kind === "place" && r.place ? (

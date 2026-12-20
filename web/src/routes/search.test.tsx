@@ -91,6 +91,8 @@ vi.mock("@tanstack/react-router", () => ({
     </a>
   ),
 }));
+// Leaflet needs a real layout and ResizeObserver. The Maps journey covers it in Chromium.
+vi.mock("../components/place-map", () => ({ default: () => null }));
 vi.mock("../components/search-box", () => ({
   SearchBox: ({ ref }: { ref?: React.Ref<{ focus: () => void; insertBang: () => void }> }) => {
     if (ref && typeof ref === "object" && "current" in ref) {
