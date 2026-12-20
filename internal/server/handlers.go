@@ -120,6 +120,7 @@ type searchInput struct {
 	vertical provider.Vertical
 	lens     *api.Lens
 	omit     []string
+	bounds   *api.MapBounds
 }
 
 func validSearchLanguage(lang string) bool {
@@ -212,6 +213,23 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 		writeError(w, http.StatusNotFound, "vertical_disabled", "this tab is turned off on this installation")
 		return in, false
 	}
+	if qs.Has("bbox") {
+		bboxes := qs["bbox"]
+		if in.vertical != provider.VerticalMaps || len(bboxes) != 1 {
+			writeError(w, http.StatusBadRequest, "invalid_bbox", "invalid map area bounds")
+			return in, false
+		}
+		b, err := provider.ParseBounds(bboxes[0])
+		if err != nil {
+			msg := "invalid map area bounds"
+			if errors.Is(err, provider.ErrDatelineBounds) {
+				msg = "area cannot cross the date line"
+			}
+			writeError(w, http.StatusBadRequest, "invalid_bbox", msg)
+			return in, false
+		}
+		in.bounds = &b
+	}
 	if code, msg := checkSearchText(in); code != "" {
 		writeError(w, http.StatusBadRequest, code, msg)
 		return in, false
@@ -280,18 +298,36 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 			text = rewriteLensQuery(text, lensDomains)
 		}
 	}
+	homeArea := prefs.HomeArea
 	if in.vertical == provider.VerticalMaps {
-		label := ""
-		if prefs.HomeArea != nil {
-			label = prefs.HomeArea.Label
-		}
-		text, near = nearbyQuery(text, label)
-		if near && text == "" {
-			out := &api.SearchResponse{Query: in.text, Results: []api.Result{}, Answers: []api.Answer{}, Suggestions: []string{}, Corrections: []string{}, Degraded: []api.Degraded{}}
-			if prefs.HomeArea == nil {
-				out.Hint = "home_area_required"
+		if in.bounds != nil {
+			var wasNear bool
+			text, wasNear = stripNearbyPhrase(text)
+			// An explicit viewport replaces "near me": never send or apply the
+			// home location as a proximity filter for bounded area searches.
+			if wasNear {
+				homeArea = nil
 			}
-			return out, policy, nil
+			if wasNear && text == "" {
+				if !s.search.CanSearchBoundedMaps() {
+					return nil, policy, search.ErrBoundedMapsUnsupported
+				}
+				out := &api.SearchResponse{Query: in.text, Results: []api.Result{}, Answers: []api.Answer{}, Suggestions: []string{}, Corrections: []string{}, Degraded: []api.Degraded{}}
+				return out, policy, nil
+			}
+		} else {
+			label := ""
+			if prefs.HomeArea != nil {
+				label = prefs.HomeArea.Label
+			}
+			text, near = nearbyQuery(text, label)
+			if near && text == "" {
+				out := &api.SearchResponse{Query: in.text, Results: []api.Result{}, Answers: []api.Answer{}, Suggestions: []string{}, Corrections: []string{}, Degraded: []api.Degraded{}}
+				if prefs.HomeArea == nil {
+					out.Hint = "home_area_required"
+				}
+				return out, policy, nil
+			}
 		}
 	}
 	var omitDomains []string
@@ -306,11 +342,12 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		Language:    resolveSearchLanguage(in.lang, prefs.Language),
 		SafeSearch:  prefs.SafeSearch,
 		TimeRange:   in.time,
+		Bounds:      in.bounds,
 		Rules:       rules,
 		Tags:        tags,
 		TagEffects:  prefs.TagEffects,
 		Lists:       policy.Lists,
-		HomeArea:    prefs.HomeArea,
+		HomeArea:    homeArea,
 		NearMe:      near,
 		LensDomains: lensDomains,
 		OmitDomains: omitDomains,
@@ -334,6 +371,14 @@ func writeSearchError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, search.ErrBadCursor):
 		writeError(w, http.StatusBadRequest, "invalid_page", "invalid page cursor")
+	case errors.Is(err, search.ErrBadBounds):
+		msg := "invalid map area bounds"
+		if errors.Is(err, provider.ErrDatelineBounds) {
+			msg = "area cannot cross the date line"
+		}
+		writeError(w, http.StatusBadRequest, "invalid_bbox", msg)
+	case errors.Is(err, search.ErrBoundedMapsUnsupported):
+		writeError(w, http.StatusNotImplemented, "area_search_unsupported", "area search requires a configured bounded maps provider (such as Nominatim)")
 	case errors.Is(err, search.ErrNoProviders):
 		writeError(w, http.StatusServiceUnavailable, "no_providers", "no search provider is configured")
 	case errors.Is(err, context.Canceled):
@@ -811,5 +856,6 @@ func (s *Server) handleVerticals(w http.ResponseWriter, _ *http.Request) {
 			out = append(out, v)
 		}
 	}
-	writeJSON(w, http.StatusOK, api.VerticalsResponse{Verticals: out})
+	mapArea := !s.tabDisabled(api.VerticalMaps) && s.search.CanSearchBoundedMaps()
+	writeJSON(w, http.StatusOK, api.VerticalsResponse{Verticals: out, MapAreaSearch: mapArea})
 }

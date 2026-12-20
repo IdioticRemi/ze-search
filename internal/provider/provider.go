@@ -65,6 +65,21 @@ type Suggester interface {
 	Suggest(ctx context.Context, text string) ([]string, error)
 }
 
+// BoundedMapsSearcher is optionally implemented by providers that support
+// genuine server-side bounding-box place searches strictly constrained to
+// bounds. Providers that do not implement it are never called for bounded map
+// searches and do not advertise area search.
+type BoundedMapsSearcher interface {
+	SupportsBoundedMaps() bool
+	SearchBoundedMaps(ctx context.Context, q Query, bounds api.MapBounds) (*Response, error)
+}
+
+// CanSearchBoundedMaps reports whether p can execute bounded map searches.
+func CanSearchBoundedMaps(p Provider) bool {
+	b, ok := p.(BoundedMapsSearcher)
+	return ok && b.SupportsBoundedMaps()
+}
+
 // Policy is optionally implemented by providers whose upstream terms restrict
 // caching search results or sending them to AI models. Providers that do not
 // implement Policy are both cacheable and eligible for AI grounding.

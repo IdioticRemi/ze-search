@@ -25,6 +25,7 @@ import (
 	_ "github.com/IdioticRemi/ze-search/internal/providers/brave"
 	_ "github.com/IdioticRemi/ze-search/internal/providers/marginalia"
 	_ "github.com/IdioticRemi/ze-search/internal/providers/mojeek"
+	_ "github.com/IdioticRemi/ze-search/internal/providers/nominatim"
 	"github.com/IdioticRemi/ze-search/internal/providers/searxng"
 	"github.com/IdioticRemi/ze-search/internal/rates"
 	"github.com/IdioticRemi/ze-search/internal/search"

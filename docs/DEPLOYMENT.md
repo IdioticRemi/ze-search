@@ -339,9 +339,21 @@ Each provider row also shows health status and aggregate usage counters (request
 | Provider | Tabs | Cost & limits | Where to get a key | Notes |
 | --- | --- | --- | --- | --- |
 | **SearXNG** | Web, Images, Maps, News, Videos + autocomplete | Free (self-hosted) | Self-hosted ([docs.searxng.org](https://docs.searxng.org/)) | Enable `json` in `search.formats` in `settings.yml`. Default timeout 8 s, max concurrency 4. |
+| **Nominatim** | Maps (including **Search this area**) | Free (self-hosted) | Self-hosted ([nominatim.org](https://nominatim.org/)) | Explicitly configure your own instance URL (no public geocoder is used by default). Default timeout 8 s, max concurrency 4. |
 | **Brave Search** | Web, Images, News, Videos (choose per provider; each tab bills its own requests, and providers saved before tabs existed stay Web-only) | $5 per 1,000 requests, with $5/month free credit (~1,000 searches). Card required; free credit requires attribution. | [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com/) | Requires `ZE_SECRET_KEY`. Brave keeps API query logs for 90 days (zero retention is Enterprise only). Results are not cached or used for AI answers to comply with Brave's terms. |
 | **Mojeek** | Web | About £2 per 1,000 requests, pay as you go. Card required, no auto-charge. | [mojeek.com/services/search/web-search-api](https://www.mojeek.com/services/search/web-search-api/) | Requires `ZE_SECRET_KEY`. Independent UK index, no user tracking; API queries kept up to 90 days solely to fix faults (zero retention on custom plans). |
 | **Marginalia** | Web | Free for non-commercial use. Shared public key is limited to 1 request per 5 seconds. | [about.marginalia-search.com/article/api](https://about.marginalia-search.com/article/api/) (email `contact@marginalia-search.com` for a key) | Leave the API key blank to use the shared public key (no `ZE_SECRET_KEY` needed). Small, non-commercial web index; free-key results are CC-BY-NC-SA 4.0. |
+
+#### Bounded area search ("Search this area")
+
+SearXNG's JSON `/search` API does not accept or forward bounding-box parameters on its `map` category, so SearXNG alone only supports unbounded Maps searches. To enable **Search this area** on the map, add a self-hosted **Nominatim** provider in **Settings → Providers** (or `/manage` in `ZE_AUTH=key` mode) pointing at your instance URL. ze-search never contacts a public geocoder silently, never geocodes from the browser, and never geocodes through the map tile proxy.
+
+When **Search this area** is enabled and used, your server sends `GET /search` to your configured Nominatim instance with:
+
+- `q` (search text; any "near me" phrase is stripped when a viewport replaces it, so your home area is not sent)
+- `format=jsonv2`, `addressdetails=1`, `extratags=1`, `limit=20`
+- `accept-language` (when a specific language is selected instead of `auto` or `all`)
+- `viewbox=<west>,<south>,<east>,<north>` and `bounded=1` (strict bounding-box search; dateline-crossing boxes are rejected)
 
 ### Optional AI answers
 

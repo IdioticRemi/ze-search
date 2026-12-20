@@ -27,8 +27,18 @@ const (
 	VerticalVideos Vertical = "videos"
 )
 
+// MapBounds is a normalized WGS84 geographic bounding box for bounded place
+// searches. South < North and West < East (dateline-crossing boxes are rejected).
+type MapBounds struct {
+	West  float64 `json:"west"`
+	South float64 `json:"south"`
+	East  float64 `json:"east"`
+	North float64 `json:"north"`
+}
+
 type VerticalsResponse struct {
-	Verticals []Vertical `json:"verticals"`
+	Verticals     []Vertical `json:"verticals"`
+	MapAreaSearch bool       `json:"mapAreaSearch,omitempty"`
 }
 
 // PlaceInfo is a text-only place answer; maps are explicit outbound links.

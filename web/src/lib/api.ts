@@ -1,4 +1,5 @@
 import type { SearchLanguage } from "./languages";
+import { formatMapBounds, parseMapBounds } from "./map-bounds";
 import { parseOmitParam } from "./omit";
 import type { VerticalId } from "./verticals";
 import type {
@@ -339,6 +340,7 @@ export type SearchParams = {
   lens?: string;
   lang?: SearchLanguage;
   omit?: string;
+  bbox?: string;
 };
 
 declare global {
@@ -367,6 +369,11 @@ function takeBootRequest(
   const omitMatch = p.omit
     ? omits.length === 1 && parseOmitParam(omits[0]) === p.omit
     : !b.has("omit");
+  const bboxes = b.getAll("bbox");
+  const bootBbox = bboxes.length === 1 ? parseMapBounds(bboxes[0]) : null;
+  const bboxMatch = p.bbox
+    ? bboxes.length === 1 && bootBbox !== null && formatMapBounds(bootBbox) === p.bbox
+    : !b.has("bbox");
   const same =
     b.get("q") === p.q &&
     (b.get("page") ?? "") === (p.page ?? "") &&
@@ -374,7 +381,8 @@ function takeBootRequest(
     (b.get("type") ?? "") === (p.type ?? "") &&
     (b.get("lens") ?? "") === (p.lens ?? "") &&
     langMatch &&
-    omitMatch;
+    omitMatch &&
+    bboxMatch;
   if (!same) return undefined;
   const abort = () => boot.abort?.abort();
   if (signal?.aborted) abort();
@@ -390,6 +398,7 @@ export function searchQueryString(p: SearchParams): string {
   if (p.lens) qs.set("lens", p.lens);
   if (p.lang) qs.set("lang", p.lang);
   if (p.omit) qs.set("omit", p.omit);
+  if (p.bbox) qs.set("bbox", p.bbox);
   return qs.toString();
 }
 
