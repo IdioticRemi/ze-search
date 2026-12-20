@@ -6,7 +6,7 @@ ze-search is a private, self-hosted search aggregator (one Go binary + embedded 
 
 - **Never hit `search.exor.be` or reuse `./data`.** Use `vp run dev` (throwaway data dir + loopback stub). Any manual run needs a fresh `ZE_DATA_DIR` and empty/loopback `ZE_SEARXNG_URL`.
 - **Never kill processes by pattern** (`pkill -f`, `Stop-Process -Name`, `taskkill /IM`). Only kill a PID you spawned or verified to own your port/worktree. Never detach dev servers (`nohup`, `setsid`, `tmux`, `Start-Process`).
-- **Worktree setup:** while `.t3/setup-running` names a live PID, wait for `.t3/setup-done` instead of running `vp install`.
+- **Worktree setup:** while `.t3/setup-running` names a live PID, wait for `.t3/setup-done` (or read `.t3/setup-failed`) instead of running `vp install`. No marker at all means setup never ran: run `go run ./tools/setup-worktree`. After a rebase or pull brings in new dependencies, run `vp install`.
 - **Git/PRs:** never commit or open a PR unless asked. Use conventional commit titles and [.github/pull_request_template.md](.github/pull_request_template.md).
 
 ## Commands
