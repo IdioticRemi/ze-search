@@ -31,6 +31,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 	"github.com/IdioticRemi/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/tiles"
 )
 
 type Server struct {
@@ -43,6 +44,7 @@ type Server struct {
 	bangs       *bangs.Index
 	ai          *ai.Service
 	images      *imgproxy.Service
+	tiles       *tiles.Service
 	rates       *rates.Service
 	pages       *pages.Reader
 	paywalls    *paywall.Service
@@ -59,7 +61,7 @@ func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Servi
 	if err != nil {
 		return nil, fmt.Errorf("load bangs: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, box: box, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, rates: rs, pages: pg, paywalls: pw, authLimiter: newAuthRateLimiter()}
+	s := &Server{cfg: cfg, store: st, box: box, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, tiles: tiles.NewService(), rates: rs, pages: pg, paywalls: pw, authLimiter: newAuthRateLimiter()}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use `vp run dev`")
@@ -123,6 +125,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 	mux.HandleFunc("POST /api/paywall-checks", s.requireProfile(s.handlePaywallChecks))
 	mux.HandleFunc("GET /api/verticals", s.requireProfile(s.handleVerticals))
 	mux.HandleFunc("GET /api/rates", s.requireProfile(s.handleRates))
+	mux.HandleFunc("GET /api/tiles/{z}/{x}/{y}", s.requireProfile(s.handleTile))
 	mux.HandleFunc("GET /api/prefs", s.requireProfile(s.handleGetPrefs))
 	mux.HandleFunc("PUT /api/prefs", s.requireProfile(s.handlePutPrefs))
 	mux.HandleFunc("GET /api/domain-rules", s.requireProfile(s.handleListDomainRules))
@@ -340,6 +343,9 @@ func safeLogPath(path string) string {
 	if strings.HasPrefix(path, "/api/bangs/custom/") {
 		return "/api/bangs/custom/{trigger}"
 	}
+	if strings.HasPrefix(path, "/api/tiles/") {
+		return "/api/tiles/{z}/{x}/{y}"
+	}
 	return path
 }
 
@@ -350,7 +356,7 @@ func logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/fav/") || r.URL.Path == imgproxy.Path {
+		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/fav/") || r.URL.Path == imgproxy.Path || strings.HasPrefix(r.URL.Path, "/api/tiles/") {
 			return
 		}
 		slog.Info("http", "method", r.Method, "path", safeLogPath(r.URL.Path), "status", sw.status, "ms", time.Since(start).Milliseconds())

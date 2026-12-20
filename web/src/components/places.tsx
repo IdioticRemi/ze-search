@@ -2,7 +2,8 @@ import { categoryLabel, hasCoordinates, mapLinks } from "../lib/map-links";
 import { formatDistance } from "../lib/distance";
 import { Menu } from "@base-ui/react/menu";
 import { Link } from "@tanstack/react-router";
-import { useState, useEffect, useRef } from "react";
+import { useContext, useState, useEffect, useRef } from "react";
+import { MapSelection } from "../lib/map-selection";
 import { DirectionsQrDialog } from "./directions-qr";
 import type { PlaceInfo, Result } from "../gen/api";
 import { isAndroid, useMapsTarget, type MapsTarget } from "../lib/device";
@@ -52,7 +53,7 @@ export function PlaceActions({ result, newTab }: { result: Result; newTab: boole
     "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg px-2 text-sm text-link hover:bg-hover focus-visible:outline-link";
   return (
     <>
-      <div className="flex min-w-0 items-center gap-0.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-0.5">
         <a
           className={cls}
           href={target === "device" ? links.device : links.directions}
@@ -149,9 +150,35 @@ export function PlaceItem({
   const target = useMapsTarget();
   const place = result.place!;
   const Title = nested ? "h3" : "h2";
+  const map = useContext(MapSelection);
+  const number = map ? map.pins.indexOf(result) + 1 : 0;
+  const selected = map?.selectedId === result.id;
   return (
-    <article data-result={compact ? undefined : ""} className="min-w-0 py-2.5">
-      <Title className="truncate text-lg font-medium sm:text-xl">
+    <article
+      data-result={compact ? undefined : ""}
+      data-place={map ? result.id : undefined}
+      className={
+        map
+          ? `relative min-w-0 scroll-mt-20 rounded-xl border py-3 pr-2 pl-12 ${selected ? "border-link/50 bg-link/8" : "border-transparent hover:bg-hover"}`
+          : "min-w-0 py-2.5"
+      }
+    >
+      {map && number > 0 && (
+        <button
+          type="button"
+          className="group absolute top-1.5 left-0.5 grid size-11 place-items-center rounded-full"
+          aria-label={`Show ${result.title} on map`}
+          aria-pressed={selected}
+          onClick={() => map.show(result.id)}
+        >
+          <span
+            className={`grid size-7 place-items-center rounded-full text-sm font-semibold tabular-nums group-hover:ring-2 group-hover:ring-link/40 ${selected ? "bg-accent text-on-accent" : "bg-link text-bg"}`}
+          >
+            {number}
+          </span>
+        </button>
+      )}
+      <Title className={`${map ? "wrap-anywhere" : "truncate"} text-lg font-medium sm:text-xl`}>
         <a
           data-result-link={compact ? undefined : ""}
           href={mapLinks(result.title, place)[target]}
@@ -161,7 +188,9 @@ export function PlaceItem({
           {result.title}
         </a>
       </Title>
-      <p className="truncate text-[0.8125rem] leading-[1.125rem] text-muted">
+      <p
+        className={`${map ? "wrap-anywhere" : "truncate"} text-[0.8125rem] leading-[1.125rem] text-muted`}
+      >
         {[
           categoryLabel(place.category),
           formatDistance(place.distanceM),

@@ -24,6 +24,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 	"github.com/IdioticRemi/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/tiles"
 )
 
 type routeClass int
@@ -125,6 +126,8 @@ func splitPattern(pattern string) (method, path string) {
 func TestRouteAccessMatrixExhaustive(t *testing.T) {
 	keyEnv := newKeyModeEnv(t, "https://search.example")
 	noneSrv, noneHandler := newNoneModeMatrixServer(t)
+	keyEnv.srv.tiles = tiles.New(fakeTileGetter{}, time.Now)
+	noneSrv.tiles = tiles.New(fakeTileGetter{}, time.Now)
 
 	signedImg := keyEnv.srv.images.URL(imgproxy.Thumb, "https://img.example.com/t.png")
 
@@ -162,6 +165,7 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "POST /api/paywall-checks", class: routeProfile},
 		{pattern: "GET /api/verticals", class: routeProfile},
 		{pattern: "GET /api/rates", class: routeProfile},
+		{pattern: "GET /api/tiles/{z}/{x}/{y}", path: "/api/tiles/0/0/0", class: routeProfile},
 		{pattern: "GET /api/prefs", class: routeProfile},
 		{pattern: "PUT /api/prefs", class: routeProfile},
 		{pattern: "GET /api/domain-rules", class: routeProfile},

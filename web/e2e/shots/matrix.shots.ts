@@ -140,6 +140,7 @@ async function captureNoneView(page: Page, view: ViewName) {
     case "maps":
       await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=maps`);
       await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+      await expect(page.locator(".leaflet-tile-loaded").first()).toBeVisible();
       break;
     case "suggestions": {
       await page.goto("/");

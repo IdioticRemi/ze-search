@@ -306,6 +306,68 @@ test("videos Show more reveals additional results from the next page", async ({ 
   });
 });
 
+test.describe("touch Maps", () => {
+  test.use({ hasTouch: true });
+  test("mobile Maps keeps the list usable and retries unavailable tiles", async ({ page }) => {
+    await given("a narrow screen with a temporary tile outage", async () => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.route("**/api/tiles/**", (route) => route.fulfill({ status: 503 }));
+      await page.goto("/search?q=bakery+ghent&type=maps");
+    });
+    const map = page.getByRole("region", { name: "Map of results" });
+    await then("the address and directions are still available", async () => {
+      await expect(map.getByText("Map tiles unavailable")).toBeVisible();
+      const row = page.getByRole("article").filter({ hasText: "Mayana Bakery" });
+      await expect(row.getByText(/Sint-Pietersnieuwstraat/)).toBeVisible();
+      await expect(row.getByRole("link", { name: "Directions" })).toBeVisible();
+    });
+    await when("the service recovers and I retry", async () => {
+      await page.unroute("**/api/tiles/**");
+      await map.getByRole("button", { name: "Retry" }).click();
+    });
+    await then("the map loads without overflowing the screen", async () => {
+      await expect(map.locator(".leaflet-tile-loaded").first()).toBeVisible();
+      await expect(map.getByText("Map tiles unavailable")).toBeHidden();
+      await expect(map.getByRole("group", { name: "Interactive map" })).toHaveCSS(
+        "touch-action",
+        "pan-x pan-y",
+      );
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        360,
+      );
+    });
+    const pin = map.getByRole("button", { name: "Show Mayana Bakery in list" });
+    const start = (await pin.boundingBox())!.x;
+    await when("I drag with a mouse before enabling touch panning", async () => {
+      const box = (await map.boundingBox())!;
+      await page.mouse.move(box.x + 45, box.y + 120);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 85, box.y + 120, { steps: 6 });
+      await page.mouse.up();
+    });
+    await then("the pin moves with the mouse", async () => {
+      await expect.poll(async () => (await pin.boundingBox())!.x).toBeGreaterThan(start + 20);
+    });
+    await when("I enable one-finger panning", async () => {
+      await map.getByRole("button", { name: "Pan map with one finger" }).tap();
+    });
+    await then("the pan control stays highlighted and the map takes touch gestures", async () => {
+      const pan = map.getByRole("button", { name: "Pan map with one finger" });
+      await pan.hover();
+      await expect(pan).toHaveAttribute("aria-pressed", "true");
+      const link = page.getByRole("link", { name: "Mayana Bakery" });
+      await expect(pan).toHaveCSS(
+        "background-color",
+        await link.evaluate((el) => getComputedStyle(el).color),
+      );
+      await expect(map.getByRole("group", { name: "Interactive map" })).toHaveCSS(
+        "touch-action",
+        "none",
+      );
+    });
+  });
+});
+
 test("maps renders places, filters by Open at, and opens and closes the directions QR dialog", async ({
   page,
 }) => {
@@ -318,6 +380,32 @@ test("maps renders places, filters by Open at, and opens and closes the directio
     await expect(page.getByRole("link", { name: "Norman bakery" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Kultur Bakery" })).toBeVisible();
     await expect(page.getByRole("article")).toHaveCount(5);
+  });
+
+  const map = page.getByRole("region", { name: "Map of results" });
+  const mayanaPin = map.getByRole("button", { name: "Show Mayana Bakery in list" });
+  await when("I select a place on the map", async () => {
+    await mayanaPin.click();
+  });
+  await then("the matching result receives focus", async () => {
+    await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Show Mayana Bakery on map" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+  await when("I choose another place from the list", async () => {
+    await page.getByRole("button", { name: "Show Norman bakery on map" }).click();
+  });
+  await then("the selection moves to that place", async () => {
+    await expect(page.getByRole("button", { name: "Show Norman bakery on map" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByRole("button", { name: "Show Mayana Bakery on map" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
   });
 
   await when("I filter places with Open at for Sunday 10:00", async () => {
@@ -339,6 +427,8 @@ test("maps renders places, filters by Open at, and opens and closes the directio
     const openSection = page.getByRole("region", { name: /Open at 10:00/ });
     await expect(openSection.getByRole("link", { name: "Norman bakery" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeHidden();
+    await expect(mayanaPin).toHaveCount(0);
+    await expect(map.getByRole("button", { name: "Show Norman bakery in list" })).toBeVisible();
     const unknownSection = page.getByRole("region", { name: /Hours unknown/ });
     await expect(unknownSection.getByRole("link", { name: "Kultur Bakery" })).toBeVisible();
     await expect(page.getByText("1 closed place hidden.")).toBeVisible();

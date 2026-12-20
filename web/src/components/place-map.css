@@ -1,0 +1,93 @@
+.ze-place-map-canvas {
+  background: transparent;
+  font-family: var(--font-sans);
+  outline: none;
+}
+
+/* The browser decides whether to scroll before pointerdown reaches Leaflet. */
+.ze-place-map .ze-place-map-canvas.leaflet-container[data-touch-pan="false"] {
+  touch-action: pan-x pan-y;
+}
+
+.ze-place-map .ze-place-map-canvas.leaflet-container[data-touch-pan="true"] {
+  touch-action: none;
+}
+
+.ze-place-map-canvas:focus-visible {
+  outline: 2px solid var(--ze-link);
+  outline-offset: -2px;
+}
+
+/* Soften and invert light OSM raster tiles in dark themes without affecting pins or controls. */
+.dark .ze-place-map .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.92) saturate(0.75);
+}
+
+.dark.black .ze-place-map .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.78) contrast(0.96) saturate(0.65);
+}
+
+.ze-map-pin {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--ze-bg);
+  background: var(--ze-link);
+  color: var(--ze-bg);
+  font: 650 0.8125rem var(--font-sans);
+  cursor: pointer;
+  box-shadow: 0 2px 6px #0005;
+}
+
+.ze-map-pin:hover,
+.ze-map-pin:focus-visible {
+  transform: scale(1.1);
+}
+
+.ze-map-pin[aria-current="true"] {
+  transform: scale(1.2);
+  background: var(--ze-accent);
+  color: var(--ze-on-accent);
+  box-shadow:
+    0 0 0 4px color-mix(in oklab, var(--ze-accent) 30%, transparent),
+    0 3px 8px #0005;
+}
+
+@media (any-pointer: coarse) {
+  .ze-place-map button:not(.ze-map-pin) {
+    min-height: 44px;
+  }
+  .ze-map-pin::before {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
+}
+
+.ze-place-map-btn {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.65rem;
+  cursor: pointer;
+}
+@media not (any-pointer: coarse) {
+  .ze-place-map-btn[aria-pressed] {
+    display: none;
+  }
+}
+.ze-place-map-btn:hover:not([aria-pressed="true"]):not(:disabled) {
+  background: var(--ze-hover);
+}
+.ze-place-map-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+@media (any-pointer: coarse) {
+  .ze-place-map-btn {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
