@@ -12,10 +12,11 @@
      the journeys you added or changed, and what you checked by hand.
      UI changes: before/after screenshots are required. Run `vp run shots before` on the base
      and `vp run shots after` on this branch; they land in `.design/shots/<label>/`.
-     Host them by pushing the `before/` and `after/` folders to a `screenshots/<topic>` branch
-     (never merged), then embed
-     `https://github.com/IdioticRemi/ze-search/blob/<sha>/after/<file>.png?raw=true`.
-     If you had to hit `search.exor.be`, explain why it was unavoidable and record exactly what was sent. -->
+     Once asked to push, push only the reviewed `before/` and `after/` images to a
+     `screenshots/<topic>` branch (never merged), then embed both:
+     `https://github.com/IdioticRemi/ze-search/blob/<sha>/before/<file>.png?raw=true`
+     `https://github.com/IdioticRemi/ze-search/blob/<sha>/after/<file>.png?raw=true`
+     Never hit `search.exor.be` without explicit user authorization; if authorized, record exactly what was sent. -->
 
 ## Notes
 
