@@ -175,10 +175,14 @@ func TestSavedLibraryAPI(t *testing.T) {
 			t.Fatal("collection created for an unknown item")
 		}
 	}
+	filed := false
 	for _, it := range lib0.Items {
-		if it.ID == ids[api.SavedKindVideo] && (len(it.CollectionIDs) != 1 || it.CollectionIDs[0] != picks.ID) {
-			t.Fatalf("filed video = %+v", it.CollectionIDs)
+		if it.ID == ids[api.SavedKindVideo] {
+			filed = len(it.CollectionIDs) == 1 && it.CollectionIDs[0] == picks.ID
 		}
+	}
+	if !filed {
+		t.Fatalf("video not filed in Picks: %+v", lib0.Items)
 	}
 	if w := do(h, "DELETE", fmt.Sprintf("/api/saved/collections/%d", picks.ID), "", nil); w.Code != http.StatusNoContent {
 		t.Fatalf("delete picks = %d", w.Code)

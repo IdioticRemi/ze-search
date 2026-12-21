@@ -217,8 +217,9 @@ test("a removal queued behind a collection change ends unsaved", async () => {
     ),
   );
   await until(() => expect(api.remove.isSuccess).toBe(true));
-  await act(() => new Promise((r) => setTimeout(r, 20)));
-  expect(toggleOf(host, "Ramen guide").getAttribute("aria-pressed")).toBe("false");
+  await until(() =>
+    expect(toggleOf(host, "Ramen guide").getAttribute("aria-pressed")).toBe("false"),
+  );
 });
 
 test("a saved result offers collections; annotated ones confirm before removal", async () => {

@@ -227,8 +227,10 @@ export function useSavedToggle(url: string) {
       announceSaved("Removed from saved");
       return ctx;
     },
-    // A change queued before this one may have written the ref back.
-    onSuccess: () => qc.setQueryData(key, null),
+    // A change queued before this one may have written the ref back; a
+    // re-save started since (id 0, or a new id) is left alone.
+    onSuccess: (_d, id) =>
+      qc.setQueryData<SavedRef | null>(key, (ref) => (ref?.id === id ? null : ref)),
     onError: (err, _id, ctx) => {
       // Already gone elsewhere is what the user asked for.
       if (err instanceof ApiError && err.status === 404) return;
@@ -282,7 +284,9 @@ export function useSavedToggle(url: string) {
       announceSaved(`Added to ${collection.name}`);
     },
     onError: (err) => announceSaved(failure(err, "Couldn't add the collection."), true),
-    onSettled: (_d, err) => settle(err),
+    // Refetch the ref too: only the collection came back, and notes may have
+    // changed elsewhere (they decide whether removal asks first).
+    onSettled: () => invalidateSaved(qc),
   });
 
   return { save, remove, setMembership, fileInNew };

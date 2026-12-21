@@ -87,10 +87,9 @@ export function SaveToggle({
           open={open}
           onOpenChange={(next) => {
             setOpen(next);
-            if (!next) {
-              setConfirmRemove(false);
-              if (!fileInNew.isPending) fileInNew.reset();
-            }
+            if (!next) setConfirmRemove(false);
+            // A create that failed while the picker was closed is old news.
+            if (!fileInNew.isPending) fileInNew.reset();
           }}
         >
           <Popover.Trigger
