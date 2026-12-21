@@ -9,6 +9,7 @@ import type { PlaceInfo, Result } from "../gen/api";
 import { isAndroid, useMapsTarget, type MapsTarget } from "../lib/device";
 import { linkProps } from "../lib/links";
 import { openingHours } from "../lib/opening-hours";
+import { SaveToggle } from "./save-toggle";
 
 export function HoursLine({
   place,
@@ -225,18 +226,21 @@ export function PlaceItem({
         result={result}
         newTab={newTab}
         extra={
-          map && (
-            <button
-              type="button"
-              data-details-trigger=""
-              className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg px-2 text-sm text-link hover:bg-hover focus-visible:outline-link"
-              aria-label={`Details for ${result.title}`}
-              aria-expanded={map.detailsId === result.id}
-              onClick={(event) => map.openDetails(result.id, event.currentTarget)}
-            >
-              Details
-            </button>
-          )
+          <>
+            {map && (
+              <button
+                type="button"
+                data-details-trigger=""
+                className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg px-2 text-sm text-link hover:bg-hover focus-visible:outline-link"
+                aria-label={`Details for ${result.title}`}
+                aria-expanded={map.detailsId === result.id}
+                onClick={(event) => map.openDetails(result.id, event.currentTarget)}
+              >
+                Details
+              </button>
+            )}
+            <SaveToggle result={result} kind="place" />
+          </>
         }
       />
     </article>

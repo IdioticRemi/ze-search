@@ -20,6 +20,7 @@ import {
 import { SetupGapState } from "./setup-gaps";
 import { isSetupGap } from "../lib/api";
 import { LensEmpty } from "./lens-state";
+import { SaveToggle } from "./save-toggle";
 
 type Props = {
   q: string;
@@ -555,6 +556,7 @@ function ViewerDetails({ result, newTab }: { result: Result; newTab: boolean }) 
         >
           Visit page <ExternalLink aria-hidden className="size-4" />
         </a>
+        <SaveToggle result={result} kind="image" variant="button" />
         {im?.originalUrl && (
           <a
             href={im.originalUrl}

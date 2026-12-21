@@ -1,5 +1,5 @@
 import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
-import { ArrowLeft, Settings } from "lucide-react";
+import { ArrowLeft, Bookmark, Settings } from "lucide-react";
 import type { MouseEvent } from "react";
 
 /**
@@ -90,6 +90,19 @@ export function SettingsLink() {
       className="grid size-11 shrink-0 place-items-center rounded-xl text-muted hover:bg-hover hover:text-fg"
     >
       <Settings aria-hidden className="size-[1.15rem]" />
+    </Link>
+  );
+}
+
+export function SavedLink() {
+  return (
+    <Link
+      to="/saved"
+      aria-label="Saved"
+      title="Saved"
+      className="grid size-11 shrink-0 place-items-center rounded-xl text-muted hover:bg-hover hover:text-fg"
+    >
+      <Bookmark aria-hidden className="size-[1.15rem]" />
     </Link>
   );
 }

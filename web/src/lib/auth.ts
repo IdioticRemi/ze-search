@@ -457,7 +457,7 @@ export function safeReturnPath(raw: string | undefined | null): string | null {
     return null;
   }
   const pathOnly = s.split("?")[0]?.split("#")[0] ?? "";
-  if (pathOnly === "/search" || pathOnly === "/settings") {
+  if (pathOnly === "/search" || pathOnly === "/settings" || pathOnly === "/saved") {
     return s.split("#")[0] ?? pathOnly;
   }
   return null;

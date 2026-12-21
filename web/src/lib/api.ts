@@ -28,6 +28,12 @@ import type {
   ProvidersResponse,
   ProviderTestResult,
   Rates,
+  SavedCollection,
+  SavedInput,
+  SavedItem,
+  SavedLibrary,
+  SavedLookupResponse,
+  SavedUpdate,
   SearchResponse,
   SetupProgressInput,
   SetupState,
@@ -463,6 +469,33 @@ export const createLens = (lens: LensInput) =>
 export const updateLens = (id: number, lens: LensInput) =>
   request<Lens>(`/api/lenses/${id}`, { method: "PUT", body: JSON.stringify(lens) });
 export const deleteLens = (id: number) => request<void>(`/api/lenses/${id}`, { method: "DELETE" });
+
+// ---- saved library ----
+
+export const listSaved = (signal?: AbortSignal) => request<SavedLibrary>("/api/saved", { signal });
+export const createSaved = (input: SavedInput) =>
+  request<SavedItem>("/api/saved", { method: "POST", body: JSON.stringify(input) });
+export const updateSaved = (id: number, update: SavedUpdate) =>
+  request<SavedItem>(`/api/saved/${id}`, { method: "PATCH", body: JSON.stringify(update) });
+export const deleteSaved = (id: number) => request<void>(`/api/saved/${id}`, { method: "DELETE" });
+export const lookupSaved = (urls: string[], signal?: AbortSignal) =>
+  request<SavedLookupResponse>("/api/saved/lookup", {
+    method: "POST",
+    body: JSON.stringify({ urls }),
+    signal,
+  });
+export const createSavedCollection = (name: string) =>
+  request<SavedCollection>("/api/saved/collections", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+export const renameSavedCollection = (id: number, name: string) =>
+  request<SavedCollection>(`/api/saved/collections/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ name }),
+  });
+export const deleteSavedCollection = (id: number) =>
+  request<void>(`/api/saved/collections/${id}`, { method: "DELETE" });
 
 export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck"> & {
   articlePaywallCheck?: Prefs["articlePaywallCheck"];

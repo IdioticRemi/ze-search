@@ -484,6 +484,30 @@ func (s *Service) AIAllowed(r api.Result) bool {
 	return true
 }
 
+// RetainAllowed reports whether the content of a result with these sources
+// (title, snippet, place and media details) may be kept in a saved library.
+// The primary source supplied the shown content; it must be an active
+// provider type whose terms allow storing results. Unknown sources fail closed.
+func (s *Service) RetainAllowed(sources []api.Source) bool {
+	if len(sources) == 0 {
+		return false
+	}
+	primary := sources[0].Provider
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	found := false
+	for _, in := range s.instances {
+		if in.Type != primary {
+			continue
+		}
+		if !provider.CanCache(in.Provider) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func emptySearchResponse(q string) *api.SearchResponse {
 	return &api.SearchResponse{
 		Query:       q,

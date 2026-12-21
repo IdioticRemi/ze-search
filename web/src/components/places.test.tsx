@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import jsQR from "jsqr";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -67,7 +68,13 @@ afterEach(() => {
 async function mount(ui: ReactNode) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(ui));
+  // Place rows carry a save toggle, which looks up its saved state.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ saved: [] })),
+  );
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () => root.render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>));
   return { host, unmount: () => act(async () => root.unmount()) };
 }
 

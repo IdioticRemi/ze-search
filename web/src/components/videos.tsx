@@ -12,6 +12,7 @@ import { sourceSummary } from "../lib/sources";
 import { videoSearchQuery } from "../lib/queries";
 import type { SiteRules } from "../lib/site-rules";
 import { MetadataDetail, ResultMetadata } from "./result-metadata";
+import { SaveToggle } from "./save-toggle";
 import { SiteMenuProvider, SiteRuleNotice } from "./site-menu";
 import { SetupGapState } from "./setup-gaps";
 import { isSetupGap } from "../lib/api";
@@ -273,14 +274,17 @@ function VideoRow({
               </>
             }
             actions={
-              sources && (
-                <SourcesButton
-                  count={sources.count}
-                  expanded={showSources}
-                  controls={sourcesId}
-                  onToggle={() => setShowSources((v) => !v)}
-                />
-              )
+              <>
+                {sources && (
+                  <SourcesButton
+                    count={sources.count}
+                    expanded={showSources}
+                    controls={sourcesId}
+                    onToggle={() => setShowSources((v) => !v)}
+                  />
+                )}
+                <SaveToggle result={result} kind="video" />
+              </>
             }
           />
         </div>
