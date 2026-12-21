@@ -3,6 +3,7 @@ import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { Logo, SettingsLink } from "../components/chrome";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { useAuthSession } from "../lib/auth";
+import { historyOwnerFromSession } from "../lib/history";
 
 const SHORTCUTS = [
   { trigger: "w", name: "Wikipedia" },
@@ -50,7 +51,12 @@ export function HomePage() {
           <Logo size="lg" wordmark="always" />
         </div>
         <div className="w-full max-w-[40rem]">
-          <SearchBox ref={box} size="lg" autoFocus />
+          <SearchBox
+            ref={box}
+            size="lg"
+            autoFocus
+            historyOwner={historyOwnerFromSession(session)}
+          />
           <nav
             aria-label="Bang shortcuts"
             className="mx-auto mt-5 grid max-w-sm grid-cols-2 gap-2 sm:flex sm:max-w-none sm:justify-center"

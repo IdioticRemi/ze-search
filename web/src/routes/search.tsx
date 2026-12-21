@@ -38,6 +38,11 @@ import { VideoResults } from "../components/videos";
 import { ImageResults } from "../components/images";
 import { aiConfigQuery, aiEvidence, aiStatusQuery, isQuestion } from "../lib/ai";
 import { useAuthSession } from "../lib/auth";
+import {
+  historyOwnerFromSession,
+  recordInitialAddressBarSearch,
+  type HistoryOwner,
+} from "../lib/history";
 import { Select } from "../components/select";
 import { Logo, SettingsLink } from "../components/chrome";
 import {
@@ -209,10 +214,22 @@ export function SearchPage() {
     );
   }
   // Key by profileId so switching profiles remounts search state cleanly.
-  return <AuthenticatedSearchPage key={session?.profileId ?? "none"} keyMode={keyMode} />;
+  return (
+    <AuthenticatedSearchPage
+      key={session?.profileId ?? "none"}
+      keyMode={keyMode}
+      historyOwner={historyOwnerFromSession(session)}
+    />
+  );
 }
 
-function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
+function AuthenticatedSearchPage({
+  keyMode,
+  historyOwner,
+}: {
+  keyMode: boolean;
+  historyOwner: HistoryOwner | null;
+}) {
   const qc = useQueryClient();
   const params = searchRoute.useSearch();
   const navigate = useNavigate();
@@ -425,6 +442,18 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   useEffect(() => {
     document.title = q ? `${q} – ze-search` : "ze-search";
   }, [q]);
+  useEffect(() => {
+    if (!q.trim()) return;
+    if (recordInitialAddressBarSearch(historyOwner, q)) return;
+    if (
+      typeof document !== "undefined" &&
+      (document as Document & { prerendering?: boolean }).prerendering
+    ) {
+      const onActivate = () => void recordInitialAddressBarSearch(historyOwner, q);
+      document.addEventListener("prerenderingchange", onActivate, { once: true });
+      return () => document.removeEventListener("prerenderingchange", onActivate);
+    }
+  }, [historyOwner, q]);
   useResultKeys();
   useEffect(() => {
     if (!q.trim()) void navigate({ to: "/", replace: true });
@@ -680,7 +709,14 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
             <Logo />
           </div>
           <div className="min-w-0 flex-1 md:max-w-[44rem]">
-            <SearchBox ref={searchBoxRef} key={q} initial={q} type={type} lens={lens} />
+            <SearchBox
+              ref={searchBoxRef}
+              key={q}
+              initial={q}
+              type={type}
+              lens={lens}
+              historyOwner={historyOwner}
+            />
           </div>
           <div className="ml-auto">
             <SettingsLink />

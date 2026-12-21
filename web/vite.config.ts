@@ -11,7 +11,7 @@ const devPort = Number(process.env.ZE_DEV_WEB_PORT) || undefined;
 // CSRF and error handling.
 const fetchMessage = "Call the server through src/lib/api.ts.";
 const storageMessage =
-  "Use src/lib/device.ts (or auth.ts / available-verticals.ts) for browser storage.";
+  "Use src/lib/device.ts (or auth.ts / available-verticals.ts / history.ts) for browser storage.";
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -64,7 +64,12 @@ export default defineConfig({
         },
       },
       {
-        files: ["src/lib/device.ts", "src/lib/auth.ts", "src/lib/available-verticals.ts"],
+        files: [
+          "src/lib/device.ts",
+          "src/lib/auth.ts",
+          "src/lib/available-verticals.ts",
+          "src/lib/history.ts",
+        ],
         rules: {
           "no-restricted-globals": ["error", { name: "fetch", message: fetchMessage }],
           "no-restricted-properties": [

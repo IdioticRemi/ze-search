@@ -160,6 +160,30 @@ async function captureNoneView(page: Page, view: ViewName) {
       await expect(page.getByRole("listbox")).toBeVisible();
       break;
     }
+    case "history-suggestions": {
+      await page.goto("/");
+      await page.evaluate(() => {
+        const now = Date.now();
+        localStorage.setItem(
+          "ze.history.v1.none",
+          JSON.stringify({
+            v: 1,
+            enabled: true,
+            entries: [
+              { q: "rust axum", at: now - 60_000 },
+              { q: "rust book", at: now - 3_600_000 },
+              { q: "sqlite wal mode", at: now - 86_400_000 },
+            ],
+          }),
+        );
+      });
+      await page.reload();
+      const box = page.getByRole("combobox", { name: "Search" });
+      await box.fill("rust");
+      await expect(page.getByText("Recent searches · On this device")).toBeVisible();
+      await expect(page.getByText("Suggestions", { exact: true })).toBeVisible();
+      break;
+    }
     case "viewer":
       await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=images`);
       await expect(page.locator("[data-image-id]").first()).toBeVisible();
@@ -205,6 +229,29 @@ async function captureNoneView(page: Page, view: ViewName) {
       break;
     case "settings-search":
       await openSettingsSection(page, "search");
+      break;
+    case "settings-history":
+      await page.evaluate(() => {
+        const now = Date.now();
+        localStorage.setItem(
+          "ze.history.v1.none",
+          JSON.stringify({
+            v: 1,
+            enabled: true,
+            entries: [
+              { q: "rust axum", at: now - 60_000 },
+              { q: "sqlite wal mode", at: now - 86_400_000 },
+            ],
+          }),
+        );
+      });
+      await openSettingsSection(page, "history");
+      break;
+    case "settings-history-notice":
+      await page.evaluate(() => localStorage.removeItem("ze.history.v1.none"));
+      await openSettingsSection(page, "history");
+      await page.getByRole("switch", { name: "Save recent searches on this device" }).click();
+      await expect(page.getByRole("region", { name: "Local search history notice" })).toBeVisible();
       break;
     case "settings-providers":
       await openSettingsSection(page, "providers");
@@ -285,6 +332,9 @@ test.describe("shots: none auth", () => {
         for (const view of noneViews) {
           await captureNoneView(page, view);
           await capture(page, outDir, view, theme, vp.name);
+          if (view === "history-suggestions" || view === "settings-history") {
+            await page.evaluate(() => localStorage.removeItem("ze.history.v1.none"));
+          }
         }
       }
     }

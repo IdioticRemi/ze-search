@@ -14,6 +14,7 @@ import {
   clearCapturedAccess,
   clearCapturedClaim,
   clearProfileClientState,
+  dismissHistoryPurgeFailures,
   onAuthReset,
   parseAccessFragment,
   parsePastedClaimInput,
@@ -22,6 +23,7 @@ import {
   setPendingRotatedKey,
   setRotatedKeyLost,
   useAuthCoordinator,
+  useAuthSession,
   useProfileMutation,
 } from "../lib/auth";
 import {
@@ -47,6 +49,7 @@ import {
 } from "../lib/api";
 import { RootLayout } from "../components/root-layout";
 import { DEFAULT_PREFS, prefsQuery, searchQuery, useUpdatePrefs } from "../lib/queries";
+import { getHistoryState, recordSearchHistory, setSearchHistoryEnabled } from "../lib/history";
 import { AccessPage } from "./access";
 import { CLAIM_RETRY_MS, ClaimPage } from "./claim";
 import { HomePage } from "./home";
@@ -158,6 +161,7 @@ beforeEach(() => {
   clearCapturedClaim();
   setPendingRotatedKey(null);
   setRotatedKeyLost(null);
+  dismissHistoryPurgeFailures();
   setActiveProfileHeader(null);
   window.__zeBoot = undefined;
   localStorage.clear();
@@ -1952,5 +1956,152 @@ describe("unknown auth mode retry state", () => {
     expect(container.textContent).toContain("Private search profiles");
     expect(listProviders).not.toHaveBeenCalled();
     expect(getAIConfig).not.toHaveBeenCalled();
+  });
+
+  test("same-profile cross-tab auth ping keeps local history; different profile or sign-out purges it", async () => {
+    const A = "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B = "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    setSearchHistoryEnabled(A, true);
+    recordSearchHistory(A, "keep for same profile");
+    setActiveProfileHeader(A);
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: A,
+    });
+
+    function Coord() {
+      useAuthCoordinator(true);
+      useAuthSession();
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <Coord />
+        </QueryClientProvider>,
+      );
+    });
+
+    // Same profile signs in in another tab: keep A's history.
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: A,
+    });
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "ze.auth.ping" }));
+    });
+    await flush();
+    expect(getHistoryState(A).entries.map((e) => e.q)).toEqual(["keep for same profile"]);
+
+    // Different profile signs in in another tab: purge A's history.
+    setActiveProfileHeader(A);
+    vi.mocked(getAuthSession).mockResolvedValueOnce({
+      authMode: "key",
+      authenticated: true,
+      profileId: B,
+    });
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "ze.auth.ping" }));
+    });
+    await flush();
+    expect(getHistoryState(A).enabled).toBe(false);
+  });
+
+  test("overlapping dual BroadcastChannel + storage auth notifications still purge outgoing profile", async () => {
+    const A = "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B = "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    setSearchHistoryEnabled(A, true);
+    recordSearchHistory(A, "outgoing secret");
+    setActiveProfileHeader(A);
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: A,
+    });
+
+    function Coord() {
+      useAuthCoordinator(true);
+      useAuthSession();
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <Coord />
+        </QueryClientProvider>,
+      );
+    });
+
+    let resolveLatest:
+      | ((s: { authMode: "key"; authenticated: true; profileId: string }) => void)
+      | undefined;
+    vi.mocked(getAuthSession).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLatest = resolve;
+        }),
+    );
+
+    // Event 1 via BroadcastChannel + Event 2 via storage ping before fetch resolves.
+    const ch = new BroadcastChannel("ze-auth");
+    await act(async () => {
+      ch.postMessage("changed");
+      await new Promise((r) => setTimeout(r, 0));
+      window.dispatchEvent(new StorageEvent("storage", { key: "ze.auth.ping" }));
+    });
+    ch.close();
+    expect(resolveLatest).toBeDefined();
+    await act(async () => {
+      resolveLatest!({ authMode: "key", authenticated: true, profileId: B });
+    });
+    await flush();
+    expect(getHistoryState(A).enabled).toBe(false);
+  });
+
+  test("RootLayout surfaces a sticky alert when auth purge fails and a later empty-profile purge does not clear it", async () => {
+    const A = "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B = "prf_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    setSearchHistoryEnabled(A, true);
+    recordSearchHistory(A, "unremovable entry");
+    sessionStorage.setItem("ze.history.skip_once", "1");
+    setActiveProfileHeader(A);
+    const removeSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    try {
+      clearProfileClientState(qc, false);
+    } finally {
+      removeSpy.mockRestore();
+    }
+    // Purging a different empty profile must not clear the sticky failure for A,
+    // and the purge branch still clears skip_once when storage is writable.
+    setActiveProfileHeader(B);
+    clearProfileClientState(qc, false);
+    expect(sessionStorage.getItem("ze.history.skip_once")).toBeNull();
+
+    qc.setQueryData(authSessionQuery.queryKey, {
+      authMode: "key",
+      authenticated: true,
+      profileId: B,
+    });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <RootLayout />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Could not remove saved local search history",
+    );
+    // Survives full-page navigation (e.g. /access?q=... window.location.replace).
+    expect(sessionStorage.getItem("ze.history.purge_warn")).toBe("1");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("button")!.click();
+    });
+    expect(sessionStorage.getItem("ze.history.purge_warn")).toBeNull();
   });
 });
