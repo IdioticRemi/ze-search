@@ -196,6 +196,15 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "GET /api/bangs/custom", class: routeProfile},
 		{pattern: "PUT /api/bangs/custom", class: routeProfile},
 		{pattern: "DELETE /api/bangs/custom/{trigger}", path: "/api/bangs/custom/nonexistent", class: routeProfile},
+		{pattern: "GET /api/alerts/status", class: routeProfile},
+		{pattern: "GET /api/alerts/summary", class: routeProfile},
+		{pattern: "GET /api/alerts/watches", class: routeProfile},
+		{pattern: "POST /api/alerts/watches", class: routeProfile},
+		{pattern: "PUT /api/alerts/watches/{id}", path: "/api/alerts/watches/999999", class: routeProfile},
+		{pattern: "DELETE /api/alerts/watches/{id}", path: "/api/alerts/watches/999999", class: routeProfile},
+		{pattern: "POST /api/alerts/watches/{id}/check", path: "/api/alerts/watches/999999/check", class: routeProfile},
+		{pattern: "GET /api/alerts/items", class: routeProfile},
+		{pattern: "POST /api/alerts/items/read", class: routeProfile},
 
 		// Installation management routes (404 in none mode, requireManagement in key mode).
 		{pattern: "POST /manage/api/logout", class: routeManage, mutatesSession: true},

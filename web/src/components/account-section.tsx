@@ -23,6 +23,7 @@ import {
 } from "../lib/auth";
 import { PrivacyLimitsNote } from "./auth-views";
 import { Section } from "./settings-section";
+import { setWatchingHint } from "../lib/alerts";
 
 /** A transport or body failure: the server may have committed the change. */
 function lostResponse(err: unknown): boolean {
@@ -128,6 +129,7 @@ export function AccountSection() {
   const remove = useProfileMutation({
     mutationFn: deleteProfile,
     onSuccess: () => {
+      setWatchingHint(false); // its watches are gone with it
       clearProfileClientState(qc, true);
       qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
       void navigate({ to: "/", replace: true });

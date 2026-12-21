@@ -36,6 +36,7 @@ var ErrNotFound = errors.New("not found")
 type Store struct {
 	db          *sql.DB
 	keyring     *secrets.Keyring // non-nil in ZE_AUTH=key mode
+	alertBox    *secrets.Box     // none mode: ZE_SECRET_KEY box sealing alerts (nil = unavailable)
 	now         func() time.Time
 	prefsMu     sync.Mutex
 	lockRelease func()

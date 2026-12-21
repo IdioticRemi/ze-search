@@ -7,6 +7,7 @@ import { isVerticalId, supportsOmit, type VerticalId } from "./lib/verticals";
 import { parseOpenAt } from "./lib/opening-hours";
 import { parsePlaceCategory, parseRadiusKm, type RadiusKm } from "./lib/place-filters";
 import { AccessPage } from "./routes/access";
+import { AlertsPage } from "./routes/alerts";
 import { ClaimPage } from "./routes/claim";
 import { HomePage } from "./routes/home";
 import { ManagePage } from "./routes/manage";
@@ -125,6 +126,12 @@ const settingsRoute = createRoute({
   component: SettingsPage,
 });
 
+const alertsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/alerts",
+  component: AlertsPage,
+});
+
 const accessRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/access",
@@ -166,6 +173,7 @@ const routeTree = rootRoute.addChildren([
   searchRoute,
   savedRoute,
   settingsRoute,
+  alertsRoute,
   accessRoute,
   claimRoute,
   inviteRoute,

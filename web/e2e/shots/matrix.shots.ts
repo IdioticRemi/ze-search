@@ -36,6 +36,7 @@ const noneRulesViews = viewsInGroup(selectedViews, "none-rules");
 const noneAIViews = viewsInGroup(selectedViews, "none-ai");
 const noneSavedViews = viewsInGroup(selectedViews, "none-saved");
 const noneCompareViews = viewsInGroup(selectedViews, "none-compare");
+const noneAlertsViews = viewsInGroup(selectedViews, "none-alerts");
 const keyViews = viewsInGroup(selectedViews, "key");
 const setupViews = viewsInGroup(selectedViews, "setup");
 
@@ -281,6 +282,17 @@ async function captureNoneView(page: Page, view: ViewName) {
       break;
     case "settings-browser":
       await openSettingsSection(page, "browser");
+      break;
+    case "watch-dialog":
+      await page.goto(`/search?q=${encodeURIComponent(QUERY)}`);
+      await page.getByRole("button", { name: "Watch", exact: true }).click();
+      await expect(page.getByRole("dialog", { name: "Watch this search?" })).toContainText(
+        "SearXNG",
+      );
+      break;
+    case "alerts-empty":
+      await page.goto("/alerts");
+      await expect(page.getByText("You're not watching any searches.")).toBeVisible();
       break;
     default:
       throw new Error(`Unhandled none-mode view: ${view}`);
@@ -574,6 +586,97 @@ test.describe("shots: compare sources", () => {
       }
     } finally {
       await new Promise<void>((done) => second.close(() => done()));
+    }
+  });
+});
+
+/** Creates two watches through the API and lets the stub's zz-fresh query
+ * produce one new link (baseline, then "Check now"). */
+async function seedAlerts(page: Page) {
+  await page.evaluate(async () => {
+    const call = async <T>(url: string, method = "GET", body?: unknown): Promise<T> => {
+      const r = await fetch(url, {
+        method,
+        headers: body ? { "Content-Type": "application/json" } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (!r.ok) throw new Error(`${method} ${url} failed: ${r.status}`);
+      return (r.status === 204 ? undefined : await r.json()) as T;
+    };
+    type W = { id: number; status: string; lastCheckedAt?: string };
+    const settle = async (id: number, after?: string) => {
+      for (let i = 0; i < 100; i++) {
+        const w = (await call<W[]>("/api/alerts/watches")).find((x) => x.id === id)!;
+        if (w.status !== "pending" && w.lastCheckedAt !== after) return w;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error("watch never ran");
+    };
+    // Confirm exactly the providers the opt-in dialog would show.
+    type S = { verticals: { vertical: string; providers: { type: string }[] }[] };
+    const status = await call<S>("/api/alerts/status");
+    const providers = (v: string) =>
+      status.verticals.find((x) => x.vertical === v)!.providers.map((p) => p.type);
+    const fresh = await call<W>("/api/alerts/watches", "POST", {
+      query: "zz-fresh rust",
+      vertical: "web",
+      confirm: true,
+      providers: providers("web"),
+    });
+    const first = await settle(fresh.id);
+    // The server clock moves in whole seconds; make the next run distinguishable.
+    await new Promise((r) => setTimeout(r, 1100));
+    await call(`/api/alerts/watches/${fresh.id}/check`, "POST");
+    await settle(fresh.id, first.lastCheckedAt);
+    const news = await call<W>("/api/alerts/watches", "POST", {
+      query: "iss astronauts",
+      vertical: "news",
+      confirm: true,
+      providers: providers("news"),
+    });
+    await settle(news.id);
+    await call(`/api/alerts/watches/${news.id}`, "PUT", { paused: true });
+  });
+}
+
+/** Pins alert timestamps relative to the shots clock so relative times are stable. */
+async function pinAlertTimes(page: Page) {
+  const at = (offsetMs: number) => new Date(FIXED_TIME.getTime() + offsetMs).toISOString();
+  const pin = (o: Record<string, unknown>) => {
+    if ("lastCheckedAt" in o && o.lastCheckedAt) o.lastCheckedAt = at(-2 * 3_600_000);
+    if ("nextCheckAt" in o && o.nextCheckAt) o.nextCheckAt = at(22 * 3_600_000);
+    if ("checkAvailableAt" in o) delete o.checkAvailableAt;
+    if ("createdAt" in o) o.createdAt = at(-26 * 3_600_000);
+    if ("foundAt" in o) o.foundAt = at(-2 * 3_600_000);
+  };
+  await page.route("**/api/alerts/{watches,items}*", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as unknown;
+    const list = Array.isArray(body) ? body : ((body as { items: unknown[] }).items ?? []);
+    for (const o of list) pin(o as Record<string, unknown>);
+    await route.fulfill({ response, json: body });
+  });
+}
+
+test.describe("shots: alerts inbox", () => {
+  test.skip(noneAlertsViews.length === 0, "alerts not selected");
+
+  test("capture a seeded alerts inbox", async ({ page }) => {
+    const outDir = getOutDir();
+    await page.goto("/");
+    await seedAlerts(page);
+    await preparePage(page);
+    await pinAlertTimes(page);
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.goto("/alerts");
+        await expect(page.getByRole("link", { name: /^Unread: / })).toHaveCount(1);
+        await expect(page.getByText("Paused. Nothing is searched")).toBeVisible();
+        await capture(page, outDir, "alerts", theme, vp.name);
+      }
     }
   });
 });

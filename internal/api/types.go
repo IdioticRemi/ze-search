@@ -859,3 +859,135 @@ type SetupProgressInput struct {
 	Step     SetupStep `json:"step"`
 	KeySaved *bool     `json:"keySaved,omitempty"`
 }
+
+// ---- alerts (explicit search watches) ----
+
+// WatchStatus is the outcome of a watch's most recent scheduled check.
+type WatchStatus string
+
+const (
+	// WatchStatusPending: created, baseline not taken yet.
+	WatchStatusPending WatchStatus = "pending"
+	// WatchStatusOK: every eligible provider answered.
+	WatchStatusOK WatchStatus = "ok"
+	// WatchStatusPartial: some providers failed; their baseline is kept.
+	WatchStatusPartial WatchStatus = "partial"
+	// WatchStatusFailed: no provider answered; retried with backoff.
+	WatchStatusFailed WatchStatus = "failed"
+	// WatchStatusUnavailable: the tab is off or no eligible provider is configured.
+	WatchStatusUnavailable WatchStatus = "unavailable"
+)
+
+// Watch is a profile-owned, explicitly created recurring Web or News query.
+// It is never inferred from searches the user ran.
+type Watch struct {
+	ID       int64    `json:"id"`
+	Query    string   `json:"query"`
+	Vertical Vertical `json:"vertical"`
+	// Providers are the provider types the owner confirmed (the only ones polled).
+	Providers []string `json:"providers"`
+	// Frequency is always "daily" for now.
+	Frequency     string      `json:"frequency"`
+	Paused        bool        `json:"paused"`
+	Status        WatchStatus `json:"status"`
+	LastCheckedAt *time.Time  `json:"lastCheckedAt,omitempty"`
+	// NextCheckAt is omitted while paused.
+	NextCheckAt *time.Time `json:"nextCheckAt,omitempty"`
+	// CheckAvailableAt is when "Check now" is allowed again (omitted when it is).
+	CheckAvailableAt *time.Time `json:"checkAvailableAt,omitempty"`
+	// Due reports (by the server clock) that a check is queued or running.
+	Due    bool `json:"due,omitempty"`
+	Unread int  `json:"unread"`
+	// LatestItemID is the newest inbox item this watch filed (0 for none).
+	LatestItemID int64     `json:"latestItemId"`
+	Items        int       `json:"items"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// WatchInput creates a watch. Confirm must be true: the client shows the exact
+// query, frequency and provider implications before the user opts in.
+type WatchInput struct {
+	Query    string   `json:"query"`
+	Vertical Vertical `json:"vertical"`
+	Confirm  bool     `json:"confirm"`
+	// Providers are the provider types the confirmation showed. Creation is
+	// refused (providers_changed) when the eligible set differs by then.
+	Providers []string `json:"providers"`
+}
+
+// WatchPatch pauses or resumes a watch.
+type WatchPatch struct {
+	Paused bool `json:"paused"`
+}
+
+// AlertProvider is a provider type a watch would query (types only: instance
+// names are installation configuration).
+type AlertProvider struct {
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	PrivacyNote string `json:"privacyNote,omitempty"`
+	// Reason is set on excluded providers: "metered", "fallback" or "retention".
+	Reason string `json:"reason,omitempty"`
+}
+
+// AlertVertical reports whether watches can run on a vertical and which
+// provider types they would contact.
+type AlertVertical struct {
+	Vertical  Vertical        `json:"vertical"`
+	Available bool            `json:"available"`
+	Reason    string          `json:"reason,omitempty"`
+	Providers []AlertProvider `json:"providers"`
+	// Excluded lists provider types skipped for watches (paid, fallback-only or
+	// terms that forbid storing results).
+	Excluded []AlertProvider `json:"excluded"`
+}
+
+// AlertsStatus describes whether this installation can store and run watches.
+type AlertsStatus struct {
+	Available bool `json:"available"`
+	// Reason is set when Available is false: "storage_unprotected".
+	Reason     string          `json:"reason,omitempty"`
+	Frequency  string          `json:"frequency"`
+	MaxWatches int             `json:"maxWatches"`
+	Verticals  []AlertVertical `json:"verticals"`
+}
+
+// AlertsSummary is the cheap unread badge payload.
+type AlertsSummary struct {
+	Watches int `json:"watches"`
+	Unread  int `json:"unread"`
+}
+
+// AlertItem is one newly discovered link in the in-app inbox.
+type AlertItem struct {
+	ID         int64      `json:"id"`
+	WatchID    int64      `json:"watchId"`
+	Query      string     `json:"query"`
+	Vertical   Vertical   `json:"vertical"`
+	Title      string     `json:"title"`
+	URL        string     `json:"url"`
+	Host       string     `json:"host"`
+	DisplayURL string     `json:"displayUrl"`
+	Snippet    string     `json:"snippet"`
+	Published  *time.Time `json:"published,omitempty"`
+	FoundAt    time.Time  `json:"foundAt"`
+	Read       bool       `json:"read"`
+}
+
+// AlertItemsResponse is one page of the inbox, newest first.
+type AlertItemsResponse struct {
+	Items  []AlertItem `json:"items"`
+	Unread int         `json:"unread"`
+	// LatestID is the newest item of the profile (any watch, read or not),
+	// from the same snapshot as Unread.
+	LatestID int64 `json:"latestId"`
+	// More reports older items beyond this page (request them with before=<last item id>).
+	More bool `json:"more,omitempty"`
+}
+
+// AlertReadInput marks items read: explicit IDs, or every item (optionally of one watch).
+type AlertReadInput struct {
+	IDs     []int64 `json:"ids,omitempty"`
+	All     bool    `json:"all,omitempty"`
+	WatchID int64   `json:"watchId,omitempty"`
+}

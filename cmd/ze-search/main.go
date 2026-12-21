@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/ai"
+	"github.com/IdioticRemi/ze-search/internal/alerts"
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/fetch"
@@ -124,8 +125,10 @@ func run() error {
 			return err
 		}
 		if box == nil {
-			slog.Warn("ZE_SECRET_KEY not set: provider and AI API keys can't be stored (keyless endpoints still work)")
+			slog.Warn("ZE_SECRET_KEY not set: provider and AI API keys can't be stored and alerts are off (keyless endpoints still work)")
 		}
+		// Alerts store watched queries sealed with this box, never in plaintext.
+		st.SetSecretBox(box)
 	}
 	defer st.Close()
 
@@ -173,6 +176,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// The alerts worker only polls explicit watches; it does no outbound work
+	// for profiles without them. Dev and e2e stacks (stubbed upstreams) allow
+	// "Check now" without the cooldown so journeys can observe a second poll.
+	alertsWorker := alerts.New(st, searchSvc)
+	checkCooldown := alerts.ManualCheckCooldown
+	if cfg.FetchStub != nil {
+		checkCooldown = 0
+	}
+	srv.SetAlerts(alertsWorker, checkCooldown)
+	alertsDone := alertsWorker.Start(ctx)
+	defer func() {
+		stop()
+		<-alertsDone
+	}()
 	if plan.setup {
 		srv.EnableSetup(server.SetupOptions{DataDir: cfg.DataDir, AuthFromEnv: plan.authFromEnv})
 	}
@@ -208,6 +225,7 @@ func run() error {
 	select {
 	case err := <-errc:
 		stop()
+		<-alertsDone // its last poll's usage must be in the final flush
 		<-flusherDone
 		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -222,6 +240,7 @@ func run() error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		shutErr := httpSrv.Shutdown(shutCtx)
+		<-alertsDone
 		<-flusherDone
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer flushCancel()
