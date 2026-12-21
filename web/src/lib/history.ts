@@ -698,6 +698,7 @@ const FILTER_OR_AUTH_PARAMS = [
   "omit",
   "type",
   "ai",
+  "compare",
   "img",
   "ip",
   "openAt",

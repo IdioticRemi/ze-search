@@ -144,9 +144,9 @@ func TestCompareOverlapTrackingVariantsAndRanks(t *testing.T) {
 	}}
 
 	svc := NewService([]provider.Instance{
-		{ID: 1, Name: "Source A", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: a},
-		{ID: 2, Name: "Source B", Type: "marginalia", UseMode: api.ProviderUseAlways, Provider: b},
-		{ID: 3, Name: "Opt Out", Type: "searxng", UseMode: api.ProviderUseFallback, Provider: optOut},
+		{ID: 1, Name: "Source A", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: a},
+		{ID: 2, Name: "Source B", Type: "cmp_free_alt", UseMode: api.ProviderUseAlways, Provider: b},
+		{ID: 3, Name: "Opt Out", Type: "cmp_free", UseMode: api.ProviderUseFallback, Provider: optOut},
 	})
 	sources := svc.CompareSources(false)
 	idA := findSourceByLabel(t, sources, "Source A").ID
@@ -208,7 +208,7 @@ func TestCompareSiteRulesLensOmitAndProviderRankPreserved(t *testing.T) {
 		rawWebResult("5", "https://other-lens.example/5", "Outside lens", "other-lens.example"),
 	}}
 	svc := NewService([]provider.Instance{
-		{ID: 1, Name: "A", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: a},
+		{ID: 1, Name: "A", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: a},
 	})
 	idA := svc.CompareSources(false)[0].ID
 
@@ -270,9 +270,9 @@ func TestComparePartialOutageCooldownRetryAndKeyModeRedaction(t *testing.T) {
 
 	usage := &memUsageStore{}
 	svc := NewService([]provider.Instance{
-		{ID: 1, Name: "OK", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: okProv},
-		{ID: 2, Name: "Flaky", Type: "marginalia", UseMode: api.ProviderUseAlways, Provider: flaky},
-		{ID: 3, Name: "Limited", Type: "mojeek", UseMode: api.ProviderUseFallback, Provider: rl},
+		{ID: 1, Name: "OK", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: okProv},
+		{ID: 2, Name: "Flaky", Type: "cmp_free_alt", UseMode: api.ProviderUseAlways, Provider: flaky},
+		{ID: 3, Name: "Limited", Type: "cmp_paid", UseMode: api.ProviderUseFallback, Provider: rl},
 	})
 	svc.now = func() time.Time { return now }
 	svc.AttachUsageStore(usage)
@@ -285,6 +285,7 @@ func TestComparePartialOutageCooldownRetryAndKeyModeRedaction(t *testing.T) {
 		Text:              "q",
 		HideInstanceNames: true,
 		SourceIDs:         []string{idOK, idFlaky, idRL},
+		OptInSourceIDs:    []string{idRL},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -305,8 +306,9 @@ func TestComparePartialOutageCooldownRetryAndKeyModeRedaction(t *testing.T) {
 	// 2. Retry while Limited is still on cooldown: Limited must NOT hit upstream.
 	now = now.Add(15 * time.Second)
 	resp2, err := svc.Compare(context.Background(), CompareRequest{
-		Text:      "q",
-		SourceIDs: []string{idFlaky, idRL},
+		Text:           "q",
+		SourceIDs:      []string{idFlaky, idRL},
+		OptInSourceIDs: []string{idRL},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +325,7 @@ func TestComparePartialOutageCooldownRetryAndKeyModeRedaction(t *testing.T) {
 
 	// 3. After cooldown expires, retry calls Limited again.
 	now = now.Add(31 * time.Second)
-	_, err = svc.Compare(context.Background(), CompareRequest{Text: "q", SourceIDs: []string{idRL}})
+	_, err = svc.Compare(context.Background(), CompareRequest{Text: "q", SourceIDs: []string{idRL}, OptInSourceIDs: []string{idRL}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,8 +359,9 @@ func TestCompareRespectsCachingPolicyAndDoesNotPoisonSearchCache(t *testing.T) {
 
 	for range 2 {
 		if _, err := svc.Compare(context.Background(), CompareRequest{
-			Text:      "cats",
-			SourceIDs: []string{idSX, idBrave},
+			Text:           "cats",
+			SourceIDs:      []string{idSX, idBrave},
+			OptInSourceIDs: []string{idBrave},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -389,8 +392,8 @@ func TestCompareRejectsUnknownOrEmptySourcesAndDuplicateTypesShareNoCache(t *tes
 	sx1 := &stubProvider{results: []api.Result{rawWebResult("1", "https://one.example", "One", "one.example")}}
 	sx2 := &stubProvider{results: []api.Result{rawWebResult("2", "https://two.example", "Two", "two.example")}}
 	svc := NewService([]provider.Instance{
-		{ID: 1, Name: "SX A", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: sx1},
-		{ID: 2, Name: "SX B", Type: "searxng", UseMode: api.ProviderUseAlways, Provider: sx2},
+		{ID: 1, Name: "SX A", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: sx1},
+		{ID: 2, Name: "SX B", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: sx2},
 	})
 	srcs := svc.CompareSources(false)
 	if _, err := svc.Compare(context.Background(), CompareRequest{Text: "q"}); !errors.Is(err, ErrInvalidCompareSource) {
@@ -407,5 +410,139 @@ func TestCompareRejectsUnknownOrEmptySourcesAndDuplicateTypesShareNoCache(t *tes
 	gotURLs := []string{resp.Sources[0].Results[0].Result.URL, resp.Sources[1].Results[0].Result.URL}
 	if !slices.Equal(gotURLs, []string{"https://one.example", "https://two.example"}) {
 		t.Fatalf("duplicate provider types shared cached data: %v", gotURLs)
+	}
+}
+
+func TestCompareOptInGuardAndKeyModeStripsEngineNames(t *testing.T) {
+	item := rawWebResult("1", "https://ok.example/doc", "Doc", "ok.example")
+	item.Sources = []api.Source{{Provider: "cmp_free", Engines: []string{"Internal Jira"}}}
+	p := &stubProvider{fn: func(_ context.Context, _ provider.Query) (*provider.Response, error) {
+		return &provider.Response{
+			Results:  []api.Result{item},
+			Degraded: []api.Degraded{{Provider: "cmp_free", Engine: "Internal Wiki", Reason: "timeout"}},
+		}, nil
+	}}
+	fb := &stubProvider{results: []api.Result{rawWebResult("2", "https://fb.example", "FB", "fb.example")}}
+	svc := NewService([]provider.Instance{
+		{ID: 1, Name: "Primary", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: p},
+		{ID: 2, Name: "Backup", Type: "cmp_free", UseMode: api.ProviderUseFallback, Provider: fb},
+	})
+	srcs := svc.CompareSources(false)
+	idPrimary, idFallback := srcs[0].ID, srcs[1].ID
+
+	// Fallback source without OptInSourceIDs must be rejected before calling any provider.
+	if _, err := svc.Compare(context.Background(), CompareRequest{Text: "q", SourceIDs: []string{idPrimary, idFallback}}); !errors.Is(err, ErrCompareSourceChanged) {
+		t.Fatalf("missing opt-in err=%v, want ErrCompareSourceChanged", err)
+	}
+	if p.calls.Load() != 0 || fb.calls.Load() != 0 {
+		t.Fatalf("providers called despite missing opt-in: p=%d fb=%d", p.calls.Load(), fb.calls.Load())
+	}
+
+	// Key mode must strip private SearXNG engine names from both results and degraded entries.
+	resp, err := svc.Compare(context.Background(), CompareRequest{
+		Text:              "q",
+		HideInstanceNames: true,
+		SourceIDs:         []string{idPrimary},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Sources[0].Results[0].Result.Sources[0].Engines) != 0 {
+		t.Errorf("key mode leaked engine names on result: %+v", resp.Sources[0].Results[0].Result.Sources)
+	}
+	if resp.Sources[0].Degraded[0].Engine != "" || resp.Sources[0].Degraded[0].Reason != "unavailable" {
+		t.Errorf("key mode leaked degraded engine info: %+v", resp.Sources[0].Degraded[0])
+	}
+}
+
+func TestCompareSharedFlightSurvivesFirstCallerCancel(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	p := &stubProvider{fn: func(ctx context.Context, _ provider.Query) (*provider.Response, error) {
+		close(started)
+		select {
+		case <-release:
+			return &provider.Response{Results: []api.Result{rawWebResult("1", "https://ok.example/1", "OK", "ok.example")}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	svc := NewService([]provider.Instance{
+		{ID: 1, Name: "Slow", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: p},
+	})
+	id := svc.CompareSources(false)[0].ID
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() {
+		_, err := svc.Compare(ctxA, CompareRequest{Text: "shared-flight", SourceIDs: []string{id}})
+		errA <- err
+	}()
+	<-started
+
+	respB := make(chan *api.CompareResponse, 1)
+	errB := make(chan error, 1)
+	go func() {
+		resp, err := svc.Compare(context.Background(), CompareRequest{Text: "shared-flight", SourceIDs: []string{id}})
+		if err != nil {
+			errB <- err
+			return
+		}
+		respB <- resp
+	}()
+
+	cancelA()
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller A err=%v, want context.Canceled", err)
+	}
+	close(release)
+
+	select {
+	case err := <-errB:
+		t.Fatalf("caller B failed after caller A cancelled: %v", err)
+	case resp := <-respB:
+		if resp.Sources[0].State != api.CompareSourceOK || len(resp.Sources[0].Results) != 1 {
+			t.Fatalf("unexpected caller B result: %+v", resp.Sources[0])
+		}
+	}
+}
+
+func TestCompareReloadPreventsStaleCacheRefill(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	oldP := &stubProvider{fn: func(_ context.Context, _ provider.Query) (*provider.Response, error) {
+		close(started)
+		<-release
+		return &provider.Response{Results: []api.Result{rawWebResult("old", "https://old.example", "Old", "old.example")}}, nil
+	}}
+	newP := &stubProvider{results: []api.Result{rawWebResult("new", "https://new.example", "New", "new.example")}}
+
+	svc := NewService([]provider.Instance{
+		{ID: 1, Name: "SX", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: oldP},
+	})
+	id := svc.CompareSources(false)[0].ID
+
+	doneOld := make(chan error, 1)
+	go func() {
+		_, err := svc.Compare(context.Background(), CompareRequest{Text: "stale-test", SourceIDs: []string{id}})
+		doneOld <- err
+	}()
+	<-started
+
+	// Swap instance mid-flight; stale response must not refill compareCache.
+	svc.SetInstances([]provider.Instance{
+		{ID: 1, Name: "SX", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: newP},
+	})
+	close(release)
+	if err := <-doneOld; err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := svc.Compare(context.Background(), CompareRequest{Text: "stale-test", SourceIDs: []string{id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Sources[0].Results[0].Result.URL != "https://new.example" {
+		t.Fatalf("got stale cached result %q, want https://new.example", resp.Sources[0].Results[0].Result.URL)
 	}
 }

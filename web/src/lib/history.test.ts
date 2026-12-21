@@ -521,6 +521,7 @@ test("extractAddressBarQuery keeps only direct clean search navigations", () => 
     "lang=nl",
     "omit=example.com",
     "ai=1",
+    "compare=1",
     "img=1",
     "ip=1",
     "openAt=2026-01-15T12:00",

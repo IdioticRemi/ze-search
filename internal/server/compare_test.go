@@ -139,6 +139,15 @@ func TestCompareEndpointsNoSecretsNoQueryLogsAndKeyModeRedaction(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest || responseErrorCode(badRec) != "invalid_source" {
 		t.Fatalf("bad source = %d %s, want 400 invalid_source", badRec.Code, badRec.Body.String())
 	}
+
+	// Direct compare URL with !ai must serve the SPA shell (no redirect to ordinary search/AI).
+	aiReq := httptest.NewRequest(http.MethodGet, "/search?q=%21ai+rust+axum&compare=1", nil)
+	aiReq.AddCookie(cookie)
+	aiRec := httptest.NewRecorder()
+	keyEnv.h.ServeHTTP(aiRec, aiReq)
+	if aiRec.Code != http.StatusOK {
+		t.Fatalf("GET /search?q=%%21ai+rust+axum&compare=1 = %d (Location=%q), want 200", aiRec.Code, aiRec.Header().Get("Location"))
+	}
 }
 
 func TestCompareNoneModeShowsInstanceNames(t *testing.T) {

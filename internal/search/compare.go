@@ -24,6 +24,10 @@ import (
 // sources or references a source ID that is not an enabled Web instance.
 var ErrInvalidCompareSource = errors.New("invalid comparison source")
 
+// ErrCompareSourceChanged is returned when a selected source is fallback or
+// metered and was not explicitly included in OptInSourceIDs.
+var ErrCompareSourceChanged = errors.New("comparison source requires opt-in")
+
 // CompareRequest requests an isolated, first-page Web ranking comparison
 // across the explicitly selected provider instances.
 type CompareRequest struct {
@@ -40,6 +44,7 @@ type CompareRequest struct {
 	OmitDomains       []string
 	HideInstanceNames bool
 	SourceIDs         []string
+	OptInSourceIDs    []string
 }
 
 func (s *Service) compareSourceID(id int64) string {
@@ -162,6 +167,14 @@ func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareRe
 		return nil, ErrInvalidCompareSource
 	}
 
+	optIn := make(map[string]struct{}, len(r.OptInSourceIDs))
+	for _, id := range r.OptInSourceIDs {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			optIn[id] = struct{}{}
+		}
+	}
+
 	type selectedInst struct {
 		inst     provider.Instance
 		sourceID string
@@ -179,6 +192,13 @@ func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareRe
 	for id := range wanted {
 		if !matched[id] {
 			return nil, ErrInvalidCompareSource
+		}
+	}
+	for _, sel := range selected {
+		if isFallback(sel.inst.UseMode) || provider.IsMetered(sel.inst.Type) {
+			if _, ok := optIn[sel.sourceID]; !ok {
+				return nil, ErrCompareSourceChanged
+			}
 		}
 	}
 
@@ -247,6 +267,9 @@ func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareRe
 		sr.Degraded = sanitizeCompareDegraded(raw.Degraded, in.Type, r.HideInstanceNames)
 
 		filtered, hidden, omitted, provRanks := applyCompareFilters(raw.Results, r)
+		if r.HideInstanceNames {
+			filtered = stripCompareEngineNames(filtered)
+		}
 		sr.Hidden = hidden
 		sr.Omitted = omitted
 		if len(filtered) == 0 {
@@ -299,8 +322,12 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 		}
 	}
 
+	gen := s.compareGen.Load()
 	call := func() (*provider.Response, time.Duration, error) {
-		wctx, cancel := context.WithTimeout(ctx, providerDeadline)
+		// Detach from the initiating caller's cancellation so aborting one
+		// compare/retry never cancels a joining flight or drops usage accounting
+		// for a request that already reached a metered upstream provider.
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerDeadline)
 		defer cancel()
 		started := s.now()
 		resp, err := in.Provider.Search(wctx, provider.Query{
@@ -325,19 +352,35 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 		return resp, elapsed, err
 	}
 
+	type sfVal struct {
+		resp    *provider.Response
+		elapsed time.Duration
+	}
 	var (
 		resp    *provider.Response
 		elapsed time.Duration
 		err     error
 	)
 	if !cacheable {
-		resp, elapsed, err = call()
-	} else {
-		type sfVal struct {
-			resp    *provider.Response
-			elapsed time.Duration
+		ch := make(chan struct {
+			v   sfVal
+			err error
+		}, 1)
+		go func() {
+			got, took, gerr := call()
+			ch <- struct {
+				v   sfVal
+				err error
+			}{v: sfVal{resp: got, elapsed: took}, err: gerr}
+		}()
+		select {
+		case res := <-ch:
+			resp, elapsed, err = res.v.resp, res.v.elapsed, res.err
+		case <-ctx.Done():
+			return compareRawOutcome{err: ctx.Err()}
 		}
-		v, sfErr, _ := s.compareSF.Do(cacheKey, func() (any, error) {
+	} else {
+		ch := s.compareSF.DoChan(cacheKey, func() (any, error) {
 			if cached, ok := s.compareCache.Get(cacheKey); ok {
 				return sfVal{resp: cached}, nil
 			}
@@ -345,22 +388,26 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 			if gerr != nil {
 				return nil, gerr
 			}
-			ttl := time.Duration(0)
-			if len(got.Results) > 0 {
-				ttl = resultTTL
-			} else if len(got.Degraded) == 0 {
-				ttl = emptyResultTTL
-			}
+			ttl := compareCacheTTL(got, r.LensDomains)
 			if ttl > 0 {
-				s.compareCache.Set(cacheKey, got, ttl)
+				s.mu.RLock()
+				if s.compareGen.Load() == gen {
+					s.compareCache.Set(cacheKey, got, ttl)
+				}
+				s.mu.RUnlock()
 			}
 			return sfVal{resp: got, elapsed: took}, nil
 		})
-		err = sfErr
-		if err == nil {
-			sv := v.(sfVal)
-			resp = sv.resp
-			elapsed = sv.elapsed
+		select {
+		case res := <-ch:
+			err = res.Err
+			if err == nil {
+				sv := res.Val.(sfVal)
+				resp = sv.resp
+				elapsed = sv.elapsed
+			}
+		case <-ctx.Done():
+			return compareRawOutcome{err: ctx.Err()}
 		}
 	}
 
@@ -374,6 +421,47 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 	return compareRawOutcome{resp: resp, took: elapsed}
 }
 
+func compareCacheTTL(got *provider.Response, lensDomains []string) time.Duration {
+	if len(got.Results) == 0 {
+		if len(got.Degraded) > 0 {
+			return 0
+		}
+		return emptyResultTTL
+	}
+	if len(lensDomains) == 0 {
+		return resultTTL
+	}
+	for _, item := range got.Results {
+		for _, domain := range lensDomains {
+			if urlnorm.HostMatches(item.Host, domain) {
+				return resultTTL
+			}
+		}
+	}
+	if len(got.Degraded) > 0 {
+		return 0
+	}
+	return emptyResultTTL
+}
+
+func stripCompareEngineNames(results []api.Result) []api.Result {
+	if len(results) == 0 {
+		return results
+	}
+	out := make([]api.Result, len(results))
+	for i, r := range results {
+		if len(r.Sources) > 0 {
+			srcs := make([]api.Source, len(r.Sources))
+			for j, src := range r.Sources {
+				srcs[j] = api.Source{Provider: src.Provider}
+			}
+			r.Sources = srcs
+		}
+		out[i] = r
+	}
+	return out
+}
+
 func sanitizeCompareDegraded(items []api.Degraded, providerType string, hideInstanceNames bool) []api.Degraded {
 	if len(items) == 0 {
 		return nil
@@ -381,7 +469,7 @@ func sanitizeCompareDegraded(items []api.Degraded, providerType string, hideInst
 	out := make([]api.Degraded, len(items))
 	for i, d := range items {
 		if hideInstanceNames {
-			out[i] = api.Degraded{Provider: providerType, Engine: d.Engine, Reason: "unavailable"}
+			out[i] = api.Degraded{Provider: providerType, Reason: "unavailable"}
 		} else {
 			out[i] = d
 		}

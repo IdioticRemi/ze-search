@@ -100,7 +100,8 @@ test("compare web sources explicitly, view overlap, and return to normal search"
     await then(
       "side-by-side columns show overlap via URL normalization and unique results",
       async () => {
-        await expect(page.getByText(/shared/i).first()).toBeVisible();
+        await expect(page.getByText("1 shared").first()).toBeVisible();
+        await expect(page.getByText("Also #1 in SearXNG").first()).toBeVisible();
         await expect(page.getByRole("link", { name: "Unique Second Source Guide" })).toBeVisible();
         await expect(
           page.getByRole("link", { name: "axum Docs (Tracking Variant)" }),

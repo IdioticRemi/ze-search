@@ -315,6 +315,7 @@ function AuthenticatedSearchPage({
     lang,
     omit,
     canonicalBbox,
+    compare,
   ]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
@@ -724,6 +725,7 @@ function AuthenticatedSearchPage({
               type={type}
               lens={lens}
               historyOwner={historyOwner}
+              disableSuggest={compare}
             />
           </div>
           <div className="ml-auto flex">
@@ -739,6 +741,7 @@ function AuthenticatedSearchPage({
           {compare ? (
             <main className="min-w-0">
               <CompareView
+                key={JSON.stringify([q, time ?? "", lang ?? "", lens ?? "", omit ?? ""])}
                 q={q}
                 time={time}
                 lang={lang}

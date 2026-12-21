@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -63,6 +64,7 @@ type Service struct {
 	sf           singleflight.Group
 	compareSF    singleflight.Group
 	compareSalt  [16]byte
+	compareGen   atomic.Uint64
 	now          func() time.Time
 
 	scopeMu sync.Mutex
@@ -108,6 +110,8 @@ func (s *Service) SetInstances(instances []provider.Instance) {
 		oldTypes[in.ID] = in.Type
 	}
 	s.instances = instances
+	s.compareGen.Add(1)
+	s.compareCache.Purge()
 	s.mu.Unlock()
 
 	keep := make(map[int64]struct{}, len(instances))
@@ -125,7 +129,6 @@ func (s *Service) SetInstances(instances []provider.Instance) {
 	s.statusMu.Unlock()
 	s.results.Purge()
 	s.suggest.Purge()
-	s.compareCache.Purge()
 }
 
 // ClearCooldown drops any active rate-limit cooldown for a single instance

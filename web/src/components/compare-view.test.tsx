@@ -364,7 +364,11 @@ describe("CompareView", () => {
     await flush();
 
     expect(bodies).toHaveLength(1);
-    expect(bodies[0]).toMatchObject({ q: "rust axum", sourceIds: ["s1", "s2", "s3"] });
+    expect(bodies[0]).toMatchObject({
+      q: "rust axum",
+      sourceIds: ["s1", "s2", "s3"],
+      optInSourceIds: ["s3"],
+    });
 
     expect(container.textContent).toContain("3 unique URLs");
     expect(container.textContent).toContain("was #3");
@@ -387,7 +391,7 @@ describe("CompareView", () => {
     await flush();
 
     expect(bodies).toHaveLength(2);
-    expect(bodies[1]).toMatchObject({ sourceIds: ["s3"] });
+    expect(bodies[1]).toMatchObject({ sourceIds: ["s3"], optInSourceIds: ["s3"] });
     expect(container.textContent).toContain("1 in all");
 
     // Mobile tab switcher switches tabs cleanly without losing state.

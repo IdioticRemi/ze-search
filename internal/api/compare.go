@@ -21,12 +21,13 @@ type CompareSourcesResponse struct {
 
 // CompareRequest is the body of POST /api/compare.
 type CompareRequest struct {
-	Q         string    `json:"q"`
-	Time      TimeRange `json:"time,omitempty"`
-	Lang      string    `json:"lang,omitempty"`
-	Lens      string    `json:"lens,omitempty"`
-	Omit      string    `json:"omit,omitempty"`
-	SourceIDs []string  `json:"sourceIds"`
+	Q              string    `json:"q"`
+	Time           TimeRange `json:"time,omitempty"`
+	Lang           string    `json:"lang,omitempty"`
+	Lens           string    `json:"lens,omitempty"`
+	Omit           string    `json:"omit,omitempty"`
+	SourceIDs      []string  `json:"sourceIds"`
+	OptInSourceIDs []string  `json:"optInSourceIds,omitempty"`
 }
 
 // CompareOverlapKind classifies whether a result URL appeared in multiple

@@ -73,6 +73,7 @@ export function CompareView({
 
   const contextKey = JSON.stringify([q, time ?? "", lang ?? "", lens ?? "", omit ?? ""]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [userOptedInIds, setUserOptedInIds] = useState<Set<string>>(() => new Set());
   const [selectionSeededFor, setSelectionSeededFor] = useState<string>("");
   const [selectorOpen, setSelectorOpen] = useState(true);
   const [result, setResult] = useState<{ key: string; data: CompareResponse } | null>(null);
@@ -87,16 +88,37 @@ export function CompareView({
   const selectorPanelId = useId();
 
   // Seed default selection once sources load (primary unmetered only).
-  // When the list changes (e.g. a provider was added/removed), prune stale IDs.
+  // When metadata changes (e.g. primary → fallback, or server restart changing
+  // opaque source IDs), drop any source that now requires opt-in unless the user
+  // explicitly checked it as non-default, and re-seed defaults if none remain.
   const sourceSig = sources.map((s) => `${s.id}:${s.defaultSelected ? 1 : 0}`).join(",");
   if (sources.length > 0 && selectionSeededFor !== sourceSig) {
     setSelectionSeededFor(sourceSig);
     if (selectedIds.size === 0) {
       setSelectedIds(new Set(defaultSelectedSourceIds(sources)));
+      setUserOptedInIds(new Set());
     } else {
-      const valid = new Set(sources.map((s) => s.id));
-      const next = new Set([...selectedIds].filter((id) => valid.has(id)));
-      setSelectedIds(next);
+      const byId = new Map(sources.map((s) => [s.id, s]));
+      const next = new Set(
+        [...selectedIds].filter((id) => {
+          const src = byId.get(id);
+          return !!src && (src.defaultSelected || userOptedInIds.has(id));
+        }),
+      );
+      const nextOptIn = new Set(
+        [...userOptedInIds].filter((id) => {
+          const src = byId.get(id);
+          return !!src && !src.defaultSelected && next.has(id);
+        }),
+      );
+      const allIdsStale = ![...selectedIds].some((id) => byId.has(id));
+      if (allIdsStale) {
+        setSelectedIds(new Set(defaultSelectedSourceIds(sources)));
+        setUserOptedInIds(new Set());
+      } else {
+        setSelectedIds(next);
+        setUserOptedInIds(nextOptIn);
+      }
     }
   }
 
@@ -111,19 +133,31 @@ export function CompareView({
   const effectiveSelectorOpen = selectorOpen || !currentResult;
 
   const toggleSource = (id: string) => {
+    const src = sources.find((s) => s.id === id);
+    const willCheck = !selectedIds.has(id);
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (willCheck) next.add(id);
+      else next.delete(id);
       return next;
     });
+    if (src && !src.defaultSelected) {
+      setUserOptedInIds((prev) => {
+        const next = new Set(prev);
+        if (willCheck) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    }
   };
 
   const cost = useMemo(() => selectionCostSummary(sources, selectedIds), [sources, selectedIds]);
   const selectedCount = [...selectedIds].filter((id) => sources.some((s) => s.id === id)).length;
 
   const executeCompare = async () => {
-    const ids = sources.filter((s) => selectedIds.has(s.id)).map((s) => s.id);
+    const chosen = sources.filter((s) => selectedIds.has(s.id));
+    const ids = chosen.map((s) => s.id);
+    const optInSourceIds = chosen.filter((s) => !s.defaultSelected).map((s) => s.id);
     if (ids.length < 2) return;
     if (retryAbortRef.current) {
       retryAbortRef.current.abort();
@@ -144,6 +178,7 @@ export function CompareView({
           lens: lens ?? "",
           omit: omit ?? "",
           sourceIds: ids,
+          ...(optInSourceIds.length > 0 ? { optInSourceIds } : {}),
         },
         ctrl.signal,
       );
@@ -157,7 +192,10 @@ export function CompareView({
       void qc.invalidateQueries({ queryKey: compareSourcesQuery.queryKey });
     } catch (err) {
       if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      if (err instanceof ApiError && err.code === "invalid_source") {
+      if (
+        err instanceof ApiError &&
+        (err.code === "invalid_source" || err.code === "source_changed")
+      ) {
         void sourcesQ.refetch();
         setSelectorOpen(true);
       }
@@ -172,6 +210,11 @@ export function CompareView({
 
   const retrySingleSource = async (sourceId: string) => {
     if (!currentResult || retryingId === sourceId) return;
+    const prevCol = currentResult.sources.find((s) => s.sourceId === sourceId);
+    const meta = sources.find((s) => s.id === sourceId);
+    const needsOptIn =
+      (meta ? !meta.defaultSelected : false) ||
+      (prevCol ? prevCol.useMode === "fallback" || prevCol.metered : false);
     if (runAbortRef.current) {
       runAbortRef.current.abort();
       runAbortRef.current = null;
@@ -191,6 +234,7 @@ export function CompareView({
           lens: lens ?? "",
           omit: omit ?? "",
           sourceIds: [sourceId],
+          ...(needsOptIn ? { optInSourceIds: [sourceId] } : {}),
         },
         ctrl.signal,
       );
@@ -207,7 +251,10 @@ export function CompareView({
       void qc.invalidateQueries({ queryKey: compareSourcesQuery.queryKey });
     } catch (err) {
       if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      if (err instanceof ApiError && err.code === "invalid_source") {
+      if (
+        err instanceof ApiError &&
+        (err.code === "invalid_source" || err.code === "source_changed")
+      ) {
         void sourcesQ.refetch();
         setSelectorOpen(true);
       }
@@ -258,7 +305,7 @@ export function CompareView({
     );
   }
 
-  if (sourcesQ.isError) {
+  if (sourcesQ.isError && !currentResult) {
     return (
       <section aria-label="Compare Web sources" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">{exitLink}</div>
@@ -281,7 +328,7 @@ export function CompareView({
     );
   }
 
-  if (sources.length < 2) {
+  if (sources.length < 2 && !currentResult) {
     return (
       <section aria-label="Compare Web sources" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">{exitLink}</div>
@@ -726,9 +773,21 @@ function CompareColumn({
               </span>
             )}
           </div>
-          <span className="text-xs text-muted tabular-nums">
-            {source.tookMs > 0 ? `${(source.tookMs / 1000).toFixed(2)} s` : "cached"}
-          </span>
+          {(source.state === CompareSourceOK || source.state === CompareSourceEmpty) && (
+            <span className="text-xs text-muted tabular-nums">
+              {source.tookMs > 0
+                ? `${(source.tookMs / 1000).toFixed(2)} s`
+                : source.cacheable
+                  ? "cached"
+                  : "< 1 ms"}
+            </span>
+          )}
+          {(source.state === CompareSourceError || source.state === CompareSourceRateLimited) &&
+            source.tookMs > 0 && (
+              <span className="text-xs text-muted tabular-nums">
+                {(source.tookMs / 1000).toFixed(2)} s
+              </span>
+            )}
         </div>
 
         {(source.state === CompareSourceOK || source.state === CompareSourceEmpty) && (
@@ -773,11 +832,24 @@ function CompareColumn({
             </button>
           </div>
         ) : source.state === CompareSourceEmpty ? (
-          <p className="py-4 text-sm text-muted">
-            {filteredOutCount > 0
-              ? `All ${filteredOutCount} ${filteredOutCount === 1 ? "result was" : "results were"} filtered out by your site rules or exclusions.`
-              : "No results returned by this source."}
-          </p>
+          <div className="space-y-3 py-4">
+            <p className="text-sm text-muted">
+              {filteredOutCount > 0
+                ? `All ${filteredOutCount} ${filteredOutCount === 1 ? "result was" : "results were"} filtered out by your site rules or exclusions.`
+                : "No results returned by this source."}
+            </p>
+            {source.degraded && source.degraded.length > 0 && (
+              <button
+                type="button"
+                disabled={retrying}
+                onClick={onRetry}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-50 pointer-coarse:min-h-11"
+              >
+                <RotateCw aria-hidden className={`size-3.5 ${retrying ? "animate-spin" : ""}`} />
+                {retrying ? "Retrying…" : `Retry ${source.label}`}
+              </button>
+            )}
+          </div>
         ) : visibleRows.length === 0 ? (
           <p className="py-4 text-sm text-muted">
             No {overlapFilter === "shared" ? "shared" : "unique"} results in this source.

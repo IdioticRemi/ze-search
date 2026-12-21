@@ -34,6 +34,7 @@ export interface CompareRequest {
   lens?: string;
   omit?: string;
   sourceIds: string[];
+  optInSourceIds?: string[];
 }
 /**
  * CompareOverlapKind classifies whether a result URL appeared in multiple

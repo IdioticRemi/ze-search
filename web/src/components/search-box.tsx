@@ -53,6 +53,8 @@ type Props = {
   lens?: string;
   /** Strict per-device owner for local search history; null/omitted keeps history disabled. */
   historyOwner?: HistoryOwner | null;
+  /** Suppresses upstream /suggest calls (e.g. Compare mode before explicit Run). */
+  disableSuggest?: boolean;
   ref?: Ref<SearchBoxHandle>;
 };
 
@@ -90,6 +92,7 @@ export function SearchBox({
   type,
   lens,
   historyOwner = null,
+  disableSuggest = false,
   ref,
 }: Props) {
   const navigate = useNavigate();
@@ -130,7 +133,12 @@ export function SearchBox({
   const debouncedBang = chip ? undefined : bangToken(debounced);
 
   const suggestEnabled =
-    open && !bangMode && prefs.suggestions && debounced.length > 0 && !hasBang(debounced);
+    open &&
+    !disableSuggest &&
+    !bangMode &&
+    prefs.suggestions &&
+    debounced.length > 0 &&
+    !hasBang(debounced);
   const { data: suggestions = [] } = useQuery({
     queryKey: ["suggest", debounced],
     queryFn: ({ signal }) => fetchSuggestions(debounced, signal),

@@ -115,9 +115,12 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
 		OmitDomains:       in.omit,
 		HideInstanceNames: s.keyMode(),
 		SourceIDs:         req.SourceIDs,
+		OptInSourceIDs:    req.OptInSourceIDs,
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, search.ErrCompareSourceChanged):
+			writeError(w, http.StatusConflict, "source_changed", "one or more selected sources now require explicit opt-in; review your selection and try again")
 		case errors.Is(err, search.ErrInvalidCompareSource):
 			writeError(w, http.StatusBadRequest, "invalid_source", "one or more selected sources are no longer available")
 		case errors.Is(err, search.ErrNoProviders):
