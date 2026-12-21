@@ -1,14 +1,15 @@
 import { Popover } from "@base-ui/react/popover";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Bookmark, ChevronDown } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { Result, SavedKind, SavedRef } from "../gen/api";
 import {
   announceSaved,
   savedInputFor,
   savedKeyFor,
   savedLibraryQuery,
+  savedRefKey,
   savedRefQuery,
   useCreateCollection,
   useSavedNotice,
@@ -34,6 +35,11 @@ export function SaveToggle({
   const { save, remove, setCollections } = useSavedToggle(url);
   const [open, setOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // Inside a modal <dialog> (image viewer) the rest of the page is inert, so
+  // the popover must render within that dialog.
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [container, setContainer] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setContainer(anchor.current?.closest("dialog") ?? null), []);
   const current = ref.data ?? null;
   const saved = current !== null;
   const pending = current?.id === 0;
@@ -63,6 +69,7 @@ export function SaveToggle({
       : `grid size-6 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-raised max-sm:size-11 pointer-coarse:size-11 ${saved ? "text-link" : "text-muted hover:text-fg"}`;
   return (
     <span
+      ref={anchor}
       data-save-toggle
       className={`relative z-10 inline-flex shrink-0 items-center ${variant === "button" ? "flex-1 gap-1 md:flex-none" : ""}`}
     >
@@ -97,7 +104,7 @@ export function SaveToggle({
           >
             <ChevronDown aria-hidden className="size-3.5" />
           </Popover.Trigger>
-          <Popover.Portal>
+          <Popover.Portal container={container ?? undefined}>
             <Popover.Positioner
               side="bottom"
               align="end"
@@ -105,7 +112,18 @@ export function SaveToggle({
               collisionPadding={12}
               className="z-50 outline-none"
             >
-              <Popover.Popup className="w-[17rem] max-w-[calc(100vw-1.5rem)] rounded-xl border border-line-strong bg-surface p-3 text-fg shadow-[var(--ze-shadow-lg)] outline-none">
+              <Popover.Popup
+                data-save-popup
+                onKeyDown={(e) => {
+                  // Escape closes only this popover, never the dialog around it.
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setOpen(false);
+                    setConfirmRemove(false);
+                  }
+                }}
+                className="w-[17rem] max-w-[calc(100vw-1.5rem)] rounded-xl border border-line-strong bg-surface p-3 text-fg shadow-[var(--ze-shadow-lg)] outline-none"
+              >
                 {current && !pending && (
                   <CollectionPicker
                     saved={current}
@@ -152,15 +170,20 @@ function CollectionPicker({
   const inputId = useId();
   const collections = library.data?.collections ?? [];
   const chosen = new Set(saved.collectionIds);
+  const qc = useQueryClient();
+  const locked = busy || create.isPending;
 
   function add(e: FormEvent) {
     e.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed || locked) return;
     create.mutate(trimmed, {
       onSuccess: (c) => {
         setName("");
-        onChange([...saved.collectionIds, c.id]);
+        // Membership as of now, not as of submit: a change made while the
+        // collection was being created must not be overwritten.
+        const now = qc.getQueryData<SavedRef | null>(savedRefKey(saved.url)) ?? saved;
+        onChange([...now.collectionIds, c.id]);
         announceSaved(`Added to ${c.name}`);
       },
     });
@@ -214,7 +237,7 @@ function CollectionPicker({
               <input
                 type="checkbox"
                 checked={chosen.has(c.id)}
-                disabled={busy}
+                disabled={locked}
                 onChange={(e) =>
                   onChange(
                     e.target.checked
@@ -243,7 +266,7 @@ function CollectionPicker({
         />
         <button
           type="submit"
-          disabled={!name.trim() || create.isPending}
+          disabled={!name.trim() || locked}
           className="h-9 shrink-0 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg disabled:opacity-50 pointer-coarse:min-h-11"
         >
           Add

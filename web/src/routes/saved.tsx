@@ -93,8 +93,11 @@ function Library() {
   const tags = useMemo(() => {
     const seen = new Map<string, string>();
     for (const it of inCollection) for (const t of it.tags) seen.set(t.toLowerCase(), t);
+    // The active tag stays visible (and can be turned off) even with no matches.
+    if (params.tag && !seen.has(params.tag.toLowerCase()))
+      seen.set(params.tag.toLowerCase(), params.tag);
     return [...seen.values()].sort((a, b) => a.localeCompare(b));
-  }, [inCollection]);
+  }, [inCollection, params.tag]);
   const placeCount = visible.filter((it) => it.place).length;
   const places = params.view === "places";
   const filtered = !!(q.trim() || params.tag || params.kind);

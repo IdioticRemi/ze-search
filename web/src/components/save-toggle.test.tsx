@@ -48,7 +48,7 @@ beforeEach(() => {
       const c = {
         url,
         method: init?.method ?? "GET",
-        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        body: init?.body ? JSON.parse(init.body as string) : undefined,
       };
       calls.push(c);
       return respond(c);

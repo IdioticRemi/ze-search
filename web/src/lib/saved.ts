@@ -11,7 +11,7 @@ import {
   lookupSaved,
   updateSaved,
 } from "./api";
-import { useProfileMutation } from "./auth";
+import { onAuthReset, useProfileMutation } from "./auth";
 
 /** The address a result is saved under: the original image for images. */
 export function savedKeyFor(r: Result): string {
@@ -144,18 +144,19 @@ let noticeSeq = 0;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 const noticeListeners = new Set<() => void>();
 
-export function announceSaved(text: string, error = false) {
-  notice = { id: ++noticeSeq, text, error };
+function setNotice(next: SavedNotice | null, ms = 0) {
+  notice = next;
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(
-    () => {
-      notice = null;
-      for (const fn of noticeListeners) fn();
-    },
-    error ? 6000 : 2500,
-  );
+  if (next) noticeTimer = setTimeout(() => setNotice(null), ms);
   for (const fn of noticeListeners) fn();
 }
+
+export function announceSaved(text: string, error = false) {
+  setNotice({ id: ++noticeSeq, text, error }, error ? 6000 : 2500);
+}
+
+// A notice names the previous profile's items: drop it on sign-out or switch.
+onAuthReset(() => setNotice(null));
 
 export function useSavedNotice(): SavedNotice | null {
   return useSyncExternalStore(
@@ -189,7 +190,14 @@ export function useSavedToggle(url: string) {
     await qc.cancelQueries({ queryKey: key, exact: true });
     return { prev: qc.getQueryData<SavedRef | null>(key) };
   };
-  const rollback = (ctx: RefCtx | undefined) => qc.setQueryData(key, ctx?.prev ?? null);
+  const rollback = (ctx: RefCtx | undefined) => {
+    // Nothing known before (lookup failed or was cancelled): ask again rather
+    // than caching a guess.
+    if (ctx?.prev === undefined) void qc.resetQueries({ queryKey: key, exact: true });
+    else qc.setQueryData(key, ctx.prev);
+  };
+  // After a failure the ref itself is refetched too.
+  const settle = (err: unknown) => invalidateSaved(qc, err ? undefined : url);
   const scope = { id: `saved:${url}` };
 
   const save = useProfileMutation({
@@ -207,7 +215,7 @@ export function useSavedToggle(url: string) {
       rollback(ctx);
       announceSaved(failure(err, "Couldn't save."), true);
     },
-    onSettled: () => invalidateSaved(qc, url),
+    onSettled: (_d, err) => settle(err),
   });
 
   const remove = useProfileMutation({
@@ -225,7 +233,7 @@ export function useSavedToggle(url: string) {
       rollback(ctx);
       announceSaved(failure(err, "Couldn't remove."), true);
     },
-    onSettled: () => invalidateSaved(qc, url),
+    onSettled: (_d, err) => settle(err),
   });
 
   const setCollections = useProfileMutation({
@@ -242,7 +250,7 @@ export function useSavedToggle(url: string) {
       rollback(ctx);
       announceSaved(failure(err, "Couldn't change collections."), true);
     },
-    onSettled: () => invalidateSaved(qc, url),
+    onSettled: (_d, err) => settle(err),
   });
 
   return { save, remove, setCollections };

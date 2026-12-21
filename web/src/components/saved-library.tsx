@@ -236,7 +236,7 @@ export function CollectionHeader({
         />
         <button
           type="submit"
-          disabled={rename.isPending}
+          disabled={rename.isPending || !name.trim()}
           className="h-10 rounded-lg bg-action px-3.5 text-sm font-medium text-on-action disabled:opacity-50 pointer-coarse:min-h-11"
         >
           Save
@@ -280,6 +280,7 @@ export function CollectionHeader({
               type="button"
               onClick={() => {
                 setName(collection.name);
+                rename.reset();
                 setEditing(true);
               }}
               className={smallButton}
@@ -384,9 +385,10 @@ export function SavedFilters({
 
 // ---- items ----
 
-function useLibraryMutations() {
+/** Edits one item; each card has its own, so pending and error states stay put. */
+function useUpdateSaved() {
   const qc = useQueryClient();
-  const update = useProfileMutation({
+  return useProfileMutation({
     mutationFn: ({ id, ...rest }: { id: number } & Parameters<typeof updateSaved>[1]) =>
       updateSaved(id, rest),
     onSuccess: (item) =>
@@ -395,25 +397,37 @@ function useLibraryMutations() {
       ),
     onSettled: () => invalidateSaved(qc),
   });
-  const remove = useProfileMutation({
+}
+
+const newestFirst = (a: SavedItem, b: SavedItem) =>
+  b.createdAt.localeCompare(a.createdAt) || b.id - a.id;
+
+/**
+ * Optimistic removal. A failed removal puts back only that item, so another
+ * removal that succeeded meanwhile is not undone.
+ */
+function useRemoveSaved() {
+  const qc = useQueryClient();
+  return useProfileMutation({
     mutationFn: (it: SavedItem) => deleteSaved(it.id),
     onMutate: async (it) => {
       await qc.cancelQueries({ queryKey: savedLibraryQuery.queryKey });
-      const prev = qc.getQueryData(savedLibraryQuery.queryKey);
       qc.setQueryData(savedLibraryQuery.queryKey, (lib) =>
         lib ? { ...lib, items: lib.items.filter((x) => x.id !== it.id) } : lib,
       );
       announceSaved(`Removed ${savedTitle(it)}`);
-      return prev;
     },
-    onError: (err, _it, prev) => {
+    onError: (err, it) => {
       if (err instanceof ApiError && err.status === 404) return;
-      qc.setQueryData(savedLibraryQuery.queryKey, prev);
+      qc.setQueryData(savedLibraryQuery.queryKey, (lib) =>
+        lib && !lib.items.some((x) => x.id === it.id)
+          ? { ...lib, items: [...lib.items, it].sort(newestFirst) }
+          : lib,
+      );
       announceSaved(errorText(err, "Couldn't remove it."), true);
     },
     onSettled: () => invalidateSaved(qc),
   });
-  return { update, remove };
 }
 
 export function SavedList({
@@ -425,7 +439,8 @@ export function SavedList({
   collections: SavedCollection[];
   onTag: (t: string) => void;
 }) {
-  const { update, remove } = useLibraryMutations();
+  // Shared: a removed card unmounts at once, so the list owns the mutation.
+  const remove = useRemoveSaved();
   const names = new Map(collections.map((c) => [c.id, c.name]));
   return (
     <ul className="divide-y divide-line">
@@ -436,7 +451,6 @@ export function SavedList({
             collections={collections}
             names={names}
             onTag={onTag}
-            update={update}
             remove={remove}
           />
         </li>
@@ -445,24 +459,21 @@ export function SavedList({
   );
 }
 
-type Mutations = ReturnType<typeof useLibraryMutations>;
-
 function SavedCard({
   item,
   collections,
   names,
   onTag,
-  update,
   remove,
 }: {
   item: SavedItem;
   collections: SavedCollection[];
   names: Map<number, string>;
   onTag: (t: string) => void;
-  update: Mutations["update"];
-  remove: Mutations["remove"];
+  remove: ReturnType<typeof useRemoveSaved>;
 }) {
   const prefs = usePrefs();
+  const update = useUpdateSaved();
   const [editing, setEditing] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
@@ -628,7 +639,7 @@ function SavedEditor({
 }: {
   item: SavedItem;
   collections: SavedCollection[];
-  update: Mutations["update"];
+  update: ReturnType<typeof useUpdateSaved>;
   onDone: () => void;
 }) {
   const [title, setTitle] = useState(item.title);
@@ -812,7 +823,13 @@ export function SavedPlaces({ items }: { items: SavedItem[] }) {
         >
           <div className="flex flex-col gap-1">
             {pins.map((r) => (
-              <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} nested />
+              <PlaceItem
+                key={r.id}
+                result={r}
+                newTab={prefs.openInNewTab}
+                nested
+                saveable={false}
+              />
             ))}
           </div>
         </MapSelection>

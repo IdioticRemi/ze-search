@@ -156,10 +156,13 @@ export function PlaceItem({
   compact = false,
   hours,
   nested = false,
+  saveable = true,
 }: {
   result: Result;
   newTab: boolean;
   compact?: boolean;
+  /** Offer the save toggle (off where the row is itself a saved item). */
+  saveable?: boolean;
   /** Under a section heading, so the title is one level lower. */
   nested?: boolean;
   /** Replaces the live open/closed line, e.g. with a chosen day's hours. */
@@ -239,7 +242,7 @@ export function PlaceItem({
                 Details
               </button>
             )}
-            <SaveToggle result={result} kind="place" />
+            {saveable && <SaveToggle result={result} kind="place" />}
           </>
         }
       />

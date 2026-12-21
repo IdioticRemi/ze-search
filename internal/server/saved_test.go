@@ -83,7 +83,7 @@ func TestSavedLibraryAPI(t *testing.T) {
 
 	// One of each kind; places keep coordinates, images keep the original only.
 	inputs := []api.SavedInput{
-		{Kind: api.SavedKindWeb, URL: "https://example.com/guide?utm_source=x", Title: "Guide", Snippet: "A guide", Sources: fake},
+		{Kind: api.SavedKindWeb, URL: "https://example.net/guide?utm_source=x", Title: "Guide", Snippet: "A guide", Sources: fake},
 		{Kind: api.SavedKindNews, URL: "https://news.example/a", Title: "Article", Publisher: "Daily", Published: &published, Sources: fake},
 		{Kind: api.SavedKindImage, URL: "https://photos.example/page", Title: "Photo", Image: &api.SavedImage{OriginalURL: "https://cdn.example/p.jpg", Width: 800, Height: 600}, Sources: fake},
 		{Kind: api.SavedKindPlace, URL: "https://www.openstreetmap.org/node/1", Title: "Ramen bar", Place: &api.SavedPlace{Lat: 35.68, Lon: 139.76, Address: "Tokyo", Website: "javascript:alert(1)"}, Sources: fake},
@@ -116,14 +116,14 @@ func TestSavedLibraryAPI(t *testing.T) {
 				t.Fatalf("image = %+v", it.Image)
 			}
 		case api.SavedKindWeb:
-			if it.URL != "https://example.com/guide?utm_source=x" || it.Host != "example.com" {
+			if it.URL != "https://example.net/guide?utm_source=x" || it.Host != "example.net" {
 				t.Fatalf("web = %+v", it)
 			}
 		}
 	}
 
 	// Duplicate saves (scheme, www., fragment, tracking params) are idempotent.
-	dup := api.SavedInput{Kind: api.SavedKindWeb, URL: "http://www.example.com/guide/#top", Title: "Other", Sources: fake}
+	dup := api.SavedInput{Kind: api.SavedKindWeb, URL: "http://www.example.net/guide/#top", Title: "Other", Sources: fake}
 	w := do(h, "POST", "/api/saved", mustJSON(t, dup), nil)
 	if got := decodeBody[api.SavedItem](t, w.Body.Bytes()); w.Code != http.StatusOK || got.ID != ids[api.SavedKindWeb] || got.Title != "Guide" {
 		t.Fatalf("duplicate save = %d %s", w.Code, w.Body.String())
@@ -135,6 +135,8 @@ func TestSavedLibraryAPI(t *testing.T) {
 		"query":          `{"kind":"web","url":"https://a.example","query":"cats","sources":[]}`,
 		"relative image": `{"kind":"image","url":"https://a.example","image":{"originalUrl":"/img?u=x&s=sig"},"sources":[]}`,
 		"javascript":     `{"kind":"web","url":"javascript:alert(1)","sources":[]}`,
+		"own proxy":      `{"kind":"image","url":"https://a.example","image":{"originalUrl":"https://example.com/img?u=x&s=sig"},"sources":[]}`,
+		"own page":       `{"kind":"web","url":"https://EXAMPLE.com/search?q=x","sources":[]}`,
 		"credentials":    `{"kind":"web","url":"https://user:pw@a.example","sources":[]}`,
 		"kind":           `{"kind":"podcast","url":"https://a.example","sources":[]}`,
 		"notes":          mustJSON(t, api.SavedInput{Kind: api.SavedKindWeb, URL: "https://a.example", Notes: strings.Repeat("n", 4001)}),
@@ -161,7 +163,7 @@ func TestSavedLibraryAPI(t *testing.T) {
 		t.Fatalf("empty collection = %d", w.Code)
 	}
 	place := ids[api.SavedKindPlace]
-	w = do(h, "PATCH", fmt.Sprintf("/api/saved/%d", place), fmt.Sprintf(`{"notes":"Go early","tags":["#ramen","Ramen","lunch"],"collectionIds":[%d,%d]}`, trip.ID, food.ID), nil)
+	w = do(h, "PATCH", fmt.Sprintf("/api/saved/%d", place), fmt.Sprintf(`{"notes":"Go early","tags":["#ramen","Ramen","# lunch"],"collectionIds":[%d,%d]}`, trip.ID, food.ID), nil)
 	edited := decodeBody[api.SavedItem](t, w.Body.Bytes())
 	if w.Code != http.StatusOK || edited.Notes != "Go early" || strings.Join(edited.Tags, ",") != "ramen,lunch" || len(edited.CollectionIDs) != 2 || edited.Title != "Ramen bar" {
 		t.Fatalf("edit = %d %s", w.Code, w.Body.String())
@@ -239,6 +241,24 @@ func TestSavedBangRouting(t *testing.T) {
 		if w.Code != http.StatusFound || w.Header().Get("Location") != want {
 			t.Errorf("%q = %d %q, want %q", q, w.Code, w.Header().Get("Location"), want)
 		}
+	}
+	// A leading bang wins over a trailing !saved.
+	if w := do(h, "GET", "/search?q="+url.QueryEscape("!g cats !saved"), "", nil); strings.HasPrefix(w.Header().Get("Location"), "/saved") {
+		t.Fatalf("leading bang = %d %q", w.Code, w.Header().Get("Location"))
+	}
+	// `!ai` after `!saved` still lands in the library, never a provider search.
+	loc := "/search?q=" + url.QueryEscape("!saved notes !ai")
+	for range 3 {
+		w := do(h, "GET", loc, "", nil)
+		if w.Code != http.StatusFound {
+			t.Fatalf("%s = %d, want a redirect", loc, w.Code)
+		}
+		if loc = w.Header().Get("Location"); strings.HasPrefix(loc, "/saved") {
+			break
+		}
+	}
+	if loc != "/saved?q=notes" {
+		t.Fatalf("!saved with !ai ended at %q", loc)
 	}
 	// A bang in the middle is not a library search.
 	if w := do(h, "GET", "/search?q="+url.QueryEscape("a !saved b"), "", nil); w.Code != http.StatusOK {
@@ -322,11 +342,9 @@ func TestKeyModeSavedIsolationAndStaleTabs(t *testing.T) {
 	if rec := env.do("GET", "/search?q=!saved+x", nil, []*http.Cookie{cookieB}, nil); rec.Header().Get("Location") != "https://b-only.example/?q=x" {
 		t.Fatalf("B !saved = %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	// Deleting A's profile deletes A's library.
+	// Deleting A's profile works with a library present; the store test checks
+	// the rows are gone.
 	if rec := env.do("DELETE", "/api/auth/profile", nil, []*http.Cookie{cookieA}, hdrA); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete profile = %d %s", rec.Code, rec.Body.String())
-	}
-	if refs, err := env.st.LookupSaved(ctx, store.OwnerID, []string{"a-private.example"}); err == nil && len(refs) != 0 {
-		t.Fatalf("A's items survived profile deletion: %+v", refs)
 	}
 }

@@ -20,7 +20,7 @@ import {
 import { SetupGapState } from "./setup-gaps";
 import { isSetupGap } from "../lib/api";
 import { LensEmpty } from "./lens-state";
-import { SaveToggle } from "./save-toggle";
+import { SavedNotices, SaveToggle } from "./save-toggle";
 
 type Props = {
   q: string;
@@ -412,6 +412,8 @@ function ImageViewer({
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
+    // Arrows inside the save popover or a text field are for that control.
+    if ((e.target as HTMLElement).closest("input, textarea, [data-save-popup]")) return;
     if (e.key === "ArrowLeft" && hasPrev) {
       e.preventDefault();
       onShow(index - 1);
@@ -497,8 +499,10 @@ function ImageViewer({
           )}
         </div>
 
-        <ViewerDetails result={r} newTab={newTab} />
+        <ViewerDetails key={r.id} result={r} newTab={newTab} />
       </div>
+      {/* The page behind a modal dialog is inert, so save notices show here. */}
+      <SavedNotices />
     </dialog>
   );
 }

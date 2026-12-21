@@ -44,6 +44,9 @@ func savedBangQuery(q string, user []api.Bang) (string, bool) {
 	switch bang := "!" + savedTrigger; {
 	case strings.EqualFold(words[0], bang):
 		idx = 0
+	case strings.HasPrefix(words[0], "!") && len(words[0]) > 1:
+		// A leading bang wins, as in bangs.Resolve ("!g cats !saved").
+		return "", false
 	case strings.EqualFold(words[len(words)-1], bang):
 		idx = len(words) - 1
 	default:
@@ -96,12 +99,18 @@ func cleanText(s string, max int) string {
 	return s
 }
 
-func safeHTTPURL(raw string) (string, bool) {
+// safeHTTPURL accepts an external http(s) address. Addresses on this server
+// (signed /img and /fav proxy links, app pages) expire or point back at the
+// app, so they are never stored.
+func safeHTTPURL(raw, selfHost string) (string, bool) {
 	if raw == "" || len(raw) > savedMaxURL {
 		return "", false
 	}
 	n, err := urlnorm.Parse(raw)
 	if err != nil {
+		return "", false
+	}
+	if u, err := url.Parse(n.URL); err != nil || (selfHost != "" && strings.EqualFold(u.Host, selfHost)) {
 		return "", false
 	}
 	return n.URL, true
@@ -125,8 +134,7 @@ func validTags(in []string) ([]string, bool) {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, raw := range in {
-		t := strings.Join(strings.Fields(raw), " ")
-		t = strings.TrimPrefix(t, "#")
+		t := strings.Join(strings.Fields(strings.TrimLeft(strings.TrimSpace(raw), "#")), " ")
 		if t == "" {
 			continue
 		}
@@ -171,19 +179,24 @@ func validCollectionIDs(ids []int64) ([]int64, bool) {
 // savedItemFromInput validates a save request and applies provider policy:
 // when the result's provider forbids keeping its content, only the address and
 // what the owner typed are kept (Limited).
-func (s *Server) savedItemFromInput(in api.SavedInput) (string, api.SavedItem, string, string) {
+//
+// Sources come from the client: the server keeps no copy of past responses to
+// check them against. Text a client attributes to a retainable provider is
+// the owner's own library entry, no different from notes they typed.
+func (s *Server) savedItemFromInput(in api.SavedInput, selfHost string) (string, api.SavedItem, string, string) {
 	switch in.Kind {
 	case api.SavedKindWeb, api.SavedKindNews, api.SavedKindImage, api.SavedKindPlace, api.SavedKindVideo:
 	default:
 		return "", api.SavedItem{}, "invalid_kind", "Unknown kind of result."
 	}
-	n, err := urlnorm.Parse(in.URL)
-	if err != nil || len(in.URL) > savedMaxURL {
-		return "", api.SavedItem{}, "invalid_url", "Enter an http(s) address up to 2048 characters."
+	pageURL, ok := safeHTTPURL(in.URL, selfHost)
+	n, err := urlnorm.Parse(pageURL)
+	if !ok || err != nil {
+		return "", api.SavedItem{}, "invalid_url", "Enter an external http(s) address up to 2048 characters."
 	}
 	it := api.SavedItem{Kind: in.Kind, URL: n.URL, Host: n.Host}
 	if in.Image != nil {
-		orig, ok := safeHTTPURL(in.Image.OriginalURL)
+		orig, ok := safeHTTPURL(in.Image.OriginalURL, selfHost)
 		if in.Image.OriginalURL != "" && !ok {
 			return "", api.SavedItem{}, "invalid_url", "The image address must be an http(s) URL."
 		}
@@ -239,7 +252,7 @@ func (s *Server) savedItemFromInput(in api.SavedInput) (string, api.SavedItem, s
 			OpeningHours: cleanText(p.OpeningHours, savedMaxShort),
 			Phone:        cleanText(p.Phone, 40),
 		}
-		if web, ok := safeHTTPURL(p.Website); ok {
+		if web, ok := safeHTTPURL(p.Website, selfHost); ok {
 			place.Website = web
 		}
 		it.Place = place
@@ -289,7 +302,7 @@ func (s *Server) handleCreateSaved(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	key, it, code, msg := s.savedItemFromInput(in)
+	key, it, code, msg := s.savedItemFromInput(in, r.Host)
 	if code != "" {
 		writeError(w, http.StatusBadRequest, code, msg)
 		return

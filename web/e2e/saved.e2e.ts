@@ -38,16 +38,23 @@ test("I save one of each kind, organise them and find them again with !saved", a
 
     await page.goto(`/search?q=${encodeURIComponent(q)}&type=images`);
     await page.locator("[data-image-id]").first().click();
+    const viewer = page.locator("dialog[open]");
     await Promise.all([
       page.waitForResponse(
         (r) => r.url().endsWith("/api/saved") && r.request().method() === "POST",
       ),
-      page
-        .getByRole("dialog")
-        .getByRole("button", { name: /^Save / })
-        .click(),
+      viewer.getByRole("button", { name: /^Save / }).click(),
     ]);
+    // Filing works inside the modal viewer, and Escape closes only the popover.
+    await viewer.getByRole("button", { name: /^Collections for / }).click();
+    await viewer.getByRole("textbox", { name: "New collection" }).fill("Wallpapers");
+    await viewer.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(viewer.getByRole("checkbox", { name: "Wallpapers" })).toBeChecked();
     await page.keyboard.press("Escape");
+    await expect(viewer.getByRole("checkbox", { name: "Wallpapers" })).toHaveCount(0);
+    await expect(viewer).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
 
     await page.goto(`/search?q=${encodeURIComponent(q)}&type=maps`);
     await save(page, "Mayana Bakery");
@@ -124,8 +131,12 @@ test("I save one of each kind, organise them and find them again with !saved", a
     await expect(page.getByRole("link", { name: "Mayana Bakery", exact: true })).toBeVisible();
   });
 
+  const searches: string[] = [];
   await when("I search !saved routing from the search box", async () => {
     await page.goto("/");
+    page.on("request", (r) => {
+      if (new URL(r.url()).pathname.startsWith("/api/search")) searches.push(r.url());
+    });
     await page.getByRole("combobox", { name: "Search" }).fill("!saved routing");
     await page.keyboard.press("Enter");
   });
@@ -136,6 +147,7 @@ test("I save one of each kind, organise them and find them again with !saved", a
     );
     await expect(count(page)).toHaveText("1 item");
     await expect(card(page, docsTitle)).toBeVisible();
+    expect(searches).toEqual([]);
   });
 
   await when("I remove it, confirming that its notes go too", async () => {
@@ -186,7 +198,12 @@ test("!saved from the address bar opens the library; a failed save rolls back", 
     await expect(saveButton(page, docsTitle)).toHaveAttribute("aria-pressed", "false");
   });
   await when("I try again", async () => {
-    await page.keyboard.press("Space");
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().endsWith("/api/saved") && r.request().method() === "POST",
+      ),
+      page.keyboard.press("Space"),
+    ]);
   });
   await then("it is saved", async () => {
     await expect(saveButton(page, docsTitle)).toHaveAttribute("aria-pressed", "true");
@@ -213,7 +230,12 @@ test.describe("touch", () => {
       ]);
       await page.getByRole("button", { name: "Collections for Mayana Bakery" }).tap();
       await page.getByRole("textbox", { name: "New collection" }).fill("Weekend");
-      await page.getByRole("button", { name: "Add", exact: true }).tap();
+      await Promise.all([
+        page.waitForResponse(
+          (r) => /\/api\/saved\/\d+$/.test(r.url()) && r.request().method() === "PATCH",
+        ),
+        page.getByRole("button", { name: "Add", exact: true }).tap(),
+      ]);
     });
     await then("the controls are large enough and the collection holds it", async () => {
       await expect(page.getByRole("checkbox", { name: "Weekend" })).toBeChecked();
