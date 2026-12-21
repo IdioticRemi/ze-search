@@ -211,10 +211,10 @@ export function CompareView({
   const retrySingleSource = async (sourceId: string) => {
     if (!currentResult || retryingId === sourceId) return;
     const prevCol = currentResult.sources.find((s) => s.sourceId === sourceId);
-    const meta = sources.find((s) => s.id === sourceId);
-    const needsOptIn =
-      (meta ? !meta.defaultSelected : false) ||
-      (prevCol ? prevCol.useMode === "fallback" || prevCol.metered : false);
+    // Only assert opt-in based on what the displayed column already represented;
+    // never auto-synthesize opt-in from refreshed metadata if a primary source
+    // flipped to fallback or metered after the run.
+    const needsOptIn = prevCol ? prevCol.useMode === "fallback" || prevCol.metered : false;
     if (runAbortRef.current) {
       runAbortRef.current.abort();
       runAbortRef.current = null;
@@ -838,7 +838,7 @@ function CompareColumn({
                 ? `All ${filteredOutCount} ${filteredOutCount === 1 ? "result was" : "results were"} filtered out by your site rules or exclusions.`
                 : "No results returned by this source."}
             </p>
-            {source.degraded && source.degraded.length > 0 && (
+            {filteredOutCount === 0 && source.degraded && source.degraded.length > 0 && (
               <button
                 type="button"
                 disabled={retrying}

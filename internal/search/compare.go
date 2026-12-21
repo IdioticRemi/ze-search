@@ -144,13 +144,29 @@ type compareRawOutcome struct {
 	retryAfter  time.Duration
 }
 
+func (s *Service) compareInstancesAndGen() ([]provider.Instance, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	gen := s.compareGen.Load()
+	var out []provider.Instance
+	for _, in := range s.instances {
+		for _, pv := range in.Provider.Verticals() {
+			if pv == provider.VerticalWeb {
+				out = append(out, in)
+				break
+			}
+		}
+	}
+	return out, gen
+}
+
 // Compare runs an isolated first-page Web query against only the explicitly
 // selected enabled instances and returns unmerged per-source rankings with
 // URL-normalized overlap metadata. It never reads or writes s.results or s.suggest.
 func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareResponse, error) {
 	start := s.now()
 	r.Text = strings.Join(strings.Fields(r.Text), " ")
-	instances := s.instancesFor(provider.VerticalWeb)
+	instances, gen := s.compareInstancesAndGen()
 	if len(instances) == 0 {
 		return nil, ErrNoProviders
 	}
@@ -202,19 +218,13 @@ func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareRe
 		}
 	}
 
-	release, err := s.acquireScope(ctx, r.Scope)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
 	outcomes := make([]compareRawOutcome, len(selected))
 	var wg sync.WaitGroup
 	for i, sel := range selected {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			outcomes[i] = s.fetchCompareInstance(ctx, sel.inst, r)
+			outcomes[i] = s.fetchCompareInstance(ctx, sel.inst, r, gen)
 		}()
 	}
 	wg.Wait()
@@ -298,7 +308,7 @@ func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareRe
 	}, nil
 }
 
-func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance, r CompareRequest) compareRawOutcome {
+func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance, r CompareRequest, gen uint64) compareRawOutcome {
 	if rem := s.cooldownRemaining(in.ID); rem > 0 {
 		s.statusMu.Lock()
 		st, exists := s.status[in.ID]
@@ -322,7 +332,6 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 		}
 	}
 
-	gen := s.compareGen.Load()
 	call := func() (*provider.Response, time.Duration, error) {
 		// Detach from the initiating caller's cancellation so aborting one
 		// compare/retry never cancels a joining flight or drops usage accounting
@@ -362,11 +371,19 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 		err     error
 	)
 	if !cacheable {
+		// Acquire the admission slot before launching the detached goroutine so
+		// callers canceled while queued never start a metered upstream call,
+		// and hold the slot until the detached call actually finishes.
+		release, aerr := s.acquireScope(ctx, r.Scope)
+		if aerr != nil {
+			return compareRawOutcome{err: aerr}
+		}
 		ch := make(chan struct {
 			v   sfVal
 			err error
 		}, 1)
 		go func() {
+			defer release()
 			got, took, gerr := call()
 			ch <- struct {
 				v   sfVal
@@ -380,10 +397,18 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 			return compareRawOutcome{err: ctx.Err()}
 		}
 	} else {
-		ch := s.compareSF.DoChan(cacheKey, func() (any, error) {
+		// Include gen in the singleflight key so post-reload callers never join
+		// a pre-reload instance's in-flight request.
+		sfKey := strconv.FormatUint(gen, 10) + "\x00" + cacheKey
+		ch := s.compareSF.DoChan(sfKey, func() (any, error) {
 			if cached, ok := s.compareCache.Get(cacheKey); ok {
 				return sfVal{resp: cached}, nil
 			}
+			release, aerr := s.acquireScope(ctx, r.Scope)
+			if aerr != nil {
+				return nil, aerr
+			}
+			defer release()
 			got, took, gerr := call()
 			if gerr != nil {
 				return nil, gerr

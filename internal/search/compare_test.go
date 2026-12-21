@@ -505,6 +505,9 @@ func TestCompareSharedFlightSurvivesFirstCallerCancel(t *testing.T) {
 			t.Fatalf("unexpected caller B result: %+v", resp.Sources[0])
 		}
 	}
+	if p.calls.Load() != 1 {
+		t.Fatalf("provider called %d times, want 1 (shared flight)", p.calls.Load())
+	}
 }
 
 func TestCompareReloadPreventsStaleCacheRefill(t *testing.T) {
@@ -529,20 +532,29 @@ func TestCompareReloadPreventsStaleCacheRefill(t *testing.T) {
 	}()
 	<-started
 
-	// Swap instance mid-flight; stale response must not refill compareCache.
+	// Swap instance mid-flight: a concurrent post-reload request must NOT join
+	// the old singleflight, and the old response must not refill compareCache.
 	svc.SetInstances([]provider.Instance{
 		{ID: 1, Name: "SX", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: newP},
 	})
+	duringResp, err := svc.Compare(context.Background(), CompareRequest{Text: "stale-test", SourceIDs: []string{id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duringResp.Sources[0].Results[0].Result.URL != "https://new.example" {
+		t.Fatalf("post-reload caller joined stale flight: got %q, want https://new.example", duringResp.Sources[0].Results[0].Result.URL)
+	}
+
 	close(release)
 	if err := <-doneOld; err != nil {
 		t.Fatal(err)
 	}
 
-	resp, err := svc.Compare(context.Background(), CompareRequest{Text: "stale-test", SourceIDs: []string{id}})
+	afterResp, err := svc.Compare(context.Background(), CompareRequest{Text: "stale-test", SourceIDs: []string{id}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Sources[0].Results[0].Result.URL != "https://new.example" {
-		t.Fatalf("got stale cached result %q, want https://new.example", resp.Sources[0].Results[0].Result.URL)
+	if afterResp.Sources[0].Results[0].Result.URL != "https://new.example" {
+		t.Fatalf("got stale cached result %q, want https://new.example", afterResp.Sources[0].Results[0].Result.URL)
 	}
 }
