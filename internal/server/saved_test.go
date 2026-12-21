@@ -137,6 +137,8 @@ func TestSavedLibraryAPI(t *testing.T) {
 		"javascript":     `{"kind":"web","url":"javascript:alert(1)","sources":[]}`,
 		"own proxy":      `{"kind":"image","url":"https://a.example","image":{"originalUrl":"https://example.com/img?u=x&s=sig"},"sources":[]}`,
 		"own page":       `{"kind":"web","url":"https://EXAMPLE.com/search?q=x","sources":[]}`,
+		"own port":       `{"kind":"web","url":"https://example.com:443/img?u=x&s=sig","sources":[]}`,
+		"own root dot":   `{"kind":"web","url":"https://example.com./search?q=x","sources":[]}`,
 		"credentials":    `{"kind":"web","url":"https://user:pw@a.example","sources":[]}`,
 		"kind":           `{"kind":"podcast","url":"https://a.example","sources":[]}`,
 		"notes":          mustJSON(t, api.SavedInput{Kind: api.SavedKindWeb, URL: "https://a.example", Notes: strings.Repeat("n", 4001)}),
@@ -167,6 +169,18 @@ func TestSavedLibraryAPI(t *testing.T) {
 	edited := decodeBody[api.SavedItem](t, w.Body.Bytes())
 	if w.Code != http.StatusOK || edited.Notes != "Go early" || strings.Join(edited.Tags, ",") != "ramen,lunch" || len(edited.CollectionIDs) != 2 || edited.Title != "Ramen bar" {
 		t.Fatalf("edit = %d %s", w.Code, w.Body.String())
+	}
+	// Single membership changes leave the others alone.
+	w = do(h, "PATCH", fmt.Sprintf("/api/saved/%d", place), fmt.Sprintf(`{"removeCollectionIds":[%d]}`, food.ID), nil)
+	if got := decodeBody[api.SavedItem](t, w.Body.Bytes()); len(got.CollectionIDs) != 1 || got.CollectionIDs[0] != trip.ID {
+		t.Fatalf("remove membership = %s", w.Body.String())
+	}
+	w = do(h, "PATCH", fmt.Sprintf("/api/saved/%d", place), fmt.Sprintf(`{"addCollectionIds":[%d,%d]}`, food.ID, trip.ID), nil)
+	if got := decodeBody[api.SavedItem](t, w.Body.Bytes()); len(got.CollectionIDs) != 2 {
+		t.Fatalf("add membership = %s", w.Body.String())
+	}
+	if w := do(h, "PATCH", fmt.Sprintf("/api/saved/%d", place), `{"addCollectionIds":[999]}`, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("add unknown collection = %d", w.Code)
 	}
 	if w := do(h, "PATCH", fmt.Sprintf("/api/saved/%d", place), `{"title":"`+strings.Repeat("t", 301)+`"}`, nil); w.Code != http.StatusBadRequest {
 		t.Fatalf("long title = %d", w.Code)
@@ -243,7 +257,7 @@ func TestSavedBangRouting(t *testing.T) {
 		}
 	}
 	// A leading bang wins over a trailing !saved.
-	if w := do(h, "GET", "/search?q="+url.QueryEscape("!g cats !saved"), "", nil); strings.HasPrefix(w.Header().Get("Location"), "/saved") {
+	if w := do(h, "GET", "/search?q="+url.QueryEscape("!g cats !saved"), "", nil); w.Code != http.StatusFound || !strings.HasPrefix(w.Header().Get("Location"), "https://") {
 		t.Fatalf("leading bang = %d %q", w.Code, w.Header().Get("Location"))
 	}
 	// `!ai` after `!saved` still lands in the library, never a provider search.

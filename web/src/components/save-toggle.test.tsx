@@ -148,6 +148,30 @@ test("saving shows at once and a failed save rolls back with an alert", async ()
   expect(host.querySelector('[role="alert"]')?.textContent).toBe("Your saved library is full.");
 });
 
+test("a failed lookup then a failed save asks again instead of caching 'not saved'", async () => {
+  let lookups = 0;
+  respond = (c) => {
+    if (c.url === "/api/saved/lookup") {
+      lookups++;
+      return lookups === 1
+        ? Response.json({ error: "busy", code: "internal" }, { status: 500 })
+        : Response.json({ saved: [{ url: web.url, id: 9, collectionIds: [], annotated: false }] });
+    }
+    return Response.json({ error: "busy", code: "internal" }, { status: 500 });
+  };
+  const host = await mount(<SaveToggle result={web} kind="web" />);
+  await until(() => expect(lookups).toBe(1));
+  await act(async () => toggleOf(host, "Ramen guide").click());
+  await until(() =>
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn't save."),
+  );
+  // The retried lookup finds the bookmark that already existed.
+  await until(() =>
+    expect(toggleOf(host, "Ramen guide").getAttribute("aria-pressed")).toBe("true"),
+  );
+  expect(lookups).toBe(2);
+});
+
 test("a saved result offers collections; annotated ones confirm before removal", async () => {
   respond = (c) =>
     c.url === "/api/saved/lookup"

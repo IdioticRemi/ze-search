@@ -155,6 +155,12 @@ function Library() {
                 <SavedEmpty title="Nothing saved yet">
                   Use the bookmark on any result to keep it here. Your library stays on this server
                   and searching it never reaches a search provider.
+                  {filtered && (
+                    // Filters left in the address would hide the next item saved.
+                    <ClearFilters
+                      onClear={() => set({ q: undefined, tag: undefined, kind: undefined })}
+                    />
+                  )}
                 </SavedEmpty>
               ) : (
                 <>

@@ -364,6 +364,11 @@ type SavedUpdate struct {
 	Notes         *string   `json:"notes,omitempty"`
 	Tags          *[]string `json:"tags,omitempty"`
 	CollectionIDs *[]int64  `json:"collectionIds,omitempty"`
+	// AddCollectionIDs and RemoveCollectionIDs change single memberships
+	// without replacing others made meanwhile (another tab, a pending save).
+	// Applied after CollectionIDs.
+	AddCollectionIDs    []int64 `json:"addCollectionIds,omitempty"`
+	RemoveCollectionIDs []int64 `json:"removeCollectionIds,omitempty"`
 }
 
 type SavedCollection struct {

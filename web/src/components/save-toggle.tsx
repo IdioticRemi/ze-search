@@ -1,17 +1,14 @@
 import { Popover } from "@base-ui/react/popover";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Bookmark, ChevronDown } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { Result, SavedKind, SavedRef } from "../gen/api";
 import {
-  announceSaved,
   savedInputFor,
   savedKeyFor,
   savedLibraryQuery,
-  savedRefKey,
   savedRefQuery,
-  useCreateCollection,
   useSavedNotice,
   useSavedToggle,
 } from "../lib/saved";
@@ -32,7 +29,7 @@ export function SaveToggle({
 }) {
   const url = savedKeyFor(result);
   const ref = useQuery(savedRefQuery(url));
-  const { save, remove, setCollections } = useSavedToggle(url);
+  const { save, remove, setMembership, fileInNew } = useSavedToggle(url);
   const [open, setOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   // Inside a modal <dialog> (image viewer) the rest of the page is inert, so
@@ -128,9 +125,13 @@ export function SaveToggle({
                   <CollectionPicker
                     saved={current}
                     confirmRemove={confirmRemove}
-                    busy={setCollections.isPending}
-                    onChange={(collectionIds) =>
-                      setCollections.mutate({ id: current.id, collectionIds })
+                    onToggle={(collectionId, on) =>
+                      setMembership.mutate({ id: current.id, collectionId, on })
+                    }
+                    creating={fileInNew.isPending}
+                    createError={fileInNew.isError ? fileInNew.error : null}
+                    onCreate={(name, done) =>
+                      fileInNew.mutate({ id: current.id, name }, { onSuccess: done })
                     }
                     onRemove={() => {
                       setOpen(false);
@@ -152,41 +153,33 @@ export function SaveToggle({
 function CollectionPicker({
   saved,
   confirmRemove,
-  busy,
-  onChange,
+  onToggle,
+  creating,
+  createError,
+  onCreate,
   onRemove,
   onAskRemove,
 }: {
   saved: SavedRef;
   confirmRemove: boolean;
-  busy: boolean;
-  onChange: (ids: number[]) => void;
+  onToggle: (collectionId: number, on: boolean) => void;
+  creating: boolean;
+  createError: unknown;
+  onCreate: (name: string, done: () => void) => void;
   onRemove: () => void;
   onAskRemove: () => void;
 }) {
   const library = useQuery(savedLibraryQuery);
-  const create = useCreateCollection();
   const [name, setName] = useState("");
   const inputId = useId();
   const collections = library.data?.collections ?? [];
   const chosen = new Set(saved.collectionIds);
-  const qc = useQueryClient();
-  const locked = busy || create.isPending;
 
   function add(e: FormEvent) {
     e.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || locked) return;
-    create.mutate(trimmed, {
-      onSuccess: (c) => {
-        setName("");
-        // Membership as of now, not as of submit: a change made while the
-        // collection was being created must not be overwritten.
-        const now = qc.getQueryData<SavedRef | null>(savedRefKey(saved.url)) ?? saved;
-        onChange([...now.collectionIds, c.id]);
-        announceSaved(`Added to ${c.name}`);
-      },
-    });
+    if (!trimmed || creating) return;
+    onCreate(trimmed, () => setName(""));
   }
 
   if (confirmRemove) {
@@ -237,14 +230,7 @@ function CollectionPicker({
               <input
                 type="checkbox"
                 checked={chosen.has(c.id)}
-                disabled={locked}
-                onChange={(e) =>
-                  onChange(
-                    e.target.checked
-                      ? [...saved.collectionIds, c.id]
-                      : saved.collectionIds.filter((id) => id !== c.id),
-                  )
-                }
+                onChange={(e) => onToggle(c.id, e.target.checked)}
                 className="size-4 accent-fg"
               />
               <span className="min-w-0 truncate">{c.name}</span>
@@ -266,15 +252,15 @@ function CollectionPicker({
         />
         <button
           type="submit"
-          disabled={!name.trim() || locked}
+          disabled={!name.trim() || creating}
           className="h-9 shrink-0 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg disabled:opacity-50 pointer-coarse:min-h-11"
         >
           Add
         </button>
       </form>
-      {create.isError && (
+      {createError != null && (
         <p role="alert" className="mt-1.5 text-[0.8125rem] text-danger">
-          {create.error instanceof Error ? create.error.message : "Couldn't add the collection."}
+          {createError instanceof Error ? createError.message : "Couldn't add the collection."}
         </p>
       )}
       <div className="mt-3 flex items-center justify-between gap-2 border-t border-line pt-2.5">

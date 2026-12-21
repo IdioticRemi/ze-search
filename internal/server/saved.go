@@ -99,10 +99,25 @@ func cleanText(s string, max int) string {
 	return s
 }
 
+// selfHosts are the names this server answers on: the request's Host and the
+// configured public URL (a proxy may rewrite Host). Ports are ignored, so
+// "app:443" and "app" match.
+func (s *Server) selfHosts(r *http.Request) []string {
+	hosts := []string{hostname(r.Host)}
+	if s.cfg != nil && s.cfg.PublicURL != nil {
+		hosts = append(hosts, strings.ToLower(s.cfg.PublicURL.Hostname()))
+	}
+	return hosts
+}
+
+func hostname(hostport string) string {
+	return strings.TrimSuffix(strings.ToLower((&url.URL{Host: hostport}).Hostname()), ".")
+}
+
 // safeHTTPURL accepts an external http(s) address. Addresses on this server
 // (signed /img and /fav proxy links, app pages) expire or point back at the
 // app, so they are never stored.
-func safeHTTPURL(raw, selfHost string) (string, bool) {
+func safeHTTPURL(raw string, self []string) (string, bool) {
 	if raw == "" || len(raw) > savedMaxURL {
 		return "", false
 	}
@@ -110,8 +125,14 @@ func safeHTTPURL(raw, selfHost string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if u, err := url.Parse(n.URL); err != nil || (selfHost != "" && strings.EqualFold(u.Host, selfHost)) {
+	u, err := url.Parse(n.URL)
+	if err != nil {
 		return "", false
+	}
+	for _, h := range self {
+		if h != "" && hostname(u.Host) == h {
+			return "", false
+		}
 	}
 	return n.URL, true
 }
@@ -183,20 +204,20 @@ func validCollectionIDs(ids []int64) ([]int64, bool) {
 // Sources come from the client: the server keeps no copy of past responses to
 // check them against. Text a client attributes to a retainable provider is
 // the owner's own library entry, no different from notes they typed.
-func (s *Server) savedItemFromInput(in api.SavedInput, selfHost string) (string, api.SavedItem, string, string) {
+func (s *Server) savedItemFromInput(in api.SavedInput, self []string) (string, api.SavedItem, string, string) {
 	switch in.Kind {
 	case api.SavedKindWeb, api.SavedKindNews, api.SavedKindImage, api.SavedKindPlace, api.SavedKindVideo:
 	default:
 		return "", api.SavedItem{}, "invalid_kind", "Unknown kind of result."
 	}
-	pageURL, ok := safeHTTPURL(in.URL, selfHost)
+	pageURL, ok := safeHTTPURL(in.URL, self)
 	n, err := urlnorm.Parse(pageURL)
 	if !ok || err != nil {
 		return "", api.SavedItem{}, "invalid_url", "Enter an external http(s) address up to 2048 characters."
 	}
 	it := api.SavedItem{Kind: in.Kind, URL: n.URL, Host: n.Host}
 	if in.Image != nil {
-		orig, ok := safeHTTPURL(in.Image.OriginalURL, selfHost)
+		orig, ok := safeHTTPURL(in.Image.OriginalURL, self)
 		if in.Image.OriginalURL != "" && !ok {
 			return "", api.SavedItem{}, "invalid_url", "The image address must be an http(s) URL."
 		}
@@ -252,7 +273,7 @@ func (s *Server) savedItemFromInput(in api.SavedInput, selfHost string) (string,
 			OpeningHours: cleanText(p.OpeningHours, savedMaxShort),
 			Phone:        cleanText(p.Phone, 40),
 		}
-		if web, ok := safeHTTPURL(p.Website, selfHost); ok {
+		if web, ok := safeHTTPURL(p.Website, self); ok {
 			place.Website = web
 		}
 		it.Place = place
@@ -302,7 +323,7 @@ func (s *Server) handleCreateSaved(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	key, it, code, msg := s.savedItemFromInput(in, r.Host)
+	key, it, code, msg := s.savedItemFromInput(in, s.selfHosts(r))
 	if code != "" {
 		writeError(w, http.StatusBadRequest, code, msg)
 		return
@@ -360,6 +381,14 @@ func (s *Server) handleUpdateSaved(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.CollectionIDs = &c
+	}
+	for _, ids := range []*[]int64{&in.AddCollectionIDs, &in.RemoveCollectionIDs} {
+		c, ok := validCollectionIDs(*ids)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "unknown_collection", "Choose an existing collection.")
+			return
+		}
+		*ids = c
 	}
 	it, err := s.store.UpdateSavedItem(r.Context(), s.userID(r), id, in)
 	if savedStoreError(w, err) {

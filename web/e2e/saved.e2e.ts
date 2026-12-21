@@ -48,7 +48,12 @@ test("I save one of each kind, organise them and find them again with !saved", a
     // Filing works inside the modal viewer, and Escape closes only the popover.
     await viewer.getByRole("button", { name: /^Collections for / }).click();
     await viewer.getByRole("textbox", { name: "New collection" }).fill("Wallpapers");
-    await viewer.getByRole("button", { name: "Add", exact: true }).click();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => /\/api\/saved\/\d+$/.test(r.url()) && r.request().method() === "PATCH",
+      ),
+      viewer.getByRole("button", { name: "Add", exact: true }).click(),
+    ]);
     await expect(viewer.getByRole("checkbox", { name: "Wallpapers" })).toBeChecked();
     await page.keyboard.press("Escape");
     await expect(viewer.getByRole("checkbox", { name: "Wallpapers" })).toHaveCount(0);

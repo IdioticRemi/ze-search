@@ -236,13 +236,21 @@ export function useSavedToggle(url: string) {
     onSettled: (_d, err) => settle(err),
   });
 
-  const setCollections = useProfileMutation({
+  // Membership changes send only what changed, so a change made in another
+  // tab (or still pending here) is never overwritten.
+  const setMembership = useProfileMutation({
     scope,
-    mutationFn: ({ id, collectionIds }: { id: number; collectionIds: number[] }) =>
-      updateSaved(id, { collectionIds }),
-    onMutate: async ({ collectionIds }) => {
+    mutationFn: ({ id, collectionId, on }: { id: number; collectionId: number; on: boolean }) =>
+      updateSaved(
+        id,
+        on ? { addCollectionIds: [collectionId] } : { removeCollectionIds: [collectionId] },
+      ),
+    onMutate: async ({ collectionId, on }) => {
       const ctx = await snapshot();
-      if (ctx.prev) qc.setQueryData(key, { ...ctx.prev, collectionIds });
+      if (ctx.prev) {
+        const rest = ctx.prev.collectionIds.filter((c) => c !== collectionId);
+        qc.setQueryData(key, { ...ctx.prev, collectionIds: on ? [...rest, collectionId] : rest });
+      }
       return ctx;
     },
     onSuccess: (item) => qc.setQueryData(key, refFromItem(url, item)),
@@ -253,7 +261,28 @@ export function useSavedToggle(url: string) {
     onSettled: (_d, err) => settle(err),
   });
 
-  return { save, remove, setCollections };
+  // Creating and filing is one mutation owned by the toggle, so it completes
+  // even if the popover is closed while it runs.
+  const fileInNew = useProfileMutation({
+    scope,
+    mutationFn: async ({ id, name }: { id: number; name: string }) => {
+      const collection = await createSavedCollection(name);
+      return { collection, item: await updateSaved(id, { addCollectionIds: [collection.id] }) };
+    },
+    onSuccess: ({ collection, item }) => {
+      qc.setQueryData(key, refFromItem(url, item));
+      qc.setQueryData(savedLibraryQuery.queryKey, (lib) =>
+        lib && !lib.collections.some((c) => c.id === collection.id)
+          ? { ...lib, collections: [...lib.collections, collection] }
+          : lib,
+      );
+      announceSaved(`Added to ${collection.name}`);
+    },
+    onError: (err) => announceSaved(failure(err, "Couldn't add the collection."), true),
+    onSettled: (_d, err) => settle(err),
+  });
+
+  return { save, remove, setMembership, fileInNew };
 }
 
 export function useCreateCollection() {

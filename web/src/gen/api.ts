@@ -392,6 +392,13 @@ export interface SavedUpdate {
   notes?: string;
   tags?: string[];
   collectionIds?: number /* int64 */[];
+  /**
+   * AddCollectionIDs and RemoveCollectionIDs change single memberships
+   * without replacing others made meanwhile (another tab, a pending save).
+   * Applied after CollectionIDs.
+   */
+  addCollectionIds?: number /* int64 */[];
+  removeCollectionIds?: number /* int64 */[];
 }
 export interface SavedCollection {
   id: number /* int64 */;

@@ -416,6 +416,19 @@ func (s *Store) UpdateSavedItem(ctx context.Context, userID, id int64, upd api.S
 			return api.SavedItem{}, err
 		}
 	}
+	if len(upd.AddCollectionIDs) > 0 {
+		if err := checkCollections(ctx, tx, userID, upd.AddCollectionIDs); err != nil {
+			return api.SavedItem{}, err
+		}
+		if err := addMemberships(ctx, tx, id, upd.AddCollectionIDs); err != nil {
+			return api.SavedItem{}, err
+		}
+	}
+	for _, cid := range upd.RemoveCollectionIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM saved_memberships WHERE item_id = ? AND collection_id = ?`, id, cid); err != nil {
+			return api.SavedItem{}, err
+		}
+	}
 	colls, err := itemMemberships(ctx, tx, id)
 	if err != nil {
 		return api.SavedItem{}, err
