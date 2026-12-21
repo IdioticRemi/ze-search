@@ -9,6 +9,7 @@ import {
   captureAccessFragment,
   clearCapturedAccess,
   clearProfileClientState,
+  purgeProfileHistoryOrWarn,
 } from "../lib/auth";
 
 type AccessState =
@@ -127,10 +128,25 @@ export function AccessPage() {
         });
         return;
       }
+      // Cold /access tabs have no activeProfileHeader yet, so purge the outgoing profile explicitly.
+      purgeProfileHistoryOrWarn(state.currentProfileId);
       clearProfileClientState(qc, true);
       await finishAuthenticated(captured.q, res.profileId);
     } catch (err) {
-      if (!(err instanceof ApiError) || err.status === 0) clearProfileClientState(qc, true);
+      if (!(err instanceof ApiError) || err.status === 0) {
+        const outgoing = state.currentProfileId;
+        clearProfileClientState(qc, true);
+        // Server may have committed the switch before the response body was lost.
+        void getAuthSession()
+          .then((sess) => {
+            if (!sess.authenticated || sess.profileId !== outgoing) {
+              purgeProfileHistoryOrWarn(outgoing);
+            }
+          })
+          .catch(() => {
+            purgeProfileHistoryOrWarn(outgoing);
+          });
+      }
       setSwitching(false);
       setState({
         kind: "error",

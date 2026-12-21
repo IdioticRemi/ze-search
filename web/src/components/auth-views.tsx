@@ -18,11 +18,13 @@ import {
   applyAuthSession,
   authSessionQuery,
   clearProfileClientState,
+  dismissHistoryPurgeFailures,
   parsePastedClaimInput,
   resumeTarget,
   safeReturnPath,
   setPendingClaimHandoff,
   useAuthSession,
+  useHistoryPurgeFailed,
 } from "../lib/auth";
 import { Logo } from "./chrome";
 
@@ -499,6 +501,32 @@ export function IssuedKeyCard({
       )}
 
       {privacyNote && <PrivacyLimitsNote />}
+    </div>
+  );
+}
+
+export function HistoryPurgeFailedNotice() {
+  const historyPurgeFailed = useHistoryPurgeFailed();
+  if (!historyPurgeFailed) return null;
+  return (
+    <div className="safe-area-x pt-3">
+      <div
+        role="alert"
+        className="mx-auto flex max-w-[44rem] items-start gap-2.5 rounded-xl border border-danger/40 bg-danger/5 px-4 py-3 text-sm text-danger"
+      >
+        <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+        <p className="min-w-0 flex-1">
+          Could not remove saved local search history from this browser. Clear site storage in your
+          browser settings on shared devices.
+        </p>
+        <button
+          type="button"
+          onClick={dismissHistoryPurgeFailures}
+          className="shrink-0 rounded px-1.5 py-0.5 text-xs font-medium text-muted hover:bg-raised hover:text-fg pointer-coarse:min-h-11"
+        >
+          Dismiss
+        </button>
+      </div>
     </div>
   );
 }

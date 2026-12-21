@@ -4,13 +4,20 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { DEFAULT_PREFS, prefsQuery, ratesQuery } from "../lib/queries";
-import { getRates } from "../lib/api";
+import { fetchSuggestions, getRates } from "../lib/api";
+import {
+  clearInMemorySearchHistory,
+  getHistoryState,
+  recordSearchHistory,
+  setSearchHistoryEnabled,
+} from "../lib/history";
 import { SearchBox, type SearchBoxHandle } from "./search-box";
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 vi.mock("../lib/api", async (original) => ({
   ...(await original<typeof import("../lib/api")>()),
+  fetchSuggestions: vi.fn(() => Promise.resolve([])),
   getRates: vi.fn(() => new Promise(() => {})),
 }));
 vi.mock("../lib/instant", async (original) => ({
@@ -37,6 +44,9 @@ beforeEach(() => {
   );
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   navigate.mockClear();
+  localStorage.clear();
+  clearInMemorySearchHistory();
+  vi.mocked(fetchSuggestions).mockReset().mockResolvedValue([]);
   vi.mocked(getRates)
     .mockReset()
     .mockReturnValue(new Promise(() => {}));
@@ -50,6 +60,8 @@ afterEach(async () => {
   await act(async () => root.unmount());
   qc.clear();
   container.remove();
+  localStorage.clear();
+  clearInMemorySearchHistory();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   notifyManager.setScheduler((callback) => setTimeout(callback, 0));
@@ -217,7 +229,8 @@ test("the instant answer opens the list without suggestions and is hidden with a
         </QueryClientProvider>,
       ),
     );
-  const listHidden = () => container.querySelector('[role="listbox"]')!.hasAttribute("hidden");
+  const listHidden = () =>
+    container.querySelector('[role="listbox"]')!.closest("[hidden]") !== null;
   const row = () => container.querySelector("[data-instant]");
   await render();
   let input = container.querySelector("textarea")!;
@@ -256,4 +269,417 @@ test("the instant answer opens the list without suggestions and is hidden with a
   expect(row()).toBeNull();
   await typeInto(input, "2+3");
   expect(row()?.textContent).toContain("= 5");
+});
+
+test("history on with remote suggestions off shows recent and prefix matches with zero suggestion requests", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const owner = "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const now = Date.now();
+  setSearchHistoryEnabled(owner, true);
+  recordSearchHistory(owner, "rust axum", now - 3_000);
+  recordSearchHistory(owner, "sqlite wal", now - 2_000);
+  recordSearchHistory(owner, "rust tutorial", now - 1_000);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: false });
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox historyOwner={owner} />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  expect(container.textContent).toContain("Recent searches · On this device");
+  expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
+    "rust tutorial",
+    "sqlite wal",
+    "rust axum",
+  ]);
+
+  await typeInto(input, "rust");
+  await act(async () => vi.advanceTimersByTime(300));
+  expect(fetchSuggestions).not.toHaveBeenCalled();
+  expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
+    "rust tutorial",
+    "rust axum",
+  ]);
+
+  // ArrowDown previews, Escape restores typed, Enter selects and navigates.
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust tutorial");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(input.value).toBe("rust");
+  // After Escape closes the list, first ArrowDown reopens without selecting.
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust tutorial");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust axum");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: { q: "rust axum", type: undefined, lens: undefined },
+  });
+});
+
+test("merges labeled local history and remote suggestions without duplicates and supports remove/clear", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const owner = "none";
+  const now = Date.now();
+  setSearchHistoryEnabled(owner, true);
+  recordSearchHistory(owner, "rust tutorial", now - 2_000);
+  recordSearchHistory(owner, "rust axum", now - 1_000);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: true });
+  qc.setQueryData(["suggest", "rust"], ["rust axum", "rust examples", "RUST TUTORIAL"]);
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox historyOwner={owner} />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  await typeInto(input, "rust");
+  await act(async () => vi.advanceTimersByTime(150));
+
+  expect(container.textContent).toContain("Recent searches · On this device");
+  expect(container.textContent).toContain("Suggestions");
+  expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
+    "rust axum",
+    "rust tutorial",
+    "rust examples",
+  ]);
+
+  // Remove a single history item without closing the listbox.
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Remove rust axum from history"]')!
+      .click(),
+  );
+  expect(getHistoryState(owner).entries.map((e) => e.q)).toEqual(["rust tutorial"]);
+  expect(input.getAttribute("aria-expanded")).toBe("true");
+
+  // Clear all history items without closing remote suggestions.
+  await act(async () =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === "Clear all")!.click(),
+  );
+  expect(getHistoryState(owner).entries).toEqual([]);
+  expect(container.textContent).not.toContain("Recent searches · On this device");
+  expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toContain(
+    "rust examples",
+  );
+});
+
+test("submitting a bang does not record history and activating a bang chip hides history", async () => {
+  const owner = "prf_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const now = Date.now();
+  const ref = createRef<SearchBoxHandle>();
+  setSearchHistoryEnabled(owner, true);
+  recordSearchHistory(owner, "rust axum", now - 1_000);
+  qc.setQueryData(["bangs", "lookup", "w"], {
+    trigger: "w",
+    name: "Wikipedia",
+    domain: "wikipedia.org",
+    url: "https://wikipedia.org/{q}",
+    source: "builtin",
+  });
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox ref={ref} historyOwner={owner} />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  expect(container.querySelectorAll('[role="option"]')).toHaveLength(1);
+  // Submitting a bang must not record history.
+  const origLocation = window.location;
+  const assign = vi.fn();
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    value: {
+      href: origLocation.href,
+      origin: origLocation.origin,
+      pathname: origLocation.pathname,
+      search: origLocation.search,
+      hash: origLocation.hash,
+      assign,
+    },
+  });
+  try {
+    await typeInto(input, "!w rust");
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(getHistoryState(owner).entries.map((e) => e.q)).toEqual(["rust axum"]);
+  } finally {
+    Object.defineProperty(window, "location", { configurable: true, value: origLocation });
+  }
+  await act(async () => ref.current!.insertBang("w"));
+  expect(container.querySelectorAll('[role="option"]')).toHaveLength(0);
+});
+
+test("autoFocus does not immediately open empty recent searches, while pointerDown does", async () => {
+  const owner = "none";
+  setSearchHistoryEnabled(owner, true);
+  recordSearchHistory(owner, "recent item", Date.now() - 1_000);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: false });
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox autoFocus historyOwner={owner} />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  // Initial mount (even with autoFocus) keeps the empty recent-searches dropdown closed.
+  expect(container.querySelector('[role="listbox"]')?.closest("[hidden]")).not.toBeNull();
+
+  // Subsequent manual focus / pointerDown opens it.
+  await act(async () => {
+    input.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+  expect(container.querySelector('[role="listbox"]')?.closest("[hidden]")).toBeNull();
+  expect(container.querySelector('[role="group"]')?.getAttribute("aria-labelledby")).toBeTruthy();
+  expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
+    "recent item",
+  ]);
+});
+
+test("clearing history in another tab resets a previewed input term even when a remote duplicate exists", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const owner = "none";
+  setSearchHistoryEnabled(owner, true);
+  recordSearchHistory(owner, "private saved term", Date.now() - 1_000);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: true });
+  qc.setQueryData(["suggest", "priv"], ["private saved term"]);
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox historyOwner={owner} />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  await typeInto(input, "priv");
+  await act(async () => vi.advanceTimersByTime(150));
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("private saved term");
+
+  // Simulate another tab clearing history (remote duplicate becomes visible).
+  const key = "ze.history.v1.none";
+  localStorage.setItem(key, JSON.stringify({ v: 1, enabled: true, entries: [] }));
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  expect(input.value).toBe("priv");
+  expect(input.getAttribute("aria-activedescendant")).toBeNull();
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: { q: "priv", type: undefined, lens: undefined },
+  });
+});
+
+test("failed history removal or clear in the combobox reports an alert and keeps readable items", async () => {
+  const owner = "none";
+  const now = Date.now();
+  setSearchHistoryEnabled(owner, true);
+  recordSearchHistory(owner, "rust axum", now - 1_000);
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: false });
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox historyOwner={owner} />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  expect(container.querySelectorAll('[role="option"]')).toHaveLength(1);
+
+  const setSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("quota");
+  });
+  const removeSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+    throw new Error("denied");
+  });
+  try {
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Remove rust axum from history"]')!
+        .click(),
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Could not remove this entry",
+    );
+    expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
+      "rust axum",
+    ]);
+
+    await act(async () =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Clear all")!.click(),
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Could not clear saved history",
+    );
+    expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
+      "rust axum",
+    ]);
+  } finally {
+    setSpy.mockRestore();
+    removeSpy.mockRestore();
+  }
+});
+
+test("hover highlights without overwriting input or hijacking Enter, submit button matches keyboard preview, blur clears selection, and duplicate remote suggestions never trap ArrowDown", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: true });
+  qc.setQueryData(["suggest", "ru"], ["rust one", "rust one", "rust two"]);
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox historyOwner="none" />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  await typeInto(input, "ru");
+  await act(async () => vi.advanceTimersByTime(150));
+
+  // Duplicate remote suggestions are deduplicated.
+  const opts = () => [...container.querySelectorAll<HTMLElement>('[role="option"]')];
+  expect(opts().map((o) => o.textContent)).toEqual(["rust one", "rust two"]);
+
+  // Hover highlights row without replacing input text or hijacking Enter.
+  await act(async () => {
+    opts()[1].dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  });
+  expect(opts()[1].getAttribute("aria-selected")).toBe("true");
+  expect(input.value).toBe("ru");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: { q: "ru", type: undefined, lens: undefined },
+  });
+
+  // Reopen, ArrowDown steps through both unique options cleanly and previews text.
+  await act(async () => input.focus());
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust one");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust two");
+  // ArrowDown from last wraps to -1 (typed), then back to first ("rust one").
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("ru");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust one");
+
+  // Clicking the submit button submits the previewed value (matching Enter) and keeps it in the input.
+  await act(async () => {
+    container
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: { q: "rust one", type: undefined, lens: undefined },
+  });
+  expect(input.value).toBe("rust one");
+
+  // Moving the mouse after ArrowDown preview keeps the previewed text instead of discarding it,
+  // and ArrowDown wrap still restores the original typed query.
+  await act(async () => input.focus());
+  await typeInto(input, "ru");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust one");
+  await act(async () => {
+    opts()[1].dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  });
+  expect(input.value).toBe("rust one");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("ru");
+
+  // Grouped path: hovering a remote suggestion while history is shown preserves history preview,
+  // and clearing history in another tab still reverts the input back to typed.
+  const owner = "none";
+  setSearchHistoryEnabled(owner, true);
+  recordSearchHistory(owner, "rust saved", Date.now() - 1_000);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox historyOwner={owner} />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => input.focus());
+  await typeInto(input, "ru");
+  await act(async () => vi.advanceTimersByTime(150));
+  expect(opts().map((o) => o.textContent)).toEqual(["rust saved", "rust one", "rust two"]);
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust saved");
+  await act(async () => {
+    opts()[1].dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  });
+  expect(input.value).toBe("rust saved");
+  const key = "ze.history.v1.none";
+  localStorage.setItem(key, JSON.stringify({ v: 1, enabled: true, entries: [] }));
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  expect(input.value).toBe("ru");
+
+  // Blur clears selection so refocusing doesn't resurrect an old preview.
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(input.value).toBe("rust two");
+  await act(async () => input.blur());
+  await act(async () => input.focus());
+  expect(input.value).toBe("ru");
 });

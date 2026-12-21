@@ -11,7 +11,13 @@ import {
   type ReactNode,
 } from "react";
 import type { DomainAction, DomainTags, Result } from "../gen/api";
-import { boundSearchURL, searchQueryString, type SearchParams } from "../lib/api";
+import {
+  boundSearchURL,
+  getActiveProfileHeader,
+  searchQueryString,
+  type SearchParams,
+} from "../lib/api";
+import { LEGACY_HISTORY_OWNER, markInternalSearchNavigation } from "../lib/history";
 import { usePrefs } from "../lib/queries";
 import {
   isRankEffect,
@@ -322,6 +328,11 @@ export function SiteMenuProvider({
                             if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
                               return;
                             e.preventDefault();
+                            // Key-mode navigations already bind `_p`, which excludes them;
+                            // only none-mode needs the query-less skip flag.
+                            if (!getActiveProfileHeader()) {
+                              markInternalSearchNavigation(LEGACY_HISTORY_OWNER);
+                            }
                             window.location.assign(
                               boundSearchURL(
                                 new URLSearchParams({

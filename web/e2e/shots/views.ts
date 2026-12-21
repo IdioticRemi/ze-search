@@ -23,6 +23,7 @@ export const VIEW_DEFS = [
   { name: "maps", group: "none", core: false },
   { name: "maps-details", group: "none", core: false },
   { name: "suggestions", group: "none", core: false },
+  { name: "history-suggestions", group: "none", core: false },
   { name: "viewer", group: "none", core: false },
   { name: "empty-web", group: "none", core: false },
   { name: "empty-images", group: "none", core: false },
@@ -35,6 +36,8 @@ export const VIEW_DEFS = [
   // Settings sections (empty / default state).
   { name: "settings-appearance", group: "none", core: false },
   { name: "settings-search", group: "none", core: false },
+  { name: "settings-history", group: "none", core: false },
+  { name: "settings-history-notice", group: "none", core: false },
   { name: "settings-providers", group: "none", core: false },
   { name: "settings-tabs", group: "none", core: false },
   { name: "settings-ai", group: "none", core: false },

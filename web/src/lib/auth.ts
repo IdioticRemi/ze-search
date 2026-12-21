@@ -18,6 +18,7 @@ import {
   withProfileHeader,
   type ClaimKind,
 } from "./api";
+import { clearInMemorySearchHistory, purgeSearchHistory } from "./history";
 
 // Monotonic sequence guard so a canceled or superseded /api/auth/session lookup
 // can never overwrite activeProfileHeader or wipe caches after a newer reset/login.
@@ -46,6 +47,13 @@ export const authSessionQuery = queryOptions({
     // Clear any retained rotated-key screen if a different profile signed in.
     if (nextId !== null && pendingRotatedKey && pendingRotatedKey.profileId !== nextId) {
       setPendingRotatedKey(null);
+    }
+    // Resolve any pending cross-tab history check against the authoritative session
+    // so dual BroadcastChannel + storage events never cancel and drop the outgoing profile.
+    const pendingCheck = pendingHistoryCheckProfile;
+    pendingHistoryCheckProfile = null;
+    if (pendingCheck && pendingCheck !== nextId) {
+      purgeProfileHistoryOrWarn(pendingCheck);
     }
     // Only wipe caches when switching away from a real prior profile (never on
     // initial cold load null -> prf_X, which would discard window.__zeBoot).
@@ -130,12 +138,89 @@ function authChannel(): BroadcastChannel | null {
 
 const AUTH_PING_KEY = "ze.auth.ping";
 
+// Tracks an outgoing profile across overlapping cross-tab auth notifications
+// (e.g. BroadcastChannel + storage ping) until an authoritative session resolves.
+let pendingHistoryCheckProfile: string | null = null;
+
+const PURGE_WARN_KEY = "ze.history.purge_warn";
+
+function readInitialPurgeWarn(): Set<string> {
+  try {
+    if (typeof window !== "undefined" && sessionStorage.getItem(PURGE_WARN_KEY) === "1") {
+      return new Set(["*"]);
+    }
+  } catch {
+    /* Optional. */
+  }
+  return new Set();
+}
+
+let failedHistoryPurgeProfiles = readInitialPurgeWarn();
+const historyPurgeListeners = new Set<() => void>();
+
+function notifyHistoryPurge() {
+  for (const fn of historyPurgeListeners) fn();
+}
+
+function syncPurgeWarnFlag() {
+  try {
+    if (failedHistoryPurgeProfiles.size > 0) sessionStorage.setItem(PURGE_WARN_KEY, "1");
+    else sessionStorage.removeItem(PURGE_WARN_KEY);
+  } catch {
+    /* Optional. */
+  }
+}
+
+export function dismissHistoryPurgeFailures() {
+  if (failedHistoryPurgeProfiles.size === 0) return;
+  failedHistoryPurgeProfiles = new Set();
+  syncPurgeWarnFlag();
+  notifyHistoryPurge();
+}
+
+export function useHistoryPurgeFailed(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      historyPurgeListeners.add(cb);
+      return () => historyPurgeListeners.delete(cb);
+    },
+    () => failedHistoryPurgeProfiles.size > 0,
+  );
+}
+
+/**
+ * Purges a profile's local search history and records a sticky notice if storage
+ * refused removal. A later purge of a different profile never clears an earlier failure.
+ */
+export function purgeProfileHistoryOrWarn(profileId: string | null | undefined): boolean {
+  if (!profileId) return true;
+  const ok = purgeSearchHistory(profileId);
+  if (!ok) {
+    if (!failedHistoryPurgeProfiles.has(profileId)) {
+      failedHistoryPurgeProfiles = new Set(failedHistoryPurgeProfiles).add(profileId);
+      syncPurgeWarnFlag();
+      notifyHistoryPurge();
+    }
+  } else if (failedHistoryPurgeProfiles.has(profileId)) {
+    failedHistoryPurgeProfiles = new Set(failedHistoryPurgeProfiles);
+    failedHistoryPurgeProfiles.delete(profileId);
+    syncPurgeWarnFlag();
+    notifyHistoryPurge();
+  }
+  return ok;
+}
+
 /**
  * Drops all browser profile caches, cancels in-flight profile queries, closes
  * active AI streams and notifies other tabs without persisting any profile data
  * or credentials to browser storage.
  */
-export function clearProfileClientState(qc: QueryClient, broadcast = true, cancelAuth = true) {
+export function clearProfileClientState(
+  qc: QueryClient,
+  broadcast = true,
+  cancelAuth = true,
+  purgeHistory = true,
+) {
   sessionFetchSeq++;
   bumpAuthEpoch();
   if (typeof window !== "undefined") {
@@ -143,6 +228,7 @@ export function clearProfileClientState(qc: QueryClient, broadcast = true, cance
     window.__zeBoot?.abort?.abort();
     window.__zeBoot = undefined;
   }
+  const prevProfileId = getActiveProfileHeader();
   for (const fn of resetCallbacks) {
     try {
       fn();
@@ -151,6 +237,11 @@ export function clearProfileClientState(qc: QueryClient, broadcast = true, cance
     }
   }
   setActiveProfileHeader(null);
+  if (purgeHistory && prevProfileId) {
+    if (pendingHistoryCheckProfile === prevProfileId) pendingHistoryCheckProfile = null;
+    purgeProfileHistoryOrWarn(prevProfileId);
+  }
+  clearInMemorySearchHistory();
   try {
     localStorage.removeItem("ze.verticals.available");
   } catch {
@@ -186,6 +277,11 @@ export function applyAuthSession(qc: QueryClient, next: AuthSession, broadcast =
   if (nextId !== null && pendingRotatedKey && pendingRotatedKey.profileId !== nextId) {
     setPendingRotatedKey(null);
   }
+  const pendingCheck = pendingHistoryCheckProfile;
+  pendingHistoryCheckProfile = null;
+  if (pendingCheck && pendingCheck !== nextId) {
+    purgeProfileHistoryOrWarn(pendingCheck);
+  }
   if (prevId !== nextId) {
     clearProfileClientState(qc, broadcast);
   }
@@ -201,9 +297,9 @@ export function useAuthCoordinator(enabled: boolean) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!enabled) return;
-    const resync = (wipeFirst: boolean) => {
+    const resync = (wipeFirst: boolean, purgeHistory = true) => {
       if (wipeFirst) {
-        clearProfileClientState(qc, false);
+        clearProfileClientState(qc, false, true, purgeHistory);
         // resetQueries synchronously resets status to "pending" (data: undefined),
         // notifies active useAuthSession() observers so authenticated views unmount
         // immediately, and triggers a fresh /api/auth/session fetch.
@@ -212,15 +308,24 @@ export function useAuthCoordinator(enabled: boolean) {
         void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
       }
     };
+    const resyncCheckingProfile = () => {
+      // Clear in-memory history immediately so a prior profile never flashes;
+      // preserve the outgoing profile ID across overlapping BroadcastChannel + storage
+      // notifications so authSessionQuery.queryFn purges it if signed out or switched,
+      // while keeping same-profile history intact.
+      const prevProfile = getActiveProfileHeader();
+      if (prevProfile) pendingHistoryCheckProfile = prevProfile;
+      resync(true, false);
+    };
     const unsubInvalid = onAuthInvalidated(() => resync(true));
     const ch = authChannel();
-    const onMsg = () => resync(true);
+    const onMsg = () => resyncCheckingProfile();
     ch?.addEventListener("message", onMsg);
     const onStorage = (e: StorageEvent) => {
-      if (e.key === AUTH_PING_KEY) resync(true);
+      if (e.key === AUTH_PING_KEY) resyncCheckingProfile();
     };
     const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted) resync(true);
+      if (e.persisted) resyncCheckingProfile();
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") resync(false);

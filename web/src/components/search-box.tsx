@@ -1,7 +1,7 @@
 import type { VerticalId } from "../lib/verticals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowRight, Search, X } from "lucide-react";
+import { ArrowRight, History, Search, X } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -22,6 +22,15 @@ import {
   searchQueryString,
 } from "../lib/api";
 import { hasBang } from "../lib/format";
+import {
+  clearSearchHistory,
+  dedupeRemoteSuggestions,
+  matchHistoryEntries,
+  recordSearchHistory,
+  removeSearchHistoryEntry,
+  useSearchHistory,
+  type HistoryOwner,
+} from "../lib/history";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
 import { convert } from "../lib/instant/currency";
 import { prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
@@ -42,10 +51,15 @@ type Props = {
   /** Vertical kept when searching again (e.g. from the images tab). */
   type?: VerticalId;
   lens?: string;
+  /** Strict per-device owner for local search history; null/omitted keeps history disabled. */
+  historyOwner?: HistoryOwner | null;
   ref?: Ref<SearchBoxHandle>;
 };
 
-type Option = { kind: "query"; text: string } | { kind: "bang"; bang: Bang };
+type Option =
+  | { kind: "history"; text: string }
+  | { kind: "query"; text: string }
+  | { kind: "bang"; bang: Bang };
 
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -69,36 +83,46 @@ const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
  * the input then only holds the query. Backspace at the start (or tapping
  * the chip) turns the chip back into editable text.
  */
-export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, ref }: Props) {
+export function SearchBox({
+  initial = "",
+  size = "md",
+  autoFocus,
+  type,
+  lens,
+  historyOwner = null,
+  ref,
+}: Props) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const prefs = usePrefs();
+  const history = useSearchHistory(historyOwner);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const listId = useId();
   const [value, setValue] = useState(initial);
   const [chip, setChip] = useState<Bang | null>(null);
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(-1);
+  const [selectedOption, setSelectedOption] = useState<{
+    kind: Option["kind"];
+    key: string;
+  } | null>(null);
+  // Keyboard-previewed option kept separate from hover and base `value` so hovering
+  // preserves preview text while cross-tab deletion still reverts to `typed`.
+  const [previewOption, setPreviewOption] = useState<{
+    kind: Option["kind"];
+    key: string;
+  } | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  // Suppress opening the empty recent-searches dropdown on initial autoFocus mount.
+  const suppressAutoFocusOpen = useRef(Boolean(autoFocus));
+  // Clear after mount commit so a browser that ignores autoFocus doesn't swallow later focus.
+  useEffect(() => {
+    suppressAutoFocusOpen.current = false;
+  }, []);
   // What the user actually typed; arrow keys preview query suggestions in the
   // input without changing the suggestion source.
   const [typed, setTyped] = useState(initial);
-
-  useLayoutEffect(() => {
-    const input = inputRef.current;
-    if (!input) return;
-    // Firefox needs an explicit measurement; reset first so short queries shrink.
-    const resize = () => {
-      input.style.height = "0px";
-      const lineHeight = Number.parseFloat(getComputedStyle(input).lineHeight);
-      const mobile = window.matchMedia("(width < 640px)").matches;
-      input.style.height = `${mobile ? Math.min(Math.max(input.scrollHeight, lineHeight), lineHeight * 4) : lineHeight}px`;
-    };
-    resize();
-    const observer = new ResizeObserver(resize);
-    if (input.parentElement) observer.observe(input.parentElement);
-    return () => observer.disconnect();
-  }, [value, chip]);
 
   const bangPrefix = chip ? undefined : bangToken(typed);
   const bangMode = bangPrefix !== undefined;
@@ -171,13 +195,72 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
     500,
   );
 
-  const options: Option[] = bangMode
-    ? bangEnabled
-      ? bangs.map((bang) => ({ kind: "bang", bang }))
-      : []
-    : suggestEnabled
-      ? suggestions.map((text) => ({ kind: "query", text }))
-      : [];
+  const historyEligible =
+    open &&
+    !chip &&
+    !bangMode &&
+    !typed.trimStart().startsWith("!") &&
+    !hasBang(typed) &&
+    history.enabled &&
+    history.entries.length > 0;
+  const historyLimit = typed.trim() === "" ? 8 : 5;
+  const matchedHistory = useMemo(
+    () => (historyEligible ? matchHistoryEntries(history.entries, typed, historyLimit) : []),
+    [historyEligible, history.entries, typed, historyLimit],
+  );
+  const historyOptions = useMemo(
+    () => matchedHistory.map((entry) => ({ kind: "history" as const, text: entry.q })),
+    [matchedHistory],
+  );
+  const remoteOptions = useMemo(
+    () =>
+      suggestEnabled
+        ? dedupeRemoteSuggestions(suggestions, matchedHistory).map((text) => ({
+            kind: "query" as const,
+            text,
+          }))
+        : [],
+    [suggestEnabled, suggestions, matchedHistory],
+  );
+  const options: Option[] = useMemo(
+    () =>
+      bangMode
+        ? bangEnabled
+          ? bangs.map((bang) => ({ kind: "bang" as const, bang }))
+          : []
+        : [...historyOptions, ...remoteOptions],
+    [bangMode, bangEnabled, bangs, historyOptions, remoteOptions],
+  );
+
+  const optionKey = (o: Option) => (o.kind === "bang" ? o.bang.trigger : o.text);
+  // Derive active index and preview text by { kind, key } so cross-tab edits or expiry
+  // never drift the highlight or morph a deleted history preview into a remote duplicate.
+  const safeActive = selectedOption
+    ? options.findIndex(
+        (o) => o.kind === selectedOption.kind && optionKey(o) === selectedOption.key,
+      )
+    : -1;
+  const previewIndex = previewOption
+    ? options.findIndex((o) => o.kind === previewOption.kind && optionKey(o) === previewOption.key)
+    : -1;
+  const displayedValue =
+    previewIndex >= 0 && options[previewIndex].kind !== "bang" ? options[previewIndex].text : value;
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    // Firefox needs an explicit measurement; reset first so short queries shrink.
+    const resize = () => {
+      input.style.height = "0px";
+      const lineHeight = Number.parseFloat(getComputedStyle(input).lineHeight);
+      const mobile = window.matchMedia("(width < 640px)").matches;
+      input.style.height = `${mobile ? Math.min(Math.max(input.scrollHeight, lineHeight), lineHeight * 4) : lineHeight}px`;
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    if (input.parentElement) observer.observe(input.parentElement);
+    return () => observer.disconnect();
+  }, [displayedValue, chip]);
 
   // "/" focuses the search box from anywhere (unless typing in a field).
   useEffect(() => {
@@ -205,7 +288,8 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
     setChip(bang);
     setValue(rest);
     setTyped(rest);
-    setActive(-1);
+    setSelectedOption(null);
+    setPreviewOption(null);
     setOpen(true);
     requestAnimationFrame(() => {
       inputRef.current?.focus();
@@ -214,11 +298,12 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
   }
 
   function update(v: string) {
-    if (listRef.current) listRef.current.scrollTop = 0;
+    if (panelRef.current) panelRef.current.scrollTop = 0;
     v = v.replace(/[\r\n]+/g, " ");
     setValue(v);
     setTyped(v);
-    setActive(-1);
+    setSelectedOption(null);
+    setPreviewOption(null);
     setOpen(true);
     // "!yt " typed by hand: confirm the trigger, then turn it into a chip.
     const trigger = chip ? undefined : leadingBang(v);
@@ -242,7 +327,8 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
     setChip(null);
     setValue(text);
     setTyped(text);
-    setActive(-1);
+    setSelectedOption(null);
+    setPreviewOption(null);
     requestAnimationFrame(() => {
       const caret = keepTrigger ? chip.trigger.length + 1 : 0;
       inputRef.current?.focus();
@@ -269,18 +355,62 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
     const query = chip ? `!${chip.trigger}${text ? ` ${text}` : ""}` : text;
     if (!query) return;
     setOpen(false);
-    setActive(-1);
+    setSelectedOption(null);
+    setPreviewOption(null);
+    setHistoryError(null);
     inputRef.current?.blur();
     if (hasBang(query)) {
       // Bangs are resolved by the server with an instant redirect.
       window.location.assign(boundSearchURL(searchQueryString({ q: query, type, lens })));
       return;
     }
+    // Keep the submitted preview in the field when submitting the same route query.
+    setValue(text);
+    setTyped(text);
+    recordSearchHistory(historyOwner, query);
     void navigate({ to: "/search", search: { q: query, type, lens } });
   }
 
+  function hoverOption(o: Option) {
+    const key = optionKey(o);
+    setSelectedOption((prev) => {
+      if (prev?.kind === o.kind && prev.key === key) return prev;
+      return { kind: o.kind, key };
+    });
+  }
+
+  function removeHistoryItem(text: string) {
+    const res = removeSearchHistoryEntry(historyOwner, text);
+    if (!res.ok) {
+      setHistoryError(res.error ?? "Could not remove this entry from browser storage.");
+      return;
+    }
+    setHistoryError(null);
+    if (selectedOption?.kind === "history") {
+      setSelectedOption(null);
+    }
+    if (previewOption?.kind === "history") {
+      setPreviewOption(null);
+    }
+  }
+
+  function clearHistoryItems() {
+    const res = clearSearchHistory(historyOwner);
+    if (!res.ok) {
+      setHistoryError(res.error ?? "Could not clear saved history from browser storage.");
+      return;
+    }
+    setHistoryError(null);
+    if (selectedOption?.kind === "history") {
+      setSelectedOption(null);
+    }
+    if (previewOption?.kind === "history") {
+      setPreviewOption(null);
+    }
+  }
+
   function choose(o: Option) {
-    if (o.kind === "query") {
+    if (o.kind === "query" || o.kind === "history") {
       setValue(o.text);
       submit(o.text);
       return;
@@ -310,36 +440,43 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
       if (n === 0) return;
       e.preventDefault();
       const next =
-        e.key === "ArrowDown" ? ((active + 2) % (n + 1)) - 1 : ((active + n + 1) % (n + 1)) - 1;
-      setActive(next);
+        e.key === "ArrowDown"
+          ? ((safeActive + 2) % (n + 1)) - 1
+          : ((safeActive + n + 1) % (n + 1)) - 1;
+      const nextSel =
+        next === -1 ? null : { kind: options[next].kind, key: optionKey(options[next]) };
+      setSelectedOption(nextSel);
+      setPreviewOption(bangMode ? null : nextSel);
       const list = listRef.current;
       if (list) {
-        if (next <= 0) list.scrollTop = 0;
-        else list.querySelectorAll('[role="option"]')[next]?.scrollIntoView?.({ block: "nearest" });
+        if (next <= 0) {
+          if (panelRef.current) panelRef.current.scrollTop = 0;
+        } else {
+          list.querySelectorAll('[role="option"]')[next]?.scrollIntoView?.({ block: "nearest" });
+        }
       }
-      if (!bangMode) setValue(next === -1 ? typed : (options[next] as { text: string }).text);
     } else if (e.key === "Tab" && bangMode && n > 0 && !e.shiftKey) {
       e.preventDefault();
-      choose(options[Math.max(active, 0)]);
+      choose(options[Math.max(safeActive, 0)]);
     } else if (e.key === "Escape") {
       if (showList) {
         e.preventDefault();
         setOpen(false);
-        setActive(-1);
-        setValue(typed);
+        setSelectedOption(null);
+        setPreviewOption(null);
       } else {
         inputRef.current?.blur();
       }
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const o = active >= 0 ? options[active] : undefined;
+      const o = safeActive >= 0 ? options[safeActive] : undefined;
       if (o?.kind === "bang") choose(o);
-      else submit(value);
+      else submit(displayedValue);
     }
   }
 
   const lg = size === "lg";
-  const showList = open && (options.length > 0 || instant !== null);
+  const showList = open && (options.length > 0 || instant !== null || historyError !== null);
   const placeholder = chip ? `Search ${chip.name}` : lg ? "Search the web" : "Search";
 
   return (
@@ -350,7 +487,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
       className="relative w-full"
       onSubmit={(e) => {
         e.preventDefault();
-        submit(value);
+        submit(displayedValue);
       }}
     >
       <div
@@ -403,7 +540,9 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
           aria-expanded={showList && options.length > 0}
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={active >= 0 && showList ? `${listId}-${active}` : undefined}
+          aria-activedescendant={
+            safeActive >= 0 && showList ? `${listId}-${safeActive}` : undefined
+          }
           aria-describedby={showList && instant ? `${listId}-instant` : undefined}
           autoComplete="off"
           autoCorrect="off"
@@ -412,10 +551,26 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
           enterKeyHint={chip ? "go" : "search"}
           autoFocus={autoFocus}
           placeholder={placeholder}
-          value={value}
+          value={displayedValue}
           onChange={(e) => update(e.target.value)}
-          onFocus={() => setOpen(true)}
-          onBlur={() => setOpen(false)}
+          onFocus={() => {
+            if (suppressAutoFocusOpen.current) {
+              suppressAutoFocusOpen.current = false;
+              return;
+            }
+            setOpen(true);
+          }}
+          onPointerDown={() => {
+            suppressAutoFocusOpen.current = false;
+            if (!open) setOpen(true);
+          }}
+          onBlur={() => {
+            suppressAutoFocusOpen.current = false;
+            setOpen(false);
+            setSelectedOption(null);
+            setPreviewOption(null);
+            setHistoryError(null);
+          }}
           onKeyDown={onKeyDown}
           className={[
             "block min-w-0 flex-1 resize-none overflow-x-hidden overflow-y-auto [scrollbar-width:none] border-0 bg-transparent p-0 text-fg outline-none placeholder:text-muted focus-visible:outline-none sm:overflow-hidden sm:whitespace-pre",
@@ -424,7 +579,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
             !lg && !chip ? "max-sm:col-span-2" : "",
           ].join(" ")}
         />
-        {value || chip ? (
+        {displayedValue || chip ? (
           <div className="col-start-3 row-start-1 -my-1.5 flex shrink-0 items-center gap-1 sm:my-0 pointer-coarse:gap-2">
             <button
               type="button"
@@ -442,7 +597,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
             <button
               type="submit"
               aria-label="Submit search"
-              disabled={!chip && !value.trim()}
+              disabled={!chip && !displayedValue.trim()}
               onMouseDown={(e) => e.preventDefault()}
               className={`relative grid place-items-center rounded-lg bg-accent text-on-accent hover:brightness-110 disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:-inset-1 ${lg ? "size-9" : "size-8"}`}
             >
@@ -461,11 +616,8 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
         )}
       </div>
 
-      <ul
-        ref={listRef}
-        id={listId}
-        role="listbox"
-        aria-label={bangMode ? "Bangs" : "Suggestions"}
+      <div
+        ref={panelRef}
         hidden={!showList}
         className={[
           "absolute inset-x-0 top-full z-30 max-h-[45dvh] overflow-x-hidden overflow-y-auto overscroll-contain border border-t-0 border-link/55 bg-surface pt-1 pb-2",
@@ -474,72 +626,184 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
           lg ? "rounded-b-2xl" : "rounded-b-xl",
         ].join(" ")}
       >
-        <li
-          role="presentation"
-          aria-hidden
-          className={`mb-1 h-px bg-line ${lg ? "mx-5" : "mx-3.5"}`}
-        />
-        {instant && (
-          // Not an option: arrow keys skip it and Enter still searches. It
-          // describes the combobox so screen readers can read it on demand.
-          <li
-            id={`${listId}-instant`}
-            role="presentation"
-            data-instant
-            onMouseDown={(e) => e.preventDefault()}
-            className={[
-              "flex flex-wrap items-baseline gap-x-3 gap-y-0.5",
-              lg ? "px-5 py-2" : "px-3.5 py-1.5",
-              options.length > 0 ? "mb-1" : "",
-            ].join(" ")}
-          >
-            <span className="min-w-0 font-semibold break-words text-fg tabular-nums">
-              = {instant.result}
-            </span>
-            {instant.detail && (
-              <span className="min-w-0 text-[0.8125rem] text-muted">{instant.detail}</span>
-            )}
-          </li>
+        <div aria-hidden className={`mb-1 h-px bg-line ${lg ? "mx-5" : "mx-3.5"}`} />
+        {historyError && (
+          <div role="alert" className={`pb-1 text-[0.75rem] text-danger ${lg ? "px-5" : "px-3.5"}`}>
+            {historyError}
+          </div>
         )}
-        {options.map((o, i) => (
-          <li
-            key={o.kind === "bang" ? `b:${o.bang.trigger}` : `q:${o.text}`}
-            id={`${listId}-${i}`}
-            role="option"
-            aria-selected={i === active}
-            onMouseDown={(e) => e.preventDefault()}
-            onMouseMove={() => setActive(i)}
-            onClick={() => choose(o)}
-            className={[
-              "flex cursor-pointer items-center gap-3 text-fg-soft pointer-coarse:min-h-11",
-              lg ? "px-5 py-2" : "px-3.5 py-1.5",
-              i === active ? "bg-link/10 text-fg" : "",
-            ].join(" ")}
+        {historyOptions.length > 0 && (
+          <div
+            className={`flex items-center justify-between gap-2 pb-1 text-[0.72rem] font-medium text-muted ${lg ? "px-5" : "px-3.5"}`}
           >
-            {o.kind === "query" ? (
-              <>
-                {chip ? (
-                  <Favicon host={chip.domain} enabled={prefs.favicons} size="sm" />
+            <span id={`${listId}-history-h`}>Recent searches · On this device</span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={clearHistoryItems}
+              className="rounded px-1.5 py-0.5 font-medium text-muted hover:bg-raised hover:text-fg pointer-coarse:min-h-11 pointer-coarse:px-2.5"
+            >
+              Clear all
+            </button>
+          </div>
+        )}
+        <ul
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          aria-label={bangMode ? "Bangs" : "Suggestions"}
+        >
+          {instant && (
+            // Not an option: arrow keys skip it and Enter still searches. It
+            // describes the combobox so screen readers can read it on demand.
+            <li
+              id={`${listId}-instant`}
+              role="presentation"
+              data-instant
+              onMouseDown={(e) => e.preventDefault()}
+              className={[
+                "flex flex-wrap items-baseline gap-x-3 gap-y-0.5",
+                lg ? "px-5 py-2" : "px-3.5 py-1.5",
+                options.length > 0 ? "mb-1" : "",
+              ].join(" ")}
+            >
+              <span className="min-w-0 font-semibold break-words text-fg tabular-nums">
+                = {instant.result}
+              </span>
+              {instant.detail && (
+                <span className="min-w-0 text-[0.8125rem] text-muted">{instant.detail}</span>
+              )}
+            </li>
+          )}
+          {historyOptions.length > 0 ? (
+            <>
+              <li role="presentation">
+                <div role="group" aria-labelledby={`${listId}-history-h`}>
+                  <ul role="presentation">
+                    {historyOptions.map((o, i) => (
+                      <li
+                        key={`h:${o.text}`}
+                        role="presentation"
+                        className={[
+                          "flex items-center gap-1 text-fg-soft pointer-coarse:min-h-11",
+                          lg ? "pr-3 pl-5" : "pr-2 pl-3.5",
+                          i === safeActive ? "bg-link/10 text-fg" : "",
+                        ].join(" ")}
+                      >
+                        <div
+                          id={`${listId}-${i}`}
+                          role="option"
+                          aria-selected={i === safeActive}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onMouseMove={() => hoverOption(o)}
+                          onClick={() => choose(o)}
+                          className={[
+                            "flex min-w-0 flex-1 cursor-pointer items-center gap-3",
+                            lg ? "py-2" : "py-1.5",
+                          ].join(" ")}
+                        >
+                          <History aria-hidden className="size-3.5 shrink-0 text-muted" />
+                          <SuggestionText text={o.text} typed={typed.trim()} />
+                        </div>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={`Remove ${o.text} from history`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => removeHistoryItem(o.text)}
+                          className="grid size-7 shrink-0 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg pointer-coarse:size-11"
+                        >
+                          <X aria-hidden className="size-3.5" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </li>
+              {remoteOptions.length > 0 && (
+                <li role="presentation">
+                  <div role="group" aria-labelledby={`${listId}-suggest-h`}>
+                    <div
+                      id={`${listId}-suggest-h`}
+                      className={`mt-1 border-t border-line pt-2 pb-1 text-[0.72rem] font-medium text-muted ${lg ? "mx-5" : "mx-3.5"}`}
+                    >
+                      Suggestions
+                    </div>
+                    <ul role="presentation">
+                      {remoteOptions.map((o, j) => {
+                        const i = historyOptions.length + j;
+                        return (
+                          <li
+                            key={`q:${o.text}`}
+                            id={`${listId}-${i}`}
+                            role="option"
+                            aria-selected={i === safeActive}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onMouseMove={() => hoverOption(o)}
+                            onClick={() => choose(o)}
+                            className={[
+                              "flex cursor-pointer items-center gap-3 text-fg-soft pointer-coarse:min-h-11",
+                              lg ? "px-5 py-2" : "px-3.5 py-1.5",
+                              i === safeActive ? "bg-link/10 text-fg" : "",
+                            ].join(" ")}
+                          >
+                            {chip ? (
+                              <Favicon host={chip.domain} enabled={prefs.favicons} size="sm" />
+                            ) : (
+                              <Search aria-hidden className="size-3.5 shrink-0 text-muted" />
+                            )}
+                            <SuggestionText text={o.text} typed={typed.trim()} />
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                </li>
+              )}
+            </>
+          ) : (
+            options.map((o, i) => (
+              <li
+                key={o.kind === "bang" ? `b:${o.bang.trigger}` : `q:${o.text}`}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === safeActive}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseMove={() => hoverOption(o)}
+                onClick={() => choose(o)}
+                className={[
+                  "flex cursor-pointer items-center gap-3 text-fg-soft pointer-coarse:min-h-11",
+                  lg ? "px-5 py-2" : "px-3.5 py-1.5",
+                  i === safeActive ? "bg-link/10 text-fg" : "",
+                ].join(" ")}
+              >
+                {o.kind === "bang" ? (
+                  <BangOption bang={o.bang} favicons={prefs.favicons} />
                 ) : (
-                  <Search aria-hidden className="size-3.5 shrink-0 text-muted" />
+                  <>
+                    {chip ? (
+                      <Favicon host={chip.domain} enabled={prefs.favicons} size="sm" />
+                    ) : (
+                      <Search aria-hidden className="size-3.5 shrink-0 text-muted" />
+                    )}
+                    <SuggestionText text={o.text} typed={typed.trim()} />
+                  </>
                 )}
-                <SuggestionText text={o.text} typed={typed.trim()} />
-              </>
-            ) : (
-              <BangOption bang={o.bang} favicons={prefs.favicons} />
-            )}
-          </li>
-        ))}
-        {bangMode && showList && (
-          <li
-            role="presentation"
-            className={`mt-1 border-t border-line pt-2 text-[0.75rem] text-muted ${lg ? "mx-5" : "mx-3.5"}`}
-          >
-            Bangs take you straight to that site&apos;s own search ·{" "}
-            <kbd className="font-mono">Tab</kbd> completes
-          </li>
-        )}
-      </ul>
+              </li>
+            ))
+          )}
+          {bangMode && showList && (
+            <li
+              role="presentation"
+              className={`mt-1 border-t border-line pt-2 text-[0.75rem] text-muted ${lg ? "mx-5" : "mx-3.5"}`}
+            >
+              Bangs take you straight to that site&apos;s own search ·{" "}
+              <kbd className="font-mono">Tab</kbd> completes
+            </li>
+          )}
+        </ul>
+      </div>
       <p className="sr-only" aria-live="polite">
         {announced}
       </p>

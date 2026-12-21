@@ -6,7 +6,7 @@ import {
   useAuthCoordinator,
   usePendingRotatedKey,
 } from "../lib/auth";
-import { RotatedKeyScreen } from "./auth-views";
+import { HistoryPurgeFailedNotice, RotatedKeyScreen } from "./auth-views";
 
 export function RootLayout() {
   const qc = useQueryClient();
@@ -18,15 +18,23 @@ export function RootLayout() {
   const rotatedKey = usePendingRotatedKey();
   if (rotatedKey && !isManage) {
     return (
-      <RotatedKeyScreen
-        issued={rotatedKey}
-        onContinueSignIn={() => {
-          setPendingRotatedKey(null);
-          qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
-          void navigate({ to: "/", replace: true });
-        }}
-      />
+      <>
+        <HistoryPurgeFailedNotice />
+        <RotatedKeyScreen
+          issued={rotatedKey}
+          onContinueSignIn={() => {
+            setPendingRotatedKey(null);
+            qc.setQueryData(authSessionQuery.queryKey, { authMode: "key", authenticated: false });
+            void navigate({ to: "/", replace: true });
+          }}
+        />
+      </>
     );
   }
-  return <Outlet />;
+  return (
+    <>
+      {!isManage && <HistoryPurgeFailedNotice />}
+      <Outlet />
+    </>
+  );
 }

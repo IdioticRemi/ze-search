@@ -20,6 +20,7 @@ import {
   clearCapturedClaim,
   clearProfileClientState,
   onAuthReset,
+  purgeProfileHistoryOrWarn,
   useAuthSession,
 } from "../lib/auth";
 
@@ -152,12 +153,15 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
   const redeem = useMutation({
     mutationFn: (vars: { confirmSwitch: boolean; expectedProfileId?: string }) =>
       redeemClaim(kind, token, vars.confirmSwitch, vars.expectedProfileId),
-    onError: (err) => {
+    onError: (err, vars) => {
       if (!(err instanceof ApiError) || err.status === 0) {
         // The response may have been lost after Set-Cookie switched profiles:
         // tell other tabs, and this one, to recheck the session.
         selfResetting.current = true;
         try {
+          // Recovery resets the account key even when no tab currently holds the revoked session.
+          if (kind === "recovery") purgeProfileHistoryOrWarn(preview?.profileId);
+          if (vars.expectedProfileId) purgeProfileHistoryOrWarn(vars.expectedProfileId);
           clearProfileClientState(qc, true);
         } finally {
           selfResetting.current = false;
@@ -175,8 +179,12 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
         void qc.invalidateQueries({ queryKey: authSessionQuery.queryKey });
       }
     },
-    onSuccess: async (res) => {
+    onSuccess: async (res, vars) => {
       clearCapturedClaim();
+      const outgoing =
+        vars.expectedProfileId && vars.expectedProfileId !== res.profileId
+          ? vars.expectedProfileId
+          : undefined;
       const hideKey = (reason: "switched" | "unconfirmed") => {
         hasIssued.current = false;
         setIssued(null);
@@ -187,6 +195,9 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
         // state here and in other tabs, and re-read the session.
         selfResetting.current = true;
         try {
+          // Recovery resets the account key even when no tab currently holds the revoked session.
+          if (kind === "recovery") purgeProfileHistoryOrWarn(res.profileId);
+          if (outgoing) purgeProfileHistoryOrWarn(outgoing);
           clearProfileClientState(qc, true);
         } finally {
           selfResetting.current = false;
@@ -216,6 +227,8 @@ export function ClaimPage({ kind }: { kind: ClaimKind }) {
         // (zero awaits inside), with a single cross-tab broadcast via applyAuthSession.
         selfResetting.current = true;
         try {
+          if (kind === "recovery") purgeProfileHistoryOrWarn(res.profileId);
+          if (outgoing) purgeProfileHistoryOrWarn(outgoing);
           clearProfileClientState(qc, false);
           applyAuthSession(qc, sess, true);
         } finally {

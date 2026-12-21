@@ -7,6 +7,7 @@ import { invalidateResults } from "../lib/ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  History,
   List,
   Palette,
   UserRound,
@@ -34,6 +35,7 @@ import { AISection } from "../components/ai-section";
 import { RotatedKeyScreen, SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { BackLink } from "../components/chrome";
 import { BangsSection } from "../components/bangs-section";
+import { HistorySection } from "../components/history-section";
 import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
 import { SaveStatus, Section } from "../components/settings-section";
@@ -68,6 +70,7 @@ import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs, type PrefsPatch } from "../l
 const NONE_SECTIONS = [
   { id: "appearance", icon: Palette, label: "Appearance" },
   { id: "search", icon: Search, label: "Search" },
+  { id: "history", icon: History, label: "Search history" },
   { id: "providers", icon: Server, label: "Providers" },
   { id: "tabs", icon: PanelsTopLeft, label: "Search tabs" },
   { id: "ai", icon: Sparkles, label: "AI answers" },
@@ -81,6 +84,7 @@ const KEY_SECTIONS = [
   { id: "account", icon: UserRound, label: "Account" },
   { id: "appearance", icon: Palette, label: "Appearance" },
   { id: "search", icon: Search, label: "Search" },
+  { id: "history", icon: History, label: "Search history" },
   { id: "ai", icon: Sparkles, label: "AI answers" },
   { id: "domains", icon: ListFilter, label: "Site rules" },
   { id: "lenses", icon: ScanSearch, label: "Lenses" },
@@ -302,6 +306,7 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           {keyMode && <AccountSection />}
           <AppearanceSection />
           <SearchSection />
+          <HistorySection keyMode={keyMode} />
           {!keyMode && <ProvidersSection />}
           {!keyMode && <TabsSection />}
           <AISection />
