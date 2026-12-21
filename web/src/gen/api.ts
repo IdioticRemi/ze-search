@@ -297,6 +297,153 @@ export interface LensInput {
   domains: string[];
 }
 /**
+ * SavedKind is what a saved item points at.
+ */
+export type SavedKind = string;
+export const SavedKindWeb: SavedKind = "web";
+export const SavedKindNews: SavedKind = "news";
+export const SavedKindImage: SavedKind = "image";
+export const SavedKindPlace: SavedKind = "place";
+export const SavedKindVideo: SavedKind = "video";
+/**
+ * SavedImage keeps the original image address, never a signed proxy URL, so
+ * an expired media signature can't break the bookmark.
+ */
+export interface SavedImage {
+  originalUrl: string;
+  width?: number /* int */;
+  height?: number /* int */;
+}
+/**
+ * SavedPlace is the durable part of a place result. Distances depend on the
+ * home area at search time, so they are not kept.
+ */
+export interface SavedPlace {
+  lat: number /* float64 */;
+  lon: number /* float64 */;
+  category?: string;
+  address?: string;
+  openingHours?: string;
+  phone?: string;
+  website?: string;
+}
+export interface SavedVideo {
+  durationSec?: number /* int */;
+  author?: string;
+}
+/**
+ * SavedItem is a bookmark in the profile's library. It is never a copy of a
+ * search response: no query, signed proxy URL or provider identity is kept.
+ * Limited is set when the result came from a provider whose terms forbid
+ * keeping its content (such as Brave): only the address and what the owner
+ * typed (title, notes, tags) are stored.
+ */
+export interface SavedItem {
+  id: number /* int64 */;
+  kind: SavedKind;
+  url: string;
+  host: string;
+  title: string;
+  snippet?: string;
+  publisher?: string;
+  published?: string /* RFC3339 */;
+  image?: SavedImage;
+  place?: SavedPlace;
+  video?: SavedVideo;
+  limited?: boolean;
+  notes: string;
+  tags: string[];
+  /**
+   * CollectionIDs lists the collections holding the item. Every item is in
+   * "All saved", which is not a collection.
+   */
+  collectionIds: number /* int64 */[];
+  createdAt: string /* RFC3339 */;
+  updatedAt: string /* RFC3339 */;
+}
+/**
+ * SavedInput saves a search result. Saving the same address again returns
+ * the existing item and only adds it to any new CollectionIDs.
+ */
+export interface SavedInput {
+  kind: SavedKind;
+  url: string;
+  title: string;
+  snippet?: string;
+  publisher?: string;
+  published?: string /* RFC3339 */;
+  image?: SavedImage;
+  place?: SavedPlace;
+  video?: SavedVideo;
+  /**
+   * Sources decide whether the provider's content may be kept; they are
+   * not stored.
+   */
+  sources: Source[];
+  notes?: string;
+  tags?: string[];
+  collectionIds?: number /* int64 */[];
+}
+/**
+ * SavedUpdate edits what the owner controls. Omitted fields are unchanged.
+ */
+export interface SavedUpdate {
+  title?: string;
+  notes?: string;
+  tags?: string[];
+  collectionIds?: number /* int64 */[];
+  /**
+   * AddCollectionIDs and RemoveCollectionIDs change single memberships
+   * without replacing others made meanwhile (another tab, a pending save).
+   * Applied after CollectionIDs.
+   */
+  addCollectionIds?: number /* int64 */[];
+  removeCollectionIds?: number /* int64 */[];
+}
+export interface SavedCollection {
+  id: number /* int64 */;
+  name: string;
+  createdAt: string /* RFC3339 */;
+}
+export interface SavedCollectionInput {
+  name: string;
+  /**
+   * ItemID, on create, files that saved item in the new collection in the
+   * same transaction.
+   */
+  itemId?: number /* int64 */;
+}
+/**
+ * SavedLibrary is the whole library, returned by GET /api/saved. Filtering
+ * and library search happen in the browser and never reach a provider.
+ */
+export interface SavedLibrary {
+  items: SavedItem[];
+  collections: SavedCollection[];
+}
+/**
+ * SavedLookupRequest asks which of the visible results are saved. URLs are
+ * the result's address (the original image address for images).
+ */
+export interface SavedLookupRequest {
+  urls: string[];
+}
+/**
+ * SavedRef is the saved state of one looked-up URL, echoed as submitted.
+ */
+export interface SavedRef {
+  url: string;
+  id: number /* int64 */;
+  collectionIds: number /* int64 */[];
+  /**
+   * Annotated is set when removing the item would also delete notes or tags.
+   */
+  annotated: boolean;
+}
+export interface SavedLookupResponse {
+  saved: SavedRef[];
+}
+/**
  * DomainTags are the owner's tags for one domain. Dismissed tags suppress
  * the same tag from every bundled list for the domain and its subdomains.
  */

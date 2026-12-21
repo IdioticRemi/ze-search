@@ -1,0 +1,343 @@
+import { queryOptions, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+import type { Result, SavedInput, SavedItem, SavedKind, SavedRef } from "../gen/api";
+import {
+  ApiError,
+  createSaved,
+  createSavedCollection,
+  deleteSaved,
+  getAuthEpoch,
+  listSaved,
+  lookupSaved,
+  updateSaved,
+} from "./api";
+import { onAuthReset, useProfileMutation } from "./auth";
+
+/** The address a result is saved under: the original image for images. */
+export function savedKeyFor(r: Result): string {
+  return r.kind === "image" && r.image?.originalUrl ? r.image.originalUrl : r.url;
+}
+
+export function savedKindFor(r: Result, news = false): SavedKind {
+  if (r.kind === "image" || r.kind === "place" || r.kind === "video") return r.kind;
+  return news ? "news" : "web";
+}
+
+/**
+ * The durable part of a result. Thumbnails and image `src` are signed,
+ * expiring proxy URLs and are never sent; the server decides from `sources`
+ * whether the provider's text may be kept at all.
+ */
+export function savedInputFor(r: Result, kind: SavedKind): SavedInput {
+  const input: SavedInput = { kind, url: r.url, title: r.title, sources: r.sources };
+  if (r.snippet) input.snippet = r.snippet;
+  if (r.publisher) input.publisher = r.publisher;
+  if (r.published) input.published = r.published;
+  if (r.image?.originalUrl) {
+    input.image = { originalUrl: r.image.originalUrl };
+    if (r.image.width && r.image.height) {
+      input.image.width = r.image.width;
+      input.image.height = r.image.height;
+    }
+  }
+  if (r.place) {
+    const p = r.place;
+    input.place = {
+      lat: p.lat,
+      lon: p.lon,
+      category: p.category,
+      address: p.address,
+      openingHours: p.openingHours,
+      phone: p.phone,
+      website: p.website,
+    };
+  }
+  if (r.video && (r.video.durationSec || r.video.author)) {
+    input.video = { durationSec: r.video.durationSec, author: r.video.author };
+  }
+  return input;
+}
+
+export const savedLibraryQuery = queryOptions({
+  queryKey: ["saved", "library"],
+  queryFn: ({ signal }) => listSaved(signal),
+  staleTime: 30_000,
+});
+
+// ---- batched saved-state lookup ----
+
+type Waiter = {
+  url: string;
+  resolve: (ref: SavedRef | null) => void;
+  reject: (e: unknown) => void;
+};
+type Batch = { epoch: number; waiters: Waiter[] };
+let batch: Batch | null = null;
+const LOOKUP_CHUNK = 200;
+
+async function flush(b: Batch) {
+  if (batch === b) batch = null;
+  const urls = [...new Set(b.waiters.map((w) => w.url))];
+  try {
+    if (b.epoch !== getAuthEpoch()) {
+      throw new ApiError(409, "profile_mismatch", "profile changed before lookup could run");
+    }
+    const found = new Map<string, SavedRef>();
+    for (let i = 0; i < urls.length; i += LOOKUP_CHUNK) {
+      const res = await lookupSaved(urls.slice(i, i + LOOKUP_CHUNK));
+      for (const ref of res.saved) found.set(ref.url, ref);
+    }
+    for (const w of b.waiters) w.resolve(found.get(w.url) ?? null);
+  } catch (err) {
+    for (const w of b.waiters) w.reject(err);
+  }
+}
+
+/**
+ * Resolves one result's saved state. Every lookup made in the same task (a
+ * page of results rendering) shares a single request.
+ */
+function loadSavedRef(url: string): Promise<SavedRef | null> {
+  const epoch = getAuthEpoch();
+  return new Promise((resolve, reject) => {
+    if (!batch || batch.epoch !== epoch) {
+      const b: Batch = { epoch, waiters: [] };
+      batch = b;
+      setTimeout(() => void flush(b), 0);
+    }
+    batch.waiters.push({ url, resolve, reject });
+  });
+}
+
+export const savedRefKey = (url: string) => ["saved", "ref", url] as const;
+
+export const savedRefQuery = (url: string) =>
+  queryOptions({
+    queryKey: savedRefKey(url),
+    queryFn: () => loadSavedRef(url),
+    staleTime: 5 * 60_000,
+    retry: (count, err) => err instanceof ApiError && err.status === 0 && count < 1,
+  });
+
+export function refFromItem(url: string, it: SavedItem): SavedRef {
+  return {
+    url,
+    id: it.id,
+    collectionIds: it.collectionIds,
+    annotated: !!it.notes || it.tags.length > 0,
+  };
+}
+
+/** Refreshes every saved view except the ref the caller just set exactly. */
+export function invalidateSaved(qc: QueryClient, exceptUrl?: string) {
+  void qc.invalidateQueries({
+    queryKey: ["saved"],
+    predicate: (q) => !(q.queryKey[1] === "ref" && q.queryKey[2] === exceptUrl),
+  });
+}
+
+// ---- tiny announcement store (rendered once by <SavedNotices />) ----
+
+export type SavedNotice = { id: number; text: string; error: boolean };
+let notice: SavedNotice | null = null;
+let noticeSeq = 0;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+const noticeListeners = new Set<() => void>();
+
+function setNotice(next: SavedNotice | null, ms = 0) {
+  notice = next;
+  clearTimeout(noticeTimer);
+  if (next) noticeTimer = setTimeout(() => setNotice(null), ms);
+  for (const fn of noticeListeners) fn();
+}
+
+export function announceSaved(text: string, error = false) {
+  setNotice({ id: ++noticeSeq, text, error }, error ? 6000 : 2500);
+}
+
+// A notice names the previous profile's items: drop it on sign-out or switch.
+onAuthReset(() => setNotice(null));
+
+export function useSavedNotice(): SavedNotice | null {
+  return useSyncExternalStore(
+    (cb) => {
+      noticeListeners.add(cb);
+      return () => noticeListeners.delete(cb);
+    },
+    () => notice,
+  );
+}
+
+function failure(err: unknown, fallback: string): string {
+  if (err instanceof ApiError && err.code !== "internal" && err.status !== 0) return err.message;
+  if (err instanceof ApiError && err.status === 0) return `${fallback} Check your connection.`;
+  return fallback;
+}
+
+// ---- mutations for one result's toggle ----
+
+type RefCtx = { prev: SavedRef | null | undefined };
+
+/**
+ * Optimistic save/remove/collections for one result. Each change shows at
+ * once, is rolled back if the server refuses it, and is bound to the profile
+ * that started it.
+ */
+export function useSavedToggle(url: string) {
+  const qc = useQueryClient();
+  const key = savedRefKey(url);
+  const snapshot = async (): Promise<RefCtx> => {
+    await qc.cancelQueries({ queryKey: key, exact: true });
+    return { prev: qc.getQueryData<SavedRef | null>(key) };
+  };
+  const rollback = (ctx: RefCtx | undefined) => {
+    // Nothing known before (lookup failed or was cancelled): ask again rather
+    // than caching a guess.
+    if (ctx?.prev === undefined) void qc.resetQueries({ queryKey: key, exact: true });
+    else qc.setQueryData(key, ctx.prev);
+  };
+  // After a failure the ref itself is refetched too.
+  const settle = (err: unknown) => invalidateSaved(qc, err ? undefined : url);
+  const scope = { id: `saved:${url}` };
+
+  const save = useProfileMutation({
+    scope,
+    mutationFn: (input: SavedInput) => createSaved(input),
+    onMutate: async () => {
+      const ctx = await snapshot();
+      const optimistic: SavedRef = { url, id: 0, collectionIds: [], annotated: false };
+      qc.setQueryData(key, optimistic);
+      announceSaved("Saved to All saved");
+      return ctx;
+    },
+    onSuccess: (item) => qc.setQueryData(key, refFromItem(url, item)),
+    onError: (err, _input, ctx) => {
+      rollback(ctx);
+      announceSaved(failure(err, "Couldn't save."), true);
+    },
+    onSettled: (_d, err) => settle(err),
+  });
+
+  const remove = useProfileMutation({
+    scope,
+    mutationFn: (id: number) => deleteSaved(id),
+    onMutate: async () => {
+      const ctx = await snapshot();
+      qc.setQueryData(key, null);
+      announceSaved("Removed from saved");
+      return ctx;
+    },
+    // A change queued before this one may have written the ref back; a
+    // re-save started since (id 0, or a new id) is left alone.
+    onSuccess: (_d, id) =>
+      qc.setQueryData<SavedRef | null>(key, (ref) => (ref?.id === id ? null : ref)),
+    onError: (err, _id, ctx) => {
+      // Already gone elsewhere is what the user asked for.
+      if (err instanceof ApiError && err.status === 404) return;
+      rollback(ctx);
+      announceSaved(failure(err, "Couldn't remove."), true);
+    },
+    onSettled: (_d, err) => settle(err),
+  });
+
+  // Membership changes send only what changed, so a change made in another
+  // tab (or still pending here) is never overwritten.
+  const setMembership = useProfileMutation({
+    scope,
+    mutationFn: ({ id, collectionId, on }: { id: number; collectionId: number; on: boolean }) =>
+      updateSaved(
+        id,
+        on ? { addCollectionIds: [collectionId] } : { removeCollectionIds: [collectionId] },
+      ),
+    onMutate: async ({ collectionId, on }) => {
+      const ctx = await snapshot();
+      if (ctx.prev) {
+        const rest = ctx.prev.collectionIds.filter((c) => c !== collectionId);
+        qc.setQueryData(key, { ...ctx.prev, collectionIds: on ? [...rest, collectionId] : rest });
+      }
+      return ctx;
+    },
+    onSuccess: (item) => qc.setQueryData(key, refFromItem(url, item)),
+    onError: (err, _v, ctx) => {
+      rollback(ctx);
+      announceSaved(failure(err, "Couldn't change collections."), true);
+    },
+    onSettled: (_d, err) => settle(err),
+  });
+
+  // Creating and filing is one request (one server transaction) owned by the
+  // toggle, so it completes even if the popover is closed while it runs.
+  const fileInNew = useProfileMutation({
+    scope,
+    mutationFn: ({ id, name }: { id: number; name: string }) => createSavedCollection(name, id),
+    onSuccess: (collection) => {
+      qc.setQueryData<SavedRef | null>(key, (ref) =>
+        ref && !ref.collectionIds.includes(collection.id)
+          ? { ...ref, collectionIds: [...ref.collectionIds, collection.id] }
+          : ref,
+      );
+      qc.setQueryData(savedLibraryQuery.queryKey, (lib) =>
+        lib && !lib.collections.some((c) => c.id === collection.id)
+          ? { ...lib, collections: [...lib.collections, collection] }
+          : lib,
+      );
+      announceSaved(`Added to ${collection.name}`);
+    },
+    onError: (err) => announceSaved(failure(err, "Couldn't add the collection."), true),
+    // Refetch the ref too: only the collection came back, and notes may have
+    // changed elsewhere (they decide whether removal asks first).
+    onSettled: () => invalidateSaved(qc),
+  });
+
+  return { save, remove, setMembership, fileInNew };
+}
+
+export function useCreateCollection() {
+  const qc = useQueryClient();
+  return useProfileMutation({
+    mutationFn: (name: string) => createSavedCollection(name),
+    onSuccess: (c) => {
+      qc.setQueryData(savedLibraryQuery.queryKey, (lib) =>
+        lib ? { ...lib, collections: [...lib.collections, c] } : lib,
+      );
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: savedLibraryQuery.queryKey }),
+  });
+}
+
+/** Lowercased text used by the library's local search (never sent anywhere). */
+export function savedSearchText(it: SavedItem, collectionNames: string[]): string {
+  return [
+    it.title,
+    it.url,
+    it.host,
+    it.snippet,
+    it.publisher,
+    it.notes,
+    it.place?.address,
+    it.place?.category,
+    it.video?.author,
+    ...it.tags,
+    ...collectionNames,
+  ]
+    .filter(Boolean)
+    .join("\n")
+    .toLowerCase();
+}
+
+/** Every whitespace-separated term must appear somewhere in the item. */
+export function matchesSavedQuery(text: string, q: string): boolean {
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return terms.every((t) => text.includes(t.replace(/^#/, "")));
+}
+
+export function savedTitle(it: SavedItem): string {
+  if (it.title) return it.title;
+  try {
+    const u = new URL(it.url);
+    const path = u.pathname === "/" ? "" : decodeURI(u.pathname);
+    return `${it.host}${path}`;
+  } catch {
+    return it.url;
+  }
+}

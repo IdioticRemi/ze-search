@@ -32,6 +32,7 @@ const selectedWidths = parseCsvList(
 const noneViews = viewsInGroup(selectedViews, "none");
 const noneRulesViews = viewsInGroup(selectedViews, "none-rules");
 const noneAIViews = viewsInGroup(selectedViews, "none-ai");
+const noneSavedViews = viewsInGroup(selectedViews, "none-saved");
 const keyViews = viewsInGroup(selectedViews, "key");
 const setupViews = viewsInGroup(selectedViews, "setup");
 
@@ -218,6 +219,10 @@ async function captureNoneView(page: Page, view: ViewName) {
       await page.goto("/does-not-exist");
       await expect(page.getByRole("heading", { name: "This page doesn't exist" })).toBeVisible();
       break;
+    case "saved-empty":
+      await page.goto("/saved");
+      await expect(page.getByText("Nothing saved yet")).toBeVisible();
+      break;
     case "settings":
       await page.goto("/settings");
       await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
@@ -380,6 +385,80 @@ test.describe("shots: ai answer", () => {
         const region = page.getByRole("region", { name: "AI answer", exact: true });
         await expect(region.getByText(/builds on Tokio/)).toBeVisible();
         await capture(page, outDir, "ai-answer", theme, vp.name);
+      }
+    }
+  });
+});
+
+/** Clicks a save toggle and waits until the server stored it. */
+async function clickSave(page: Page, name?: string) {
+  const button = name
+    ? page.getByRole("button", { name: `Save ${name}`, exact: true })
+    : page.getByRole("button", { name: /^Save /, pressed: false }).first();
+  await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/api/saved") && r.request().method() === "POST"),
+    button.click(),
+  ]);
+}
+
+/** Saves results of several kinds through the UI and annotates one item. */
+async function seedSaved(page: Page) {
+  await page.goto(`/search?q=${encodeURIComponent(QUERY)}`);
+  await expect(page.getByRole("link", { name: "axum - Rust - Docs.rs" })).toBeVisible();
+  await clickSave(page, "axum - Rust - Docs.rs");
+  await clickSave(page);
+  await page.getByRole("button", { name: "Collections for axum - Rust - Docs.rs" }).click();
+  await page.getByRole("textbox", { name: "New collection" }).fill("Rust reading");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: "Rust reading" })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=maps`);
+  await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+  for (let i = 0; i < 3; i++) await clickSave(page);
+  await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=news`);
+  await expect(
+    page.getByRole("link", { name: /ISS astronauts 3D print human cells/ }),
+  ).toBeVisible();
+  await clickSave(page);
+  await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=videos`);
+  await expect(page.getByRole("link", { name: /Ascent \(2012\)/ })).toBeVisible();
+  await clickSave(page);
+  await page.goto("/saved");
+  await page.getByRole("button", { name: "Edit axum - Rust - Docs.rs" }).click();
+  await page.getByRole("textbox", { name: "Notes" }).fill("Start with the routing chapter.");
+  await page.getByRole("textbox", { name: /^Tags/ }).fill("docs, web");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Start with the routing chapter.")).toBeVisible();
+}
+
+test.describe("shots: saved library", () => {
+  test.skip(noneSavedViews.length === 0, "no saved views selected");
+
+  test("capture saved library", async ({ page }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await seedSaved(page);
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        for (const view of noneSavedViews) {
+          if (view === "results-saved") {
+            await page.goto(`/search?q=${encodeURIComponent(QUERY)}`);
+            await page
+              .getByRole("button", { name: "Collections for axum - Rust - Docs.rs" })
+              .click();
+            await expect(page.getByRole("checkbox", { name: "Rust reading" })).toBeChecked();
+          } else if (view === "saved-library") {
+            await page.goto("/saved");
+            await expect(page.getByText("Start with the routing chapter.")).toBeVisible();
+          } else if (view === "saved-places") {
+            await page.goto("/saved?kind=place&view=places");
+            await expect(page.locator(".leaflet-tile-loaded").first()).toBeVisible();
+          }
+          await capture(page, outDir, view, theme, vp.name);
+        }
       }
     }
   });

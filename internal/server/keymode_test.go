@@ -1104,6 +1104,9 @@ func TestKeyModeLegacyUpgradeReadbackThroughHTTP(t *testing.T) {
 	if _, err := legacy.CreateLens(ctx, store.OwnerID, api.LensInput{Name: "MigratedLens", Domains: []string{"docs.mig.example"}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := legacy.SaveItem(ctx, store.OwnerID, "saved.mig.example", api.SavedItem{Kind: api.SavedKindWeb, URL: "https://saved.mig.example/", Title: "MigratedSaved"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := legacy.CreateProviderInstance(ctx, store.ProviderInstance{
 		Type: "searxng", Name: "MigratedSearx", Config: json.RawMessage(`{"url":"http://127.0.0.1:19999"}`), Enabled: true,
 	}); err != nil {
@@ -1153,6 +1156,7 @@ func TestKeyModeLegacyUpgradeReadbackThroughHTTP(t *testing.T) {
 		"/api/domain-tags":  "migrated-tagged.org",
 		"/api/bangs/custom": "https://mig.example/?q={q}",
 		"/api/lenses":       "MigratedLens",
+		"/api/saved":        "MigratedSaved",
 		"/api/ai/status":    `"readPages":true`,
 	} {
 		rec := env.do("GET", path, nil, []*http.Cookie{pCookie}, nil)

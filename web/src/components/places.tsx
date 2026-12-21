@@ -9,6 +9,7 @@ import type { PlaceInfo, Result } from "../gen/api";
 import { isAndroid, useMapsTarget, type MapsTarget } from "../lib/device";
 import { linkProps } from "../lib/links";
 import { openingHours } from "../lib/opening-hours";
+import { SaveToggle } from "./save-toggle";
 
 export function HoursLine({
   place,
@@ -155,10 +156,13 @@ export function PlaceItem({
   compact = false,
   hours,
   nested = false,
+  saveable = true,
 }: {
   result: Result;
   newTab: boolean;
   compact?: boolean;
+  /** Offer the save toggle (off where the row is itself a saved item). */
+  saveable?: boolean;
   /** Under a section heading, so the title is one level lower. */
   nested?: boolean;
   /** Replaces the live open/closed line, e.g. with a chosen day's hours. */
@@ -168,6 +172,7 @@ export function PlaceItem({
   const place = result.place!;
   const Title = nested ? "h3" : "h2";
   const map = useContext(MapSelection);
+  const openDetails = map?.openDetails;
   const number = map ? map.pins.indexOf(result) + 1 : 0;
   const selected = map?.selectedId === result.id;
   return (
@@ -225,18 +230,21 @@ export function PlaceItem({
         result={result}
         newTab={newTab}
         extra={
-          map && (
-            <button
-              type="button"
-              data-details-trigger=""
-              className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg px-2 text-sm text-link hover:bg-hover focus-visible:outline-link"
-              aria-label={`Details for ${result.title}`}
-              aria-expanded={map.detailsId === result.id}
-              onClick={(event) => map.openDetails(result.id, event.currentTarget)}
-            >
-              Details
-            </button>
-          )
+          <>
+            {openDetails && (
+              <button
+                type="button"
+                data-details-trigger=""
+                className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg px-2 text-sm text-link hover:bg-hover focus-visible:outline-link"
+                aria-label={`Details for ${result.title}`}
+                aria-expanded={map?.detailsId === result.id}
+                onClick={(event) => openDetails(result.id, event.currentTarget)}
+              >
+                Details
+              </button>
+            )}
+            {saveable && <SaveToggle result={result} kind="place" />}
+          </>
         }
       />
     </article>

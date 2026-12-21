@@ -774,6 +774,7 @@ type legacySnapshot struct {
 	bangs         []legacyBang
 	lenses        []legacyLens
 	lensSeq       int64
+	saved         legacySaved
 	providers     []legacyProvider
 	providerUsage []ProviderUsageDelta
 	hasAI         bool
@@ -1147,6 +1148,13 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 		}
 	}
 
+	// 6b. Saved library (owner's bookmarks, collections and memberships).
+	saved, err := readLegacySaved(ctx, db, hasTable)
+	if err != nil {
+		return nil, err
+	}
+	snap.saved = saved
+
 	// 7. Provider instances.
 	if hasTable("provider_instances") {
 		hasUseMode := false
@@ -1408,6 +1416,11 @@ func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacy
 		}
 	}
 
+	if err := migrateLegacySaved(ctx, db, keyring, pid, snap.saved); err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	// Migrate provider instances preserving exact IDs, order, use_mode, config, and secrets.
 	for _, p := range snap.providers {
 		payload, err := json.Marshal(encProviderPayload{Name: p.Name, UseMode: p.UseMode, Config: p.Config, Secrets: p.Secrets})
@@ -1645,6 +1658,10 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 		if string(wDom) != string(gDom) {
 			return fmt.Errorf("lens %d domains mismatch after encryption", want.ID)
 		}
+	}
+
+	if err := validateLegacySaved(ctx, st, snap.saved); err != nil {
+		return err
 	}
 
 	gotProviders, err := st.ProviderInstances(ctx)

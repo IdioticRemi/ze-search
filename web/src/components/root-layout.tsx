@@ -7,6 +7,7 @@ import {
   usePendingRotatedKey,
 } from "../lib/auth";
 import { HistoryPurgeFailedNotice, RotatedKeyScreen } from "./auth-views";
+import { SavedNotices } from "./save-toggle";
 
 export function RootLayout() {
   const qc = useQueryClient();
@@ -35,6 +36,7 @@ export function RootLayout() {
     <>
       {!isManage && <HistoryPurgeFailedNotice />}
       <Outlet />
+      {!isManage && <SavedNotices />}
     </>
   );
 }

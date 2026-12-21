@@ -7,7 +7,7 @@ export const ALL_WIDTHS = [
 ] as const;
 export type WidthName = (typeof ALL_WIDTHS)[number]["name"];
 
-export type ViewGroup = "none" | "none-rules" | "none-ai" | "key" | "setup";
+export type ViewGroup = "none" | "none-rules" | "none-ai" | "none-saved" | "key" | "setup";
 
 export const VIEW_DEFS = [
   // Core default (preserves original `vp run shots <label>` 5-view matrix).
@@ -49,6 +49,12 @@ export const VIEW_DEFS = [
   // Seeded states (isolated stacks so mutations never bleed into other views).
   { name: "settings-rules-populated", group: "none-rules", core: false },
   { name: "ai-answer", group: "none-ai", core: false },
+
+  // Saved library (seeded by saving results through the UI).
+  { name: "saved-empty", group: "none", core: false },
+  { name: "results-saved", group: "none-saved", core: false },
+  { name: "saved-library", group: "none-saved", core: false },
+  { name: "saved-places", group: "none-saved", core: false },
 
   // Private profile / key mode views.
   { name: "sign-in", group: "key", core: false },

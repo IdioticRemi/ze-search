@@ -101,6 +101,12 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				slog.Error("load bangs", "err", err)
 			}
+			if text, ok := savedBangQuery(q, user); ok {
+				// `!saved` searches the library in the browser, never a provider.
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, savedLibraryURL(text), http.StatusFound)
+				return
+			}
 			if target, ok := s.bangs.Resolve(q, user); ok {
 				w.Header().Set("Cache-Control", "no-store")
 				http.Redirect(w, r, target, http.StatusFound)

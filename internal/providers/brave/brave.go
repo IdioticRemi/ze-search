@@ -416,9 +416,12 @@ func imageResult(item rawItem) (api.Result, bool) {
 	if u, err := url.Parse(original); err != nil || len(original) > 2048 || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		original = ""
 	}
+	// OriginalURL stays empty without a real original: the thumbnail is a
+	// Brave-hosted asset, not a destination to open or bookmark.
 	info := &api.ImageInfo{Thumbnail: thumb, Src: httpsURL(original), OriginalURL: original}
-	if info.OriginalURL == "" {
-		info.OriginalURL = thumb
+	identity := original
+	if identity == "" {
+		identity = thumb
 	}
 	if item.Properties.Width > 0 && item.Properties.Height > 0 {
 		info.Width, info.Height = item.Properties.Width, item.Properties.Height
@@ -429,7 +432,7 @@ func imageResult(item rawItem) (api.Result, bool) {
 	}
 	// Identity is the exact image URL, as for SearXNG: several images often
 	// share one page.
-	sum := sha256.Sum256([]byte(info.OriginalURL))
+	sum := sha256.Sum256([]byte(identity))
 	return api.Result{
 		ID:         "i" + hex.EncodeToString(sum[:8]),
 		Kind:       api.ResultKindImage,

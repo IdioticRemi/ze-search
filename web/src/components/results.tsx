@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, RotateCw } from "luc
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { Answer, Degraded, Infobox, Rates, Result } from "../gen/api";
 import { MetadataDetail, ResultMetadata } from "./result-metadata";
+import { SaveToggle } from "./save-toggle";
 import { formatPublished, highlight } from "../lib/format";
 import type { InstantAnswer, InstantContext } from "../lib/instant";
 import { convert, describeQuery, type CurrencyQuery } from "../lib/instant/currency";
@@ -67,14 +68,17 @@ export function ResultItem({
                   )
             }
             actions={
-              sources && (
-                <SourcesButton
-                  count={sources.count}
-                  expanded={showSources}
-                  controls={sourcesId}
-                  onToggle={() => setShowSources((v) => !v)}
-                />
-              )
+              <>
+                {sources && (
+                  <SourcesButton
+                    count={sources.count}
+                    expanded={showSources}
+                    controls={sourcesId}
+                    onToggle={() => setShowSources((v) => !v)}
+                  />
+                )}
+                <SaveToggle result={result} kind={news ? "news" : "web"} />
+              </>
             }
           />
         </div>

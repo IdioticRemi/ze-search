@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -152,10 +153,13 @@ afterEach(() => {
 async function mount(ui: ReactNode) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(ui));
+  // Place rows carry a save toggle, which reads the query cache.
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrap = (node: ReactNode) => <QueryClientProvider client={qc}>{node}</QueryClientProvider>;
+  await act(async () => root.render(wrap(ui)));
   return {
     host,
-    rerender: (next: ReactNode) => act(async () => root.render(next)),
+    rerender: (next: ReactNode) => act(async () => root.render(wrap(next))),
     unmount: () => act(async () => root.unmount()),
   };
 }

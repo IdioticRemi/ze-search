@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { SessionErrorScreen, SignInGate } from "../components/auth-views";
-import { Logo, SettingsLink } from "../components/chrome";
+import { Logo, SavedLink, SettingsLink } from "../components/chrome";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { useAuthSession } from "../lib/auth";
 import { historyOwnerFromSession } from "../lib/history";
@@ -43,6 +43,7 @@ export function HomePage() {
   return (
     <div key={session?.profileId ?? "none"} className="flex min-h-dvh flex-col">
       <header className="safe-area-x flex justify-end py-2 [--page-gutter:0.5rem] sm:py-3 sm:[--page-gutter:0.75rem]">
+        <SavedLink />
         <SettingsLink />
       </header>
       <main className="safe-area-x flex flex-1 flex-col items-center pt-[12dvh] pb-6 sm:pt-[18dvh] [@media(max-height:500px)]:pt-2">

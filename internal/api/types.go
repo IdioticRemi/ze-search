@@ -272,6 +272,144 @@ type LensInput struct {
 	Domains []string `json:"domains"`
 }
 
+// ---- saved library ----
+
+// SavedKind is what a saved item points at.
+type SavedKind string
+
+const (
+	SavedKindWeb   SavedKind = "web"
+	SavedKindNews  SavedKind = "news"
+	SavedKindImage SavedKind = "image"
+	SavedKindPlace SavedKind = "place"
+	SavedKindVideo SavedKind = "video"
+)
+
+// SavedImage keeps the original image address, never a signed proxy URL, so
+// an expired media signature can't break the bookmark.
+type SavedImage struct {
+	OriginalURL string `json:"originalUrl"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+}
+
+// SavedPlace is the durable part of a place result. Distances depend on the
+// home area at search time, so they are not kept.
+type SavedPlace struct {
+	Lat          float64 `json:"lat"`
+	Lon          float64 `json:"lon"`
+	Category     string  `json:"category,omitempty"`
+	Address      string  `json:"address,omitempty"`
+	OpeningHours string  `json:"openingHours,omitempty"`
+	Phone        string  `json:"phone,omitempty"`
+	Website      string  `json:"website,omitempty"`
+}
+
+type SavedVideo struct {
+	DurationSec int    `json:"durationSec,omitempty"`
+	Author      string `json:"author,omitempty"`
+}
+
+// SavedItem is a bookmark in the profile's library. It is never a copy of a
+// search response: no query, signed proxy URL or provider identity is kept.
+//
+// Limited is set when the result came from a provider whose terms forbid
+// keeping its content (such as Brave): only the address and what the owner
+// typed (title, notes, tags) are stored.
+type SavedItem struct {
+	ID        int64       `json:"id"`
+	Kind      SavedKind   `json:"kind"`
+	URL       string      `json:"url"`
+	Host      string      `json:"host"`
+	Title     string      `json:"title"`
+	Snippet   string      `json:"snippet,omitempty"`
+	Publisher string      `json:"publisher,omitempty"`
+	Published *time.Time  `json:"published,omitempty"`
+	Image     *SavedImage `json:"image,omitempty"`
+	Place     *SavedPlace `json:"place,omitempty"`
+	Video     *SavedVideo `json:"video,omitempty"`
+	Limited   bool        `json:"limited,omitempty"`
+	Notes     string      `json:"notes"`
+	Tags      []string    `json:"tags"`
+	// CollectionIDs lists the collections holding the item. Every item is in
+	// "All saved", which is not a collection.
+	CollectionIDs []int64   `json:"collectionIds"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+// SavedInput saves a search result. Saving the same address again returns
+// the existing item and only adds it to any new CollectionIDs.
+type SavedInput struct {
+	Kind      SavedKind   `json:"kind"`
+	URL       string      `json:"url"`
+	Title     string      `json:"title"`
+	Snippet   string      `json:"snippet,omitempty"`
+	Publisher string      `json:"publisher,omitempty"`
+	Published *time.Time  `json:"published,omitempty"`
+	Image     *SavedImage `json:"image,omitempty"`
+	Place     *SavedPlace `json:"place,omitempty"`
+	Video     *SavedVideo `json:"video,omitempty"`
+	// Sources decide whether the provider's content may be kept; they are
+	// not stored.
+	Sources       []Source `json:"sources"`
+	Notes         string   `json:"notes,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	CollectionIDs []int64  `json:"collectionIds,omitempty"`
+}
+
+// SavedUpdate edits what the owner controls. Omitted fields are unchanged.
+type SavedUpdate struct {
+	Title         *string   `json:"title,omitempty"`
+	Notes         *string   `json:"notes,omitempty"`
+	Tags          *[]string `json:"tags,omitempty"`
+	CollectionIDs *[]int64  `json:"collectionIds,omitempty"`
+	// AddCollectionIDs and RemoveCollectionIDs change single memberships
+	// without replacing others made meanwhile (another tab, a pending save).
+	// Applied after CollectionIDs.
+	AddCollectionIDs    []int64 `json:"addCollectionIds,omitempty"`
+	RemoveCollectionIDs []int64 `json:"removeCollectionIds,omitempty"`
+}
+
+type SavedCollection struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type SavedCollectionInput struct {
+	Name string `json:"name"`
+	// ItemID, on create, files that saved item in the new collection in the
+	// same transaction.
+	ItemID int64 `json:"itemId,omitempty"`
+}
+
+// SavedLibrary is the whole library, returned by GET /api/saved. Filtering
+// and library search happen in the browser and never reach a provider.
+type SavedLibrary struct {
+	Items       []SavedItem       `json:"items"`
+	Collections []SavedCollection `json:"collections"`
+}
+
+// SavedLookupRequest asks which of the visible results are saved. URLs are
+// the result's address (the original image address for images).
+type SavedLookupRequest struct {
+	URLs []string `json:"urls"`
+}
+
+// SavedRef is the saved state of one looked-up URL, echoed as submitted.
+type SavedRef struct {
+	URL           string  `json:"url"`
+	ID            int64   `json:"id"`
+	CollectionIDs []int64 `json:"collectionIds"`
+	// Annotated is set when removing the item would also delete notes or tags.
+	Annotated bool `json:"annotated"`
+}
+
+type SavedLookupResponse struct {
+	Saved []SavedRef `json:"saved"`
+}
+
 // DomainTags are the owner's tags for one domain. Dismissed tags suppress
 // the same tag from every bundled list for the domain and its subdomains.
 type DomainTags struct {

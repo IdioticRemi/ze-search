@@ -44,7 +44,7 @@ import {
   type HistoryOwner,
 } from "../lib/history";
 import { Select } from "../components/select";
-import { Logo, SettingsLink } from "../components/chrome";
+import { Logo, SavedLink, SettingsLink } from "../components/chrome";
 import {
   AnswerCard,
   AttributionNote,
@@ -718,7 +718,8 @@ function AuthenticatedSearchPage({
               historyOwner={historyOwner}
             />
           </div>
-          <div className="ml-auto">
+          <div className="ml-auto flex">
+            <SavedLink />
             <SettingsLink />
           </div>
         </div>

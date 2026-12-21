@@ -1,5 +1,6 @@
 import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
 import { RootLayout } from "./components/root-layout";
+import type { SavedKind } from "./gen/api";
 import { isSearchLanguage, type SearchLanguage } from "./lib/languages";
 import { parseOmitParam } from "./lib/omit";
 import { isVerticalId, supportsOmit, type VerticalId } from "./lib/verticals";
@@ -10,6 +11,7 @@ import { ClaimPage } from "./routes/claim";
 import { HomePage } from "./routes/home";
 import { ManagePage } from "./routes/manage";
 import { NotFound } from "./routes/not-found";
+import { SavedPage } from "./routes/saved";
 import { SearchPage } from "./routes/search";
 import { SettingsPage } from "./routes/settings";
 import { SetupPage } from "./routes/setup";
@@ -84,6 +86,36 @@ export const searchRoute = createRoute({
   component: SearchPage,
 });
 
+export type SavedRouteParams = {
+  /** Local library search text; never sent to a provider. */
+  q?: string;
+  /** Collection id; absent means All saved. */
+  c?: string;
+  tag?: string;
+  kind?: SavedKind;
+  view?: "places";
+};
+
+const SAVED_KINDS = new Set<string>(["web", "news", "image", "place", "video"]);
+
+const savedRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/saved",
+  validateSearch: (raw: Record<string, unknown>): SavedRouteParams => {
+    const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    const c = str(raw.c);
+    const kind = str(raw.kind);
+    return {
+      q: str(raw.q)?.slice(0, 200),
+      c: c && /^[1-9]\d{0,15}$/.test(c) ? c : undefined,
+      tag: str(raw.tag)?.slice(0, 40),
+      kind: kind && SAVED_KINDS.has(kind) ? (kind as SavedKind) : undefined,
+      view: raw.view === "places" ? "places" : undefined,
+    };
+  },
+  component: SavedPage,
+});
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
@@ -129,6 +161,7 @@ const setupRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   homeRoute,
   searchRoute,
+  savedRoute,
   settingsRoute,
   accessRoute,
   claimRoute,
