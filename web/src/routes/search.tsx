@@ -6,9 +6,21 @@ import { verticalsQuery } from "../lib/available-verticals";
 import { HomeAreaHint, PlaceItem } from "../components/places";
 import { MapResults } from "../components/map-results";
 import { OpenAtPicker, OpenAtPlaces } from "../components/open-at";
+import {
+  ActivePlaceFilters,
+  PlaceFilterEmpty,
+  PlaceFiltersPicker,
+} from "../components/place-filters";
 import { groupOpenAt, parseOpenAt } from "../lib/opening-hours";
 import { useAvailableVerticals, useMapAreaSearchSupported } from "../lib/available-verticals";
 import { formatMapBounds, normalizeViewportBounds, parseMapBounds } from "../lib/map-bounds";
+import {
+  filterPlaces,
+  parsePlaceCategory,
+  parseRadiusKm,
+  placeCategoryOptions,
+  type PlaceFilterState,
+} from "../lib/place-filters";
 import { useHiddenTabs } from "../lib/device";
 import { VERTICALS, supportsLens, supportsOmit, type VerticalId } from "../lib/verticals";
 import { LensEmpty, SearchAllSites } from "../components/lens-state";
@@ -19,7 +31,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Clock, Languages, Loader2, MapPin, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { MapBounds } from "../gen/api";
+import type { MapBounds, SearchResponse } from "../gen/api";
 import { AIAnswer } from "../components/ai-answer";
 import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { VideoResults } from "../components/videos";
@@ -331,6 +343,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   // Keep the displayed infobox and its disclosure stable during background refreshes.
   const hasData = !!data && !isPlaceholderData;
   const openAtTrigger = useRef<HTMLButtonElement>(null);
+  const filtersTrigger = useRef<HTMLButtonElement>(null);
   const [info, setInfo] = useState({
     key: decisionKey,
     loaded: hasData,
@@ -417,19 +430,125 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   }, [q, navigate]);
 
   const stale = isFetching && isPlaceholderData;
-  // Only regroups loaded places: openAt is never part of the API request or its cache key.
-  // Placeholder rows can be another vertical's, so never group them or offer the picker on them.
-  const openAt = useMemo(() => (maps ? parseOpenAt(params.openAt) : null), [maps, params.openAt]);
-  const openGroups = useMemo(
-    () => (openAt && hasData ? groupOpenAt(data.results, openAt) : null),
-    [openAt, hasData, data],
+  const placeActionsDisabled = isPlaceholderData;
+  const placeFilterState = useMemo<PlaceFilterState>(
+    () =>
+      maps
+        ? {
+            category: parsePlaceCategory(params.category),
+            radiusKm: parseRadiusKm(params.radiusKm),
+          }
+        : {},
+    [maps, params.category, params.radiusKm],
   );
+  // Track the last fresh Maps response and its active filters so delayed
+  // same-scope Maps → Maps loads keep the map, numbered rows, and outgoing
+  // visible set intact until the destination response arrives. Cross-vertical
+  // or scope-changed placeholders never render a stale map or filter stale rows.
+  const [lastMaps, setLastMaps] = useState<{
+    data: SearchResponse;
+    lens?: string;
+    lang?: SearchLanguage;
+    omit?: string;
+    openAtRaw?: string;
+    filterState: PlaceFilterState;
+  } | null>(null);
+  if (
+    maps &&
+    hasData &&
+    data &&
+    (lastMaps?.data !== data ||
+      lastMaps.lens !== lens ||
+      lastMaps.lang !== lang ||
+      lastMaps.omit !== omit ||
+      lastMaps.openAtRaw !== params.openAt ||
+      lastMaps.filterState.category !== placeFilterState.category ||
+      lastMaps.filterState.radiusKm !== placeFilterState.radiusKm)
+  ) {
+    setLastMaps({
+      data,
+      lens,
+      lang,
+      omit,
+      openAtRaw: params.openAt,
+      filterState: placeFilterState,
+    });
+  }
+  const isMapsPlaceholder =
+    maps &&
+    isPlaceholderData &&
+    !!data &&
+    lastMaps?.data === data &&
+    lastMaps.lens === lens &&
+    lastMaps.lang === lang &&
+    lastMaps.omit === omit;
+  const effectiveOpenAtRaw = isMapsPlaceholder ? lastMaps.openAtRaw : params.openAt;
+  const effectiveOpenAt = useMemo(
+    () => (maps ? parseOpenAt(effectiveOpenAtRaw) : null),
+    [maps, effectiveOpenAtRaw],
+  );
+  const effectiveFilterState = isMapsPlaceholder ? lastMaps.filterState : placeFilterState;
+  // Only filters/regroups loaded or same-scope Maps placeholder places: openAt,
+  // category and radiusKm are never part of the API request or cache key.
+  const isPlaceResults =
+    maps &&
+    (hasData || isMapsPlaceholder) &&
+    !!data &&
+    data.results.length > 0 &&
+    data.results.every((r) => r.kind === "place" && r.place);
+  const categoryOptions = useMemo(
+    () => (isPlaceResults ? placeCategoryOptions(data.results) : []),
+    [isPlaceResults, data],
+  );
+  const filteredPlaces = useMemo(
+    () => (isPlaceResults ? filterPlaces(data.results, effectiveFilterState) : null),
+    [isPlaceResults, data, effectiveFilterState],
+  );
+  const openGroups = useMemo(
+    () =>
+      effectiveOpenAt && filteredPlaces
+        ? groupOpenAt(filteredPlaces.visible, effectiveOpenAt)
+        : null,
+    [effectiveOpenAt, filteredPlaces],
+  );
+  const visiblePlaceCount = openGroups
+    ? openGroups.open.length + openGroups.unknown.length
+    : (filteredPlaces?.visible.length ?? 0);
   if (!q.trim()) return null;
-  const setOpenAt = (value: string | undefined) =>
+  const hasLocalFilter =
+    !!effectiveFilterState.category || effectiveFilterState.radiusKm !== undefined;
+  const setMapsParams = (patch: {
+    openAt?: string;
+    category?: string;
+    radiusKm?: PlaceFilterState["radiusKm"];
+  }) => {
+    if (placeActionsDisabled) return;
+    const next: Record<string, unknown> = {
+      ...params,
+      q,
+      type,
+      lang,
+      openAt: "openAt" in patch ? patch.openAt : params.openAt,
+      bbox: maps ? rawBbox : undefined,
+    };
+    const nextCategory = "category" in patch ? patch.category : placeFilterState.category;
+    const nextRadiusKm = "radiusKm" in patch ? patch.radiusKm : placeFilterState.radiusKm;
+    if (nextCategory) next.category = nextCategory;
+    else delete next.category;
+    if (nextRadiusKm) next.radiusKm = nextRadiusKm;
+    else delete next.radiusKm;
     void navigate({
       to: "/search",
-      search: { ...params, q, type, lang, openAt: value, bbox: maps ? rawBbox : undefined },
+      search: next as typeof params,
     });
+  };
+  const setOpenAt = (value: string | undefined) => setMapsParams({ openAt: value });
+  const setPlaceFilters = (next: PlaceFilterState) =>
+    setMapsParams({ category: next.category, radiusKm: next.radiusKm });
+  const clearPlaceFilter = (patch: Partial<PlaceFilterState> & { openAt?: undefined }) => {
+    filtersTrigger.current?.focus();
+    setMapsParams(patch);
+  };
   const clearArea = () => {
     setViewportState({ key: "", bounds: null, moved: false, warning: null });
     void navigate({ to: "/search", search: { ...params, q, type, lang, bbox: undefined } });
@@ -493,13 +612,9 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
   const mapFitKey = JSON.stringify([q, lang ?? "", Boolean(committedBounds)]);
   const areaActionCls =
     "inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-line bg-surface px-3 text-sm font-medium text-fg-soft hover:border-line-strong hover:bg-hover hover:text-fg pointer-coarse:min-h-11";
-  const mapsPlaceResults =
-    data !== undefined &&
-    data.results.length > 0 &&
-    data.results.every((r) => r.kind === "place" && r.place);
   const mapBaseKey = maps ? JSON.stringify([q, lang ?? ""]) : null;
   const keepPlaceholderMap = Boolean(
-    maps && isPlaceholderData && prevMapKey === mapBaseKey && !error,
+    maps && isPlaceholderData && (isMapsPlaceholder || prevMapKey === mapBaseKey) && !error,
   );
   const renderSingleMap = Boolean(
     maps &&
@@ -508,7 +623,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
     !areaUnsupported &&
     !apiInvalidBbox &&
     !(error && isSetupGap(error)) &&
-    (committedBounds !== null || mapsPlaceResults || keepPlaceholderMap),
+    (committedBounds !== null || isPlaceResults || keepPlaceholderMap),
   );
   if (renderSingleMap && prevMapKey !== mapBaseKey) {
     setPrevMapKey(mapBaseKey);
@@ -605,8 +720,26 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                 }
               />
             )}
-            {maps && (openAt || (hasData && !error && data.results.length > 0)) && (
-              <OpenAtPicker value={params.openAt} onChange={setOpenAt} triggerRef={openAtTrigger} />
+            {maps && (effectiveOpenAt || (isPlaceResults && !error)) && (
+              <OpenAtPicker
+                value={effectiveOpenAtRaw}
+                onChange={setOpenAt}
+                triggerRef={openAtTrigger}
+                disabled={placeActionsDisabled}
+              />
+            )}
+            {maps && (hasLocalFilter || (isPlaceResults && !error)) && (
+              <PlaceFiltersPicker
+                value={effectiveFilterState}
+                options={categoryOptions}
+                homeArea={prefsQ.data?.homeArea}
+                prefsLoaded={!!prefsQ.data}
+                withDistance={filteredPlaces?.withDistance ?? 0}
+                missingDistance={filteredPlaces?.missingDistance ?? 0}
+                onChange={setPlaceFilters}
+                triggerRef={filtersTrigger}
+                disabled={placeActionsDisabled}
+              />
             )}
             {hasBbox && (
               <button
@@ -633,21 +766,26 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                   "Language"
                 )
               }
-              onChange={(value) =>
+              onChange={(value) => {
+                const next: Record<string, unknown> = {
+                  ...(maps ? params : {}),
+                  q,
+                  time: vertical.time ? time : undefined,
+                  type,
+                  lens,
+                  lang: value === DEFAULT_LANGUAGE_VALUE ? undefined : value,
+                  omit,
+                  openAt: params.openAt,
+                };
+                if (placeFilterState.category) next.category = placeFilterState.category;
+                else delete next.category;
+                if (placeFilterState.radiusKm) next.radiusKm = placeFilterState.radiusKm;
+                else delete next.radiusKm;
                 void navigate({
                   to: "/search",
-                  search: {
-                    q,
-                    time: vertical.time ? time : undefined,
-                    type,
-                    lens,
-                    lang: value === DEFAULT_LANGUAGE_VALUE ? undefined : value,
-                    omit,
-                    openAt: params.openAt,
-                    bbox: maps ? rawBbox : undefined,
-                  },
-                })
-              }
+                  search: next as typeof params,
+                });
+              }}
               items={[
                 {
                   value: DEFAULT_LANGUAGE_VALUE,
@@ -738,6 +876,20 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
             </div>
           )}
 
+          {maps && filteredPlaces && hasLocalFilter && (
+            <ActivePlaceFilters
+              value={effectiveFilterState}
+              visibleCount={visiblePlaceCount}
+              totalCount={filteredPlaces.total}
+              homeArea={prefsQ.data?.homeArea}
+              withDistance={filteredPlaces.withDistance}
+              disabled={placeActionsDisabled}
+              onClearCategory={() => clearPlaceFilter({ category: undefined })}
+              onClearRadius={() => clearPlaceFilter({ radiusKm: undefined })}
+              onClearAll={() => clearPlaceFilter({ category: undefined, radiusKm: undefined })}
+            />
+          )}
+
           {images ? (
             <ImageResults
               onEditQuery={editQuery}
@@ -767,11 +919,15 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
               <p className="sr-only" role="status" aria-live="polite">
                 {isPending
                   ? "Searching…"
-                  : openGroups && data?.results.length
-                    ? `${openGroups.open.length} open, ${openGroups.unknown.length} with unknown hours, ${openGroups.closed} closed hidden`
-                    : data
-                      ? `${data.results.length} results`
-                      : ""}
+                  : filteredPlaces?.noMatches
+                    ? `No places match your filters (0 of ${filteredPlaces.total})`
+                    : openGroups && filteredPlaces
+                      ? `${hasLocalFilter ? `Showing ${visiblePlaceCount} of ${filteredPlaces.total} places. ` : ""}${openGroups.open.length} open, ${openGroups.unknown.length} with unknown hours, ${openGroups.closed} closed hidden`
+                      : filteredPlaces && hasLocalFilter
+                        ? `Showing ${filteredPlaces.visible.length} of ${filteredPlaces.total} places`
+                        : data
+                          ? `${data.results.length} results`
+                          : ""}
               </p>
 
               {instant && (
@@ -844,9 +1000,9 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
 
                 {renderSingleMap && (
                   <MapResults
-                    key={JSON.stringify([q, lang ?? ""])}
-                    results={mapsPlaceResults ? data.results : []}
-                    groups={mapsPlaceResults ? openGroups : null}
+                    key={JSON.stringify([data?.query ?? q, lang ?? ""])}
+                    results={filteredPlaces ? filteredPlaces.visible : []}
+                    groups={filteredPlaces ? openGroups : null}
                     committedBounds={committedBounds}
                     fitKey={mapFitKey}
                     isPlaceholder={isPlaceholderData}
@@ -869,7 +1025,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                           )}
                         </div>
                       )}
-                      {!data || (isPlaceholderData && !mapsPlaceResults) ? (
+                      {!data || (isPlaceholderData && !isPlaceResults) ? (
                         !error && <ResultSkeleton />
                       ) : data.results.length === 0 ? (
                         !error &&
@@ -912,13 +1068,31 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                             </div>
                           </div>
                         ))
-                      ) : mapsPlaceResults ? (
+                      ) : isPlaceResults && filteredPlaces ? (
                         <>
-                          {openGroups && openAt ? (
+                          {filteredPlaces.noMatches ? (
+                            <PlaceFilterEmpty
+                              value={effectiveFilterState}
+                              filtered={filteredPlaces}
+                              homeArea={prefsQ.data?.homeArea}
+                              hasOpenAt={!!effectiveOpenAt}
+                              disabled={placeActionsDisabled}
+                              onClearCategory={() => clearPlaceFilter({ category: undefined })}
+                              onClearRadius={() => clearPlaceFilter({ radiusKm: undefined })}
+                              onClearAll={() =>
+                                clearPlaceFilter({
+                                  category: undefined,
+                                  radiusKm: undefined,
+                                  openAt: undefined,
+                                })
+                              }
+                            />
+                          ) : openGroups && effectiveOpenAt ? (
                             <OpenAtPlaces
                               groups={openGroups}
-                              at={openAt}
+                              at={effectiveOpenAt}
                               newTab={prefs.openInNewTab}
+                              disabled={placeActionsDisabled}
                               onClear={() => {
                                 // The clear button unmounts; keep keyboard focus on the persistent trigger.
                                 openAtTrigger.current?.focus();
@@ -926,11 +1100,9 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                               }}
                             />
                           ) : (
-                            data.results.map((r) =>
-                              r.kind === "place" && r.place ? (
-                                <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
-                              ) : null,
-                            )
+                            filteredPlaces.visible.map((r) => (
+                              <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
+                            ))
                           )}
                           <DegradedNote items={data.degraded} />
                         </>
@@ -1095,7 +1267,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
       </div>
     </div>
   );
-  return videos ? (
+  return videos || maps ? (
     contents
   ) : (
     <SiteMenuProvider

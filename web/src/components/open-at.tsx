@@ -36,11 +36,13 @@ export function OpenAtPicker({
   value,
   onChange,
   triggerRef,
+  disabled = false,
 }: {
   value?: string;
   triggerRef?: Ref<HTMLButtonElement>;
   /** Called on Apply with the new value, or on Clear with undefined. */
   onChange: (value: string | undefined) => void;
+  disabled?: boolean;
 }) {
   const at = parseOpenAt(value);
   const [thisYear] = useState(() => new Date().getFullYear());
@@ -52,17 +54,21 @@ export function OpenAtPicker({
     setApplied(value);
     setOpen(false);
   }
+  if (disabled && open) {
+    setOpen(false);
+  }
   const dateId = useId();
   const next = `${draft.date}T${draft.hour}:${draft.minute}`;
   const valid = parseOpenAt(next) !== null;
   const commit = (v: string | undefined) => {
     setOpen(false);
-    if (v !== value) onChange(v);
+    if (!disabled && v !== value) onChange(v);
   };
   return (
     <Popover.Root
       open={open}
       onOpenChange={(nextOpen) => {
+        if (nextOpen && disabled) return;
         // Every opening starts from the applied selection, so dismissing discards edits.
         if (nextOpen) setDraft(split(value ?? deviceNow()));
         setOpen(nextOpen);
@@ -70,8 +76,9 @@ export function OpenAtPicker({
     >
       <Popover.Trigger
         ref={triggerRef}
+        disabled={disabled}
         className={[
-          "inline-flex h-9 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-sm select-none pointer-coarse:min-h-11",
+          "inline-flex h-9 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-sm select-none disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11",
           "hover:border-line-strong data-popup-open:border-line-strong",
           at
             ? "border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
@@ -165,12 +172,13 @@ export function OpenAtPicker({
 const hiddenText = (closed: number) =>
   `${closed} closed ${closed === 1 ? "place" : "places"} hidden.`;
 
-function ClearFilter({ onClear }: { onClear: () => void }) {
+function ClearFilter({ onClear, disabled = false }: { onClear: () => void; disabled?: boolean }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClear}
-      className="inline-flex items-center text-sm text-link hover:underline focus-visible:underline pointer-coarse:min-h-11"
+      className="inline-flex items-center text-sm text-link hover:underline focus-visible:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline pointer-coarse:min-h-11"
     >
       Clear time filter
     </button>
@@ -212,11 +220,13 @@ export function OpenAtPlaces({
   at,
   newTab,
   onClear,
+  disabled = false,
 }: {
   groups: OpenAtGroups;
   at: OpenAt;
   newTab: boolean;
   onClear: () => void;
+  disabled?: boolean;
 }) {
   const { open, unknown, closed } = groups;
   if (!open.length && !unknown.length)
@@ -225,7 +235,7 @@ export function OpenAtPlaces({
         <p>No listed places are open at this time</p>
         <p className="mt-2 flex flex-wrap items-center gap-x-2 text-sm text-muted">
           {hiddenText(closed)}
-          <ClearFilter onClear={onClear} />
+          <ClearFilter onClear={onClear} disabled={disabled} />
         </p>
       </div>
     );
@@ -246,7 +256,7 @@ export function OpenAtPlaces({
       {closed > 0 && (
         <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
           {hiddenText(closed)}
-          <ClearFilter onClear={onClear} />
+          <ClearFilter onClear={onClear} disabled={disabled} />
         </p>
       )}
     </>

@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
-import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -49,9 +54,12 @@ const mocks = vi.hoisted(() => ({
     lang?: SearchLanguage;
     omit?: string;
     openAt?: string;
+    category?: string;
+    radiusKm?: number;
   },
   navigate: vi.fn(),
   searchBoxFocus: vi.fn(),
+  lastMapResults: null as SearchResponse["results"] | null,
   historyState: {} as {
     zeVideoLimit?: { key: string; count: number };
     zeProfile?: string;
@@ -92,7 +100,12 @@ vi.mock("@tanstack/react-router", () => ({
   ),
 }));
 // Leaflet needs a real layout and ResizeObserver. The Maps journey covers it in Chromium.
-vi.mock("../components/place-map", () => ({ default: () => null }));
+vi.mock("../components/place-map", () => ({
+  default: ({ results }: { results: SearchResponse["results"] }) => {
+    mocks.lastMapResults = results;
+    return null;
+  },
+}));
 vi.mock("../components/search-box", () => ({
   SearchBox: ({ ref }: { ref?: React.Ref<{ focus: () => void; insertBang: () => void }> }) => {
     if (ref && typeof ref === "object" && "current" in ref) {
@@ -166,6 +179,7 @@ beforeEach(() => {
   mocks.params = { q: "A question?", ai: undefined };
   mocks.navigate.mockClear();
   mocks.searchBoxFocus.mockClear();
+  mocks.lastMapResults = null;
   vi.mocked(fetchSearch).mockReset();
   vi.mocked(getAuthSession)
     .mockReset()
@@ -2204,6 +2218,295 @@ test.each([
   expect(container.textContent).toContain(text);
   expect(container.textContent).not.toContain("No listed places are open");
   expect(container.textContent).toContain("Open Mon 16 Nov");
+});
+
+test("Maps local category and radius filters compose with Open at without extra requests or cache mutation", async () => {
+  const q = "places ghent";
+  const mkPlace = (
+    id: string,
+    category: string | undefined,
+    distanceM: number | undefined,
+    openingHours?: string,
+  ) => ({
+    ...placeResponse.results[0],
+    id,
+    title: id,
+    place: { lat: 51.05, lon: 3.72, address: "Main Street 9", category, distanceM, openingHours },
+  });
+  const response: SearchResponse = {
+    ...placeResponse,
+    query: q,
+    results: [
+      mkPlace("Origin Bakery", "Bakery", 0, "Mo-Fr 08:00-20:00"),
+      mkPlace("Boundary Bakery", "bakery", 1000, "Mo-Fr 08:00-12:00"),
+      mkPlace("Far Bakery", "bakery", 1001, "Mo-Fr 08:00-20:00"),
+      mkPlace("Unknown Dist Bakery", "bakery", undefined, "Mo-Fr 08:00-20:00"),
+      mkPlace("Close Cafe", "cafe", 400, "Mo-Fr 08:00-20:00"),
+      mkPlace("No Category", undefined, 200, "Mo-Fr 08:00-20:00"),
+    ],
+  };
+  const snapshot = structuredClone(response);
+
+  qc.setQueryData(prefsQuery.queryKey, {
+    ...DEFAULT_PREFS,
+    homeArea: { label: "Ghent", lat: 51.05, lon: 3.72 },
+  });
+  qc.setQueryData(searchQuery({ q, type: "maps" }).queryKey, response);
+
+  // Unfiltered: unknown category and missing distance remain visible.
+  mocks.params = { q, type: "maps" };
+  await render();
+  expect(names(container.querySelectorAll("[data-result-link]"))).toEqual(
+    response.results.map((r) => r.title),
+  );
+  expect(container.textContent).toContain("Filters");
+
+  // Combined category + radius + Open at: Bakery within 1 km at Monday 15:00.
+  mocks.params = {
+    q,
+    type: "maps",
+    category: "Bakery",
+    radiusKm: 1,
+    openAt: "2026-11-16T15:00",
+  };
+  await render();
+  expect(container.textContent).toContain("Showing 1 of 6 places");
+  expect(container.textContent).toContain("Within 1 km of Ghent");
+  expect(names(sectionRows("Open at 15:00"))).toEqual(["Origin Bakery"]);
+  expect(container.textContent).toContain("1 closed place hidden.");
+
+  // Clear category chip keeps radiusKm and openAt, and returns focus to Filters trigger.
+  const rmCategory = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Remove category filter: Bakery"]',
+  )!;
+  await act(async () => rmCategory.click());
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Filters, 2 active");
+  expect(mocks.navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: { q, type: "maps", lang: undefined, openAt: "2026-11-16T15:00", radiusKm: 1 },
+  });
+
+  // No-match state distinguishes itself from empty provider results.
+  mocks.params = { q, type: "maps", category: "pharmacy", radiusKm: 1 };
+  await render();
+  expect(container.textContent).toContain("No places match your filters");
+  expect(container.textContent).not.toContain("No places found");
+
+  // Original cached response is completely untouched and no extra request fired.
+  expect(qc.getQueryData(searchQuery({ q, type: "maps" }).queryKey)).toEqual(snapshot);
+  expect(fetchSearch).not.toHaveBeenCalled();
+});
+
+test("delayed Maps → Maps retains map instance, selection, and outgoing filters while gating actions (including offline paused)", async () => {
+  const firstQ = "bakery ghent";
+  const secondQ = "cafe ghent";
+  const mkPlace = (id: string, title: string, category: string, distanceM: number) => ({
+    ...placeResponse.results[0],
+    id,
+    title,
+    place: {
+      lat: 51.05,
+      lon: 3.72,
+      address: "Main Street 9",
+      category,
+      distanceM,
+      openingHours: "Mo-Fr 08:00-20:00",
+    },
+  });
+  const firstResp: SearchResponse = {
+    ...placeResponse,
+    query: firstQ,
+    results: [
+      mkPlace("c0", "Front Cafe", "cafe", 200),
+      mkPlace("b1", "Alpha Bakery", "bakery", 300),
+      mkPlace("b2", "Beta Bakery", "bakery", 700),
+    ],
+  };
+  const secondResp: SearchResponse = {
+    ...placeResponse,
+    query: secondQ,
+    results: [mkPlace("c1", "Corner Cafe", "cafe", 250)],
+  };
+
+  mocks.params = { q: firstQ, type: "maps", category: "bakery", openAt: "2026-11-16T15:00" };
+  qc.setQueryData(searchQuery({ q: firstQ, type: "maps" }).queryKey, firstResp);
+  await render();
+
+  const initialMap = container.querySelector('[aria-label="Map of results"]');
+  const initialMapResults = mocks.lastMapResults;
+  expect(initialMap).not.toBeNull();
+  expect(initialMapResults).not.toBeNull();
+  expect(names(container.querySelectorAll("[data-result-link]"))).toEqual([
+    "Alpha Bakery",
+    "Beta Bakery",
+  ]);
+  const alphaPinBtn = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Show Alpha Bakery on map"]',
+  )!;
+  expect(alphaPinBtn.textContent?.trim()).toBe("1");
+  Element.prototype.scrollIntoView = vi.fn();
+  await act(async () => alphaPinBtn.click());
+  expect(alphaPinBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(
+    container.querySelector('[aria-label="Filters, 1 active"]')?.hasAttribute("disabled"),
+  ).toBe(false);
+
+  let finishSecond!: (resp: SearchResponse) => void;
+  vi.mocked(fetchSearch).mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishSecond = resolve;
+      }),
+  );
+
+  // Destination clears category and openAt (simulating a new search): outgoing
+  // Bakery filter, Open at grouping, numbering, selection, map DOM node, AND
+  // the pins array reference passed to PlaceMap must stay intact so Leaflet
+  // does not tear down and reset the viewport.
+  mocks.params = { q: secondQ, type: "maps" };
+  await render();
+
+  expect(container.querySelector("main")?.className).toContain("opacity-50");
+  expect(container.querySelector('[aria-label="Map of results"]')).toBe(initialMap);
+  expect(mocks.lastMapResults).toBe(initialMapResults);
+  expect(names(container.querySelectorAll("[data-result-link]"))).toEqual([
+    "Alpha Bakery",
+    "Beta Bakery",
+  ]);
+  expect(
+    container.querySelector('[aria-label="Show Alpha Bakery on map"]')?.textContent?.trim(),
+  ).toBe("1");
+  expect(
+    container
+      .querySelector('[aria-label="Show Alpha Bakery on map"]')
+      ?.getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    container.querySelector('[aria-label="Filters, 1 active"]')?.hasAttribute("disabled"),
+  ).toBe(true);
+  expect(
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent?.startsWith("Open Mon 16 Nov"))
+      ?.hasAttribute("disabled"),
+  ).toBe(true);
+  expect(
+    container
+      .querySelector('[aria-label="Remove category filter: Bakery"]')
+      ?.hasAttribute("disabled"),
+  ).toBe(true);
+  expect(
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === "Clear filters")
+      ?.hasAttribute("disabled"),
+  ).toBe(true);
+
+  await act(async () => finishSecond(secondResp));
+  expect(container.querySelector("main")?.className).not.toContain("opacity-50");
+  expect(names(container.querySelectorAll("[data-result-link]"))).toEqual(["Corner Cafe"]);
+  expect(container.querySelector('[aria-label="Filters"]')?.hasAttribute("disabled")).toBe(false);
+
+  // Paused offline fetch (isPlaceholderData true, isFetching false) must still gate actions.
+  await act(async () => onlineManager.setOnline(false));
+  try {
+    mocks.params = { q: "offline query", type: "maps" };
+    await render();
+    expect(container.querySelector('[aria-label="Filters"]')?.hasAttribute("disabled")).toBe(true);
+    expect(
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.startsWith("Open at"))
+        ?.hasAttribute("disabled"),
+    ).toBe(true);
+  } finally {
+    await act(async () => onlineManager.setOnline(true));
+  }
+});
+
+test("Maps scope change and Web → Maps with a place row never show a stale map", async () => {
+  const q = "bakery ghent";
+  mocks.params = { q, type: "maps", lang: "en" };
+  qc.setQueryData(searchQuery({ q, type: "maps", lang: "en" }).queryKey, placeResponse);
+  await render();
+  expect(container.querySelector('[aria-label="Map of results"]')).not.toBeNull();
+
+  // Changing language changes scope: no stale map while the new scope loads.
+  vi.mocked(fetchSearch).mockReturnValue(new Promise(() => {}));
+  mocks.params = { q, type: "maps", lang: "fr" };
+  await render();
+  expect(container.querySelector('[aria-label="Map of results"]')).toBeNull();
+  expect(container.querySelectorAll("[data-place]")).toHaveLength(0);
+
+  // Switching from Web (even if Web returned a place row) to Maps never renders a stale map.
+  mocks.params = { q };
+  qc.setQueryData(searchQuery({ q }).queryKey, placeResponse);
+  await render();
+  expect(container.querySelector('[aria-label="Map of results"]')).toBeNull();
+  mocks.params = { q, type: "maps", category: "bakery", radiusKm: 5 };
+  await render();
+  expect(container.querySelector('[aria-label="Map of results"]')).toBeNull();
+  expect(container.querySelectorAll("[data-place]")).toHaveLength(0);
+  expect(container.textContent).not.toContain("No places match your filters");
+  expect(container.textContent).not.toContain("Showing ");
+  expect(container.textContent).toContain("Filters (2)");
+});
+
+test("Maps filter updates preserve unrelated Maps params such as bbox and openAt", async () => {
+  const q = "bakery ghent";
+  const bbox = "3.7,51.03,3.75,51.06";
+  const resp: SearchResponse = {
+    ...placeResponse,
+    query: q,
+    results: [
+      {
+        ...placeResponse.results[0],
+        id: "b1",
+        title: "Alpha Bakery",
+        place: { lat: 51.05, lon: 3.72, category: "bakery", distanceM: 300 },
+      },
+    ],
+  };
+  mocks.params = {
+    q,
+    type: "maps",
+    openAt: "2026-11-16T15:00",
+    category: "bakery",
+    radiusKm: 1,
+    bbox,
+  } as typeof mocks.params;
+  qc.setQueryData(searchQuery({ q, type: "maps", bbox }).queryKey, resp);
+  await render();
+
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Remove category filter: Bakery"]')!
+      .click(),
+  );
+  expect(mocks.navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: {
+      q,
+      type: "maps",
+      lang: undefined,
+      openAt: "2026-11-16T15:00",
+      radiusKm: 1,
+      bbox,
+    },
+  });
+
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === "Clear filters")!
+      .click(),
+  );
+  expect(mocks.navigate).toHaveBeenLastCalledWith({
+    to: "/search",
+    search: {
+      q,
+      type: "maps",
+      lang: undefined,
+      openAt: "2026-11-16T15:00",
+      bbox,
+    },
+  });
 });
 
 test.each([1, 3])("distance metadata appears in the %s-place card", async (count) => {

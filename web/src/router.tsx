@@ -4,6 +4,7 @@ import { isSearchLanguage, type SearchLanguage } from "./lib/languages";
 import { parseOmitParam } from "./lib/omit";
 import { isVerticalId, supportsOmit, type VerticalId } from "./lib/verticals";
 import { parseOpenAt } from "./lib/opening-hours";
+import { parsePlaceCategory, parseRadiusKm, type RadiusKm } from "./lib/place-filters";
 import { AccessPage } from "./routes/access";
 import { ClaimPage } from "./routes/claim";
 import { HomePage } from "./routes/home";
@@ -41,6 +42,10 @@ export type SearchRouteParams = {
   openAt?: string;
   /** Maps only: canonical `west,south,east,north` viewport bounds for bounded area search. */
   bbox?: string;
+  /** Maps only: normalized place category filter. Never in the provider query or cache key. */
+  category?: string;
+  /** Maps only: max distance in km from configured home area. Never in the provider query or cache key. */
+  radiusKm?: RadiusKm;
 };
 
 const TIME_RANGES = new Set(["day", "week", "month", "year"]);
@@ -72,6 +77,8 @@ export const searchRoute = createRoute({
             ? raw.bbox
             : "__invalid__"
           : undefined,
+      category: raw.type === "maps" ? parsePlaceCategory(raw.category) : undefined,
+      radiusKm: raw.type === "maps" ? parseRadiusKm(raw.radiusKm) : undefined,
     };
   },
   component: SearchPage,
