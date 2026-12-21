@@ -112,7 +112,19 @@ func (s *Server) handleAlertsSummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sum)
 }
 
+// hasBangWord matches the client's bang detection: any "!x" word redirects
+// a search, so such a query can't be watched.
+func hasBangWord(q string) bool {
+	for _, w := range strings.Fields(q) {
+		if len(w) > 1 && w[0] == '!' {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) decorateWatch(wt api.Watch) api.Watch {
+	wt.Due = !wt.Paused && wt.NextCheckAt != nil && !wt.NextCheckAt.After(time.Now())
 	if wt.Paused || wt.LastCheckedAt == nil || s.alerts.cooldown <= 0 {
 		return wt
 	}
@@ -171,7 +183,7 @@ func (s *Server) handleCreateWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := store.NormalizeWatchQuery(in.Query)
-	if q == "" || len(q) > maxQueryLen || !utf8.ValidString(q) || strings.HasPrefix(q, "!") {
+	if q == "" || len(q) > maxQueryLen || !utf8.ValidString(q) || hasBangWord(q) {
 		writeError(w, http.StatusBadRequest, "invalid_query", "enter a search to watch (bangs can't be watched)")
 		return
 	}
@@ -180,8 +192,24 @@ func (s *Server) handleCreateWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, av := range s.alertsStatus().Verticals {
-		if av.Vertical == in.Vertical && !av.Available {
+		if av.Vertical != in.Vertical {
+			continue
+		}
+		if !av.Available {
 			writeError(w, http.StatusConflict, av.Reason, "watches can't run on this tab right now")
+			return
+		}
+		// The user confirmed a specific provider list; never send the query
+		// to a different set than the one they saw.
+		shown := slices.Clone(in.Providers)
+		slices.Sort(shown)
+		current := make([]string, 0, len(av.Providers))
+		for _, p := range av.Providers {
+			current = append(current, p.Type)
+		}
+		slices.Sort(current)
+		if !slices.Equal(slices.Compact(shown), current) {
+			writeError(w, http.StatusConflict, "providers_changed", "the providers for this tab changed; review them and confirm again")
 			return
 		}
 	}
@@ -277,7 +305,16 @@ func (s *Server) handleListAlertItems(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(v, store.MaxWatchItems)
 	}
-	out, err := s.store.AlertItems(r.Context(), s.userID(r), wid, qs.Get("unread") == "1", limit)
+	var before int64
+	if raw := qs.Get("before"); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_before", "invalid cursor")
+			return
+		}
+		before = v
+	}
+	out, err := s.store.AlertItems(r.Context(), s.userID(r), wid, qs.Get("unread") == "1", before, limit)
 	if err != nil {
 		slog.Error("list alert items", "reason", "store_error")
 		writeError(w, http.StatusInternalServerError, "internal", "could not load alerts")

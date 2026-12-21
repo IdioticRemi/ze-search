@@ -1101,6 +1101,10 @@ export interface Watch {
    * CheckAvailableAt is when "Check now" is allowed again (omitted when it is).
    */
   checkAvailableAt?: string /* RFC3339 */;
+  /**
+   * Due reports (by the server clock) that a check is queued or running.
+   */
+  due?: boolean;
   unread: number /* int */;
   items: number /* int */;
   createdAt: string /* RFC3339 */;
@@ -1113,6 +1117,11 @@ export interface WatchInput {
   query: string;
   vertical: Vertical;
   confirm: boolean;
+  /**
+   * Providers are the provider types the confirmation showed. Creation is
+   * refused (providers_changed) when the eligible set differs by then.
+   */
+  providers: string[];
 }
 /**
  * WatchPatch pauses or resumes a watch.
@@ -1191,6 +1200,10 @@ export interface AlertItem {
 export interface AlertItemsResponse {
   items: AlertItem[];
   unread: number /* int */;
+  /**
+   * More reports older items beyond this page (request them with before=<last item id>).
+   */
+  more?: boolean;
 }
 /**
  * AlertReadInput marks items read: explicit IDs, or every item (optionally of one watch).

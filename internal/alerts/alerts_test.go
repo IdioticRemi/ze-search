@@ -33,12 +33,12 @@ func init() {
 
 // fakeProvider answers from an in-memory URL list. It never touches the network.
 type fakeProvider struct {
-	mu       sync.Mutex
-	urls     []string
-	err      error
-	degraded bool
-	calls    int
-	queries  []string
+	mu      sync.Mutex
+	urls    []string
+	err     error
+	down    []string // upstream engines reported unresponsive
+	calls   int
+	queries []string
 	// gate, when set, blocks Search until it is closed (or ctx ends);
 	// entered is signalled as soon as a call is waiting.
 	gate    chan struct{}
@@ -51,13 +51,19 @@ func (f *fakeProvider) Verticals() []provider.Vertical {
 
 func (f *fakeProvider) set(urls ...string) {
 	f.mu.Lock()
-	f.urls, f.err, f.degraded = urls, nil, false
+	f.urls, f.err, f.down = urls, nil, nil
 	f.mu.Unlock()
 }
 
 func (f *fakeProvider) fail(err error) {
 	f.mu.Lock()
 	f.err = err
+	f.mu.Unlock()
+}
+
+func (f *fakeProvider) setDown(engines ...string) {
+	f.mu.Lock()
+	f.down = engines
 	f.mu.Unlock()
 }
 
@@ -72,7 +78,7 @@ func (f *fakeProvider) Search(ctx context.Context, q provider.Query) (*provider.
 	f.calls++
 	f.queries = append(f.queries, q.Text)
 	gate, entered := f.gate, f.entered
-	urls, err, degraded := append([]string(nil), f.urls...), f.err, f.degraded
+	urls, err, down := append([]string(nil), f.urls...), f.err, f.down
 	f.mu.Unlock()
 	if gate != nil {
 		if entered != nil {
@@ -104,8 +110,8 @@ func (f *fakeProvider) Search(ctx context.Context, q provider.Query) (*provider.
 		}
 		resp.Results = append(resp.Results, api.Result{ID: n.ID, Kind: api.ResultKindWeb, Title: "Title " + n.Host, URL: n.URL, Host: n.Host, DisplayURL: n.Display, Snippet: "snippet", Sources: sources})
 	}
-	if degraded {
-		resp.Degraded = []api.Degraded{{Provider: "x", Engine: "engine"}}
+	for _, e := range down {
+		resp.Degraded = append(resp.Degraded, api.Degraded{Provider: "searxng", Engine: e})
 	}
 	return resp, nil
 }
@@ -189,7 +195,7 @@ func (e *env) run(t *testing.T) int {
 
 func (e *env) items(t *testing.T, userID int64) []api.AlertItem {
 	t.Helper()
-	got, err := e.st.AlertItems(context.Background(), userID, 0, false, 100)
+	got, err := e.st.AlertItems(context.Background(), userID, 0, false, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +259,25 @@ func TestBaselineThenOneNewItemThenRepeat(t *testing.T) {
 	}
 	if sum, _ := e.st.AlertsSummary(ctx, store.OwnerID); sum.Unread != 0 {
 		t.Fatalf("after mark read: %+v", sum)
+	}
+}
+
+func TestInboxPagesThroughOlderItems(t *testing.T) {
+	p := &fakeProvider{}
+	e := newEnv(t, free(1, p))
+	e.watch(t, store.OwnerID, "pages")
+	e.run(t)
+	e.clock.Advance(Interval)
+	p.set("https://a.example/1", "https://a.example/2", "https://a.example/3")
+	e.run(t)
+	ctx := context.Background()
+	page, err := e.st.AlertItems(ctx, store.OwnerID, 0, false, 0, 2)
+	if err != nil || len(page.Items) != 2 || !page.More {
+		t.Fatalf("first page: %+v %v", page, err)
+	}
+	rest, err := e.st.AlertItems(ctx, store.OwnerID, 0, false, page.Items[1].ID, 2)
+	if err != nil || len(rest.Items) != 1 || rest.More || rest.Items[0].ID >= page.Items[1].ID {
+		t.Fatalf("older page: %+v %v", rest, err)
 	}
 }
 
@@ -335,7 +360,7 @@ func TestPartialFailureKeepsBaselineAndRecoveryDoesNotFlood(t *testing.T) {
 func TestDegradedEngineRecoveryDoesNotFlood(t *testing.T) {
 	p := &fakeProvider{}
 	p.set("https://a.example/1 @google", "https://a.example/2 @google")
-	p.degraded = true // brave is unresponsive
+	p.setDown("brave")
 	e := newEnv(t, free(1, p))
 	w := e.watch(t, store.OwnerID, "engines")
 	e.run(t)
@@ -363,15 +388,109 @@ func TestDegradedEngineRecoveryDoesNotFlood(t *testing.T) {
 	// A degraded answer (Brave down again) never removes what was seen.
 	e.clock.Advance(Interval)
 	p.set("https://a.example/1 @google")
-	p.mu.Lock()
-	p.degraded = true
-	p.mu.Unlock()
+	p.setDown("brave")
 	e.run(t)
 	e.clock.Advance(Interval)
 	p.set("https://a.example/1 @google @brave", "https://b.example/x @brave", "https://b.example/z @brave")
 	e.run(t)
 	if got := e.items(t, store.OwnerID); len(got) != 2 {
 		t.Fatalf("degraded poll cleared the baseline: %d items", len(got))
+	}
+}
+
+// A query with no results yet is the classic alert: the empty first answer is
+// the baseline, so the first links that appear later are filed.
+func TestEmptyBaselineFilesFirstLinks(t *testing.T) {
+	p := &fakeProvider{}
+	e := newEnv(t, free(1, p))
+	e.watch(t, store.OwnerID, "not yet announced")
+	e.run(t)
+	e.clock.Advance(Interval)
+	p.set("https://a.example/first @google")
+	e.run(t)
+	if got := e.items(t, store.OwnerID); len(got) != 1 || got[0].URL != "https://a.example/first" {
+		t.Fatalf("first links after an empty baseline: %+v", got)
+	}
+}
+
+// SearXNG answers 200 with no results when every engine is down: that is a
+// failed poll (backoff, nothing baselined or reset), not "no results".
+func TestFullyDegradedEmptyAnswerIsAFailure(t *testing.T) {
+	p := &fakeProvider{}
+	p.set("https://a.example/1 @google")
+	e := newEnv(t, free(1, p))
+	w := e.watch(t, store.OwnerID, "captcha")
+	e.run(t)
+
+	e.clock.Advance(Interval)
+	p.set()
+	p.setDown("google", "brave")
+	e.run(t)
+	if wt := e.get(t, store.OwnerID, w.ID); wt.Status != api.WatchStatusFailed || wt.NextCheckAt.Sub(e.clock.Now()) != 15*time.Minute {
+		t.Fatalf("all engines down: status=%s next=%v", wt.Status, wt.NextCheckAt)
+	}
+
+	e.clock.Advance(15 * time.Minute)
+	p.set("https://a.example/1 @google", "https://a.example/2 @google")
+	e.run(t)
+	if got := e.items(t, store.OwnerID); len(got) != 1 || got[0].URL != "https://a.example/2" {
+		t.Fatalf("after recovery: %+v", got)
+	}
+}
+
+// A provider coming back must not hide a new link that an already baselined
+// provider returns too.
+func TestRecoveringProviderDoesNotHideSharedNewLink(t *testing.T) {
+	a, b := &fakeProvider{}, &fakeProvider{}
+	a.fail(provider.ErrUnavailable)
+	b.set("https://b.example/1")
+	e := newEnv(t, free(1, a), free(2, b))
+	e.watch(t, store.OwnerID, "shared")
+	e.run(t)
+
+	e.clock.Advance(Interval)
+	a.set("https://a.example/old", "https://shared.example/new")
+	b.set("https://b.example/1", "https://shared.example/new")
+	e.run(t)
+	if got := e.items(t, store.OwnerID); len(got) != 1 || got[0].URL != "https://shared.example/new" {
+		t.Fatalf("shared new link: %+v", got)
+	}
+}
+
+// Due watches are loaded in batches; each one is rechecked right before its
+// poll, so deleting a watch or turning its tab off while an earlier watch is
+// being polled keeps its query from being sent.
+func TestStaleBatchIsRecheckedBeforeEachPoll(t *testing.T) {
+	p := &fakeProvider{}
+	p.set("https://a.example/1")
+	e := newEnv(t, free(1, p))
+	ctx := context.Background()
+	e.watch(t, store.OwnerID, "first")
+	second := e.watch(t, store.OwnerID, "second")
+	if _, err := e.st.CreateWatch(ctx, store.OwnerID, store.WatchDef{Query: "third", Vertical: api.VerticalNews}); err != nil {
+		t.Fatal(err)
+	}
+	e.w.PerProfile = 3
+	p.mu.Lock()
+	p.gate, p.entered = make(chan struct{}), make(chan struct{}, 1)
+	p.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { _, err := e.w.RunOnce(ctx); done <- err }()
+	<-p.entered
+	if err := e.st.DeleteWatch(ctx, store.OwnerID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.SetDisabledVerticals(ctx, []api.Vertical{api.VerticalNews}); err != nil {
+		t.Fatal(err)
+	}
+	close(p.gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.queries) != 1 || p.queries[0] != "first" {
+		t.Fatalf("queries sent = %q", p.queries)
 	}
 }
 
@@ -650,8 +769,9 @@ func TestDisabledTabMakesWatchUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.run(t)
-	if p.callCount() != 0 || e.get(t, store.OwnerID, w.ID).Status != api.WatchStatusUnavailable {
-		t.Fatalf("disabled tab polled: calls=%d", p.callCount())
+	// Nothing was searched, so "last checked" (and the Check now cooldown) is untouched.
+	if wt := e.get(t, store.OwnerID, w.ID); p.callCount() != 0 || wt.Status != api.WatchStatusUnavailable || wt.LastCheckedAt != nil {
+		t.Fatalf("disabled tab polled: calls=%d watch=%+v", p.callCount(), wt)
 	}
 }
 
@@ -694,7 +814,7 @@ func TestEvaluateBoundsNewItemsAndSeen(t *testing.T) {
 		n, _ := urlnorm.Parse("https://many.example/p/" + strconv.Itoa(i))
 		many = append(many, api.Result{ID: n.ID, URL: n.URL})
 	}
-	prev := store.WatchState{Baselined: []string{"1"}}
+	prev := store.WatchState{Baselined: []int64{1}}
 	state, items, status := Evaluate(prev, &search.PollResult{Healthy: map[int64][]api.Result{1: many}})
 	if status != api.WatchStatusOK || len(items) != MaxNewPerRun || len(state.Seen) != store.MaxWatchSeen {
 		t.Fatalf("status=%s items=%d seen=%d", status, len(items), len(state.Seen))

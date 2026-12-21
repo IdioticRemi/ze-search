@@ -3,7 +3,7 @@
 -- history: a row exists only because the user created it. The query, the
 -- vertical, the dedup state and every found link are sealed (profile key in
 -- key mode, ZE_SECRET_KEY in none mode); plaintext columns hold scheduling
--- metadata only. 00009 is reserved for the saved library.
+-- metadata only.
 CREATE TABLE watches (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,

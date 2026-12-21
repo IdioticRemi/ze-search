@@ -205,6 +205,7 @@ describe("auth URL and fragment helpers", () => {
     expect(safeReturnPath("/manage")).toBeNull();
     expect(safeReturnPath("/search?q=hello+world")).toBe("/search?q=hello+world");
     expect(safeReturnPath("/settings")).toBe("/settings");
+    expect(safeReturnPath("/alerts")).toBe("/alerts");
   });
 
   test("resumeTarget binds a resumed search to the signed-in profile and never resumes another profile's page", () => {

@@ -163,11 +163,18 @@ test("inbox lists new links, marks them read and manages watches", async () => {
   // Listing a watch remembers that this profile has alerts (for the header badge).
   expect(readAlertsHints()).toEqual(["local"]);
 
+  // Opening an item (here with a middle click) marks it read with a request
+  // that survives leaving the page.
+  await act(async () =>
+    link.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true })),
+  );
+  expect(markAlertItemsRead).toHaveBeenCalledWith({ ids: [11] }, true);
+
   await act(async () => byText("Mark read")!.click());
-  expect(markAlertItemsRead).toHaveBeenCalledWith({ ids: [11] });
+  expect(markAlertItemsRead).toHaveBeenCalledWith({ ids: [11] }, false);
 
   await act(async () => byText("Mark all read")!.click());
-  expect(markAlertItemsRead).toHaveBeenCalledWith({ all: true });
+  expect(markAlertItemsRead).toHaveBeenCalledWith({ all: true }, false);
 
   await act(async () => byText("Pause")!.click());
   expect(setWatchPaused).toHaveBeenCalledWith(1, true);
@@ -176,6 +183,16 @@ test("inbox lists new links, marks them read and manages watches", async () => {
   await act(async () => byText("Delete")!.click());
   expect(deleteWatch).toHaveBeenCalledWith(1);
   expect(host.textContent).toContain("Deleted “rust async” and its links.");
+});
+
+test("older inbox items load in pages", async () => {
+  vi.mocked(listAlertItems).mockResolvedValueOnce({ items: [items[0]!], unread: 1, more: true });
+  await render(<AlertsPage />);
+  expect(byText("Older post", "a")).toBeUndefined();
+  await act(async () => byText("Show older links")!.click());
+  expect(listAlertItems).toHaveBeenLastCalledWith({ unread: false, before: 11 });
+  expect(byText("Older post", "a")).toBeDefined();
+  expect(byText("Show older links")).toBeUndefined();
 });
 
 test("explains when there is nothing to show", async () => {
@@ -212,11 +229,17 @@ test("watch dialog shows exactly what will happen before opting in", async () =>
   expect(dialog.textContent).toContain("SearXNG");
   expect(dialog.textContent).toContain("Brave Search (charges per search)");
   expect(dialog.textContent).toContain("no paid providers are used");
-  expect(dialog.textContent).toContain("keeps no history of the searches you run");
+  expect(dialog.textContent).toContain("The server stores no other searches you run");
   expect(createWatch).not.toHaveBeenCalled();
 
   await act(async () => byText("Watch daily")!.click());
-  expect(createWatch).toHaveBeenCalledWith({ query: "rust async", vertical: "web", confirm: true });
+  // The confirmation names the providers it showed.
+  expect(createWatch).toHaveBeenCalledWith({
+    query: "rust async",
+    vertical: "web",
+    confirm: true,
+    providers: ["searxng"],
+  });
   expect(dialog.textContent).toContain("Watching this search");
   expect(readAlertsHints()).toEqual(["local"]);
 });

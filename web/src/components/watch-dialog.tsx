@@ -14,6 +14,7 @@ import {
   verticalLabel,
 } from "../lib/alerts";
 import { useProfileMutation } from "../lib/auth";
+import { hasBang } from "../lib/format";
 
 /** "Watch" on Web/News results: opens the explicit opt-in dialog. Nothing is
  * requested until it is pressed. */
@@ -62,11 +63,19 @@ export function WatchDialog({
   const normalized = query.trim().split(/\s+/).join(" ");
   const [created, setCreated] = useState<Watch | null>(null);
   const create = useProfileMutation({
-    mutationFn: () => createWatch({ query: normalized, vertical, confirm: true }),
+    // The confirmation covers exactly the providers shown; the server refuses
+    // it if that list changed in the meantime.
+    mutationFn: (providers: string[]) =>
+      createWatch({ query: normalized, vertical, confirm: true, providers }),
     onSuccess: (w) => {
       setCreated(w);
       setWatchingHint(true);
       invalidateAlerts(qc);
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.code === "providers_changed") {
+        void qc.invalidateQueries({ queryKey: alertsStatusQuery.queryKey });
+      }
     },
   });
 
@@ -83,7 +92,7 @@ export function WatchDialog({
 
   const av = alertVertical(status.data, vertical);
   const blocked = status.data ? unavailableReason(status.data, av) : null;
-  const bang = normalized.startsWith("!");
+  const bang = hasBang(normalized);
   const errCode = create.error instanceof ApiError ? create.error.code : "";
   const providers = av?.providers ?? [];
   const excluded = av?.excluded ?? [];
@@ -209,8 +218,8 @@ export function WatchDialog({
                   <p>
                     <span className="font-medium text-fg">Privacy:</span> this search is stored
                     encrypted with your profile until you delete the watch, along with the links it
-                    finds. ze-search keeps no history of the searches you run; only searches you
-                    choose to watch are stored. Your language, safe search and site rules apply;
+                    finds. The server stores no other searches you run (Search history, if you turn
+                    it on, stays in this browser). Your language, safe search and site rules apply;
                     lenses, time range and omitted sites don't.
                   </p>
                 </>
@@ -246,7 +255,7 @@ export function WatchDialog({
               <button
                 type="button"
                 disabled={!status.data || !!blocked || bang || create.isPending}
-                onClick={() => create.mutate()}
+                onClick={() => create.mutate(providers.map((p) => p.type))}
                 className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-action px-4 text-sm font-medium text-on-action disabled:opacity-50"
               >
                 <BellPlus aria-hidden className="size-4" />

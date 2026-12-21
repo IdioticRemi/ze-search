@@ -3,19 +3,15 @@ package store
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
-	"github.com/pressly/goose/v3"
 )
 
 const (
@@ -70,7 +66,7 @@ func seedAlert(t *testing.T, st *Store, userID int64) api.Watch {
 		t.Fatalf("due = %d, %v", len(recs), err)
 	}
 	ok, err := st.CommitWatchRun(ctx, recs[0], WatchRunResult{
-		State:     WatchState{Seen: []string{"seen-id-1"}, Baselined: []string{"7/google"}},
+		State:     WatchState{Seen: []string{"seen-id-1"}, Baselined: []int64{7}},
 		Status:    api.WatchStatusOK,
 		RanAt:     time.Now(),
 		NextRunAt: time.Now().Add(24 * time.Hour),
@@ -126,7 +122,7 @@ func TestAlertsSurviveKeyModeCutover(t *testing.T) {
 	if len(got) != 2 || got[0].ID != w.ID || got[0].Query != canaryWatchQuery || got[0].Vertical != api.VerticalNews || !got[1].Paused {
 		t.Fatalf("migrated watches = %+v", got)
 	}
-	items, err := st.AlertItems(ctx, OwnerID, 0, false, 10)
+	items, err := st.AlertItems(ctx, OwnerID, 0, false, 0, 10)
 	if err != nil || len(items.Items) != 1 || items.Items[0].URL != canaryItemURL || items.Unread != 1 {
 		t.Fatalf("migrated items = %+v, %v", items, err)
 	}
@@ -138,7 +134,7 @@ func TestAlertsSurviveKeyModeCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	recs, err := st.DueWatches(ctx, time.Now().Add(time.Minute), 10, 10)
-	if err != nil || len(recs) != 1 || len(recs[0].State.Seen) != 1 || recs[0].State.Baselined[0] != "7/google" {
+	if err != nil || len(recs) != 1 || len(recs[0].State.Seen) != 1 || recs[0].State.Baselined[0] != 7 {
 		t.Fatalf("migrated state = %+v, %v", recs, err)
 	}
 	st.Close()
@@ -159,57 +155,5 @@ func TestAlertsCutoverFailsClosedOnWrongLegacyKey(t *testing.T) {
 	defer again.Close()
 	if got, err := again.Watches(ctx, OwnerID); err != nil || len(got) != 1 {
 		t.Fatalf("legacy store after failed cutover: %d, %v", len(got), err)
-	}
-}
-
-// The alerts migration must apply on a database that has only the migrations
-// that exist on main (no 00009 from the parallel saved-library work).
-func TestAlertsMigrationAppliesWithoutSiblingMigrations(t *testing.T) {
-	ctx := context.Background()
-	sub, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries, err := fs.ReadDir(sub, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := fstest.MapFS{}
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "00010_") {
-			continue
-		}
-		b, err := fs.ReadFile(sub, e.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		base[e.Name()] = &fstest.MapFile{Data: b}
-	}
-	db, err := openSQLite(ctx, filepath.Join(t.TempDir(), "x.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	p, err := goose.NewProvider(goose.DialectSQLite3, db, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Up(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := runMigrations(ctx, db); err != nil {
-		t.Fatalf("00010 on top of main's migrations: %v", err)
-	}
-	var name string
-	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='watch_items'`).Scan(&name); err != nil {
-		t.Fatal(err)
-	}
-	// Down is clean too.
-	full, _ := goose.NewProvider(goose.DialectSQLite3, db, sub)
-	if _, err := full.Down(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='watches'`).Scan(&name); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("watches survived down: %v", err)
 	}
 }

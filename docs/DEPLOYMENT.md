@@ -33,7 +33,7 @@ Understand what remains outside server-side storage encryption:
 - While running, the server decrypts your settings to process searches. Anyone controlling the running container/process or holding **both** the database and `ZE_SECRET_KEY` can access them.
 - Configured search providers and AI providers see whatever queries, snippets, or pages are sent to them.
 - Browser search-engine sync, browser extensions, a compromised device, and copies of a private setup link are outside the server's control.
-- ze-search keeps its no-query-history policy: search terms are never logged, and searches you run are never persisted. The only stored queries are watches a user explicitly created from a results page (encrypted as above, deleted with the watch or the profile); they are never inferred from searches.
+- ze-search keeps its no-query-history policy: search terms are never logged, and the server never persists searches you run (opt-in Search history stays in the browser). The only server-stored queries are watches a user explicitly created from a results page (encrypted as above, deleted with the watch or the profile); they are never inferred from searches.
 
 #### What remains visible in SQLite metadata
 

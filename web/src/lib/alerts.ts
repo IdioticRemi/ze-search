@@ -1,4 +1,9 @@
-import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useQuery,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import type { AlertsStatus, AlertVertical, Watch } from "../gen/api";
 import {
@@ -18,11 +23,11 @@ export const alertsStatusQuery = queryOptions({
   staleTime: 60_000,
 });
 
-/** A watch the worker is about to run (just created, resumed or "Check now"). */
-export function isChecking(w: Watch, now = Date.now()): boolean {
+/** A watch the worker is about to run (just created, resumed or "Check now"),
+ * judged by the server clock so a skewed device clock can't fake it. */
+export function isChecking(w: Watch): boolean {
   if (w.paused) return false;
-  if (w.status === "pending") return true;
-  return !!w.nextCheckAt && Date.parse(w.nextCheckAt) <= now;
+  return w.status === "pending" || !!w.due;
 }
 
 /** Watches refresh quickly only while one is about to run, otherwise on focus. */
@@ -33,10 +38,13 @@ export const watchesQuery = queryOptions({
   refetchInterval: (q) => (q.state.data?.some((w) => isChecking(w)) ? 2_000 : false),
 });
 
+/** Inbox items, newest first, in pages ("Show older" loads the next one). */
 export const alertItemsQuery = (unreadOnly: boolean) =>
-  queryOptions({
+  infiniteQueryOptions({
     queryKey: [...ALERTS_KEY, "items", unreadOnly ? "unread" : "all"],
-    queryFn: () => listAlertItems({ unread: unreadOnly }),
+    queryFn: ({ pageParam }) => listAlertItems({ unread: unreadOnly, before: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => (last.more ? last.items.at(-1)?.id : undefined),
     staleTime: 15_000,
   });
 

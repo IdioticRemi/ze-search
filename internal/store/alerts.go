@@ -46,13 +46,15 @@ type WatchDef struct {
 }
 
 // WatchState is the sealed dedup state of a watch. Seen holds normalized
-// result IDs, oldest first. Baselined lists result sources (provider
-// instance, or instance/engine for metasearch providers) whose results were
-// already absorbed, so a provider or upstream engine that was down during the
-// baseline (or added later) never floods the inbox when it answers.
+// result IDs, oldest first. Baselined lists provider instances that have
+// answered at least once (even with no results), so their later results are
+// new. Pending lists "instance/engine" upstream engines that were unresponsive
+// when their instance was baselined: their first answer is absorbed silently,
+// so an engine (or provider) recovering later never floods the inbox.
 type WatchState struct {
 	Seen      []string `json:"seen"`
-	Baselined []string `json:"baselined"`
+	Baselined []int64  `json:"baselined"`
+	Pending   []string `json:"pending,omitempty"`
 }
 
 // WatchItemPayload is the sealed body of one inbox item.
@@ -79,9 +81,11 @@ type WatchRecord struct {
 
 // WatchRunResult is what one worker run commits.
 type WatchRunResult struct {
-	State     WatchState
-	Status    api.WatchStatus
-	Failures  int
+	State    WatchState
+	Status   api.WatchStatus
+	Failures int
+	// RanAt is when providers were searched; zero when nothing was sent
+	// (unavailable), which keeps the previous last-checked time.
 	RanAt     time.Time
 	NextRunAt time.Time
 	NewItems  []WatchItemPayload
@@ -453,6 +457,24 @@ func (s *Store) DueWatches(ctx context.Context, now time.Time, limit, perProfile
 	return out, nil
 }
 
+// WatchRunnable rechecks, just before a poll, that rec is still the active
+// revision of an unpaused watch whose profile still exists (and, in key mode,
+// is claimed). The batch from DueWatches can go stale while earlier watches
+// are polled; this keeps a deleted or paused watch's query from being sent.
+func (s *Store) WatchRunnable(ctx context.Context, rec WatchRecord) (bool, error) {
+	active := ``
+	if s.keyring != nil {
+		active = ` AND EXISTS (SELECT 1 FROM profiles p WHERE p.user_id = w.user_id AND p.key_verifier IS NOT NULL)`
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM watches w WHERE w.id = ? AND w.user_id = ? AND w.paused = 0 AND w.revision = ?`+active,
+		rec.ID, rec.UserID, rec.Revision).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // CommitWatchRun records a run unless the watch was deleted, paused or
 // changed while it was in flight (then it reports false and stores nothing).
 func (s *Store) CommitWatchRun(ctx context.Context, rec WatchRecord, res WatchRunResult) (bool, error) {
@@ -472,11 +494,16 @@ func (s *Store) CommitWatchRun(ctx context.Context, rec WatchRecord, res WatchRu
 	if err != nil {
 		return false, err
 	}
-	ran := res.RanAt.UTC().Unix()
+	ran := s.now().UTC().Unix()
+	var lastRun any // nil keeps last_run_at: nothing was searched
+	if !res.RanAt.IsZero() {
+		ran = res.RanAt.UTC().Unix()
+		lastRun = ran
+	}
 	upd, err := tx.ExecContext(ctx,
-		`UPDATE watches SET state = ?, status = ?, failures = ?, last_run_at = ?, next_run_at = ?
+		`UPDATE watches SET state = ?, status = ?, failures = ?, last_run_at = COALESCE(?, last_run_at), next_run_at = ?
 		 WHERE id = ? AND user_id = ? AND paused = 0 AND revision = ?`,
-		state, res.Status, res.Failures, ran, res.NextRunAt.UTC().Unix(), rec.ID, rec.UserID, rec.Revision)
+		state, res.Status, res.Failures, lastRun, res.NextRunAt.UTC().Unix(), rec.ID, rec.UserID, rec.Revision)
 	if err != nil {
 		return false, err
 	}
@@ -504,7 +531,7 @@ func (s *Store) CommitWatchRun(ctx context.Context, rec WatchRecord, res WatchRu
 		`DELETE FROM watch_items WHERE watch_id = ? AND (
 			(read_at IS NOT NULL AND read_at < ?) OR
 			id NOT IN (SELECT id FROM watch_items WHERE watch_id = ? ORDER BY id DESC LIMIT ?))`,
-		rec.ID, res.RanAt.Add(-WatchReadRetention).UTC().Unix(), rec.ID, MaxWatchItems); err != nil {
+		rec.ID, ran-int64(WatchReadRetention/time.Second), rec.ID, MaxWatchItems); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -514,8 +541,8 @@ func (s *Store) CommitWatchRun(ctx context.Context, rec WatchRecord, res WatchRu
 }
 
 // AlertItems returns up to limit inbox items, newest first, optionally for one
-// watch and/or unread only.
-func (s *Store) AlertItems(ctx context.Context, userID, watchID int64, unreadOnly bool, limit int) (api.AlertItemsResponse, error) {
+// watch and/or unread only, and older than item before when it is non-zero.
+func (s *Store) AlertItems(ctx context.Context, userID, watchID int64, unreadOnly bool, before int64, limit int) (api.AlertItemsResponse, error) {
 	out := api.AlertItemsResponse{Items: []api.AlertItem{}}
 	c, err := s.alertCodec(ctx, s.db, userID)
 	if errors.Is(err, ErrAlertsUnprotected) {
@@ -541,8 +568,12 @@ func (s *Store) AlertItems(ctx context.Context, userID, watchID int64, unreadOnl
 	if unreadOnly {
 		q += ` AND read_at IS NULL`
 	}
+	if before > 0 {
+		q += ` AND id < ?`
+		args = append(args, before)
+	}
 	q += ` ORDER BY id DESC LIMIT ?`
-	args = append(args, limit)
+	args = append(args, limit+1)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return out, err
@@ -558,6 +589,10 @@ func (s *Store) AlertItems(ctx context.Context, userID, watchID int64, unreadOnl
 		var p WatchItemPayload
 		if err := c.open(kindWatchItem, id, ct, &p); err != nil {
 			return out, err
+		}
+		if len(out.Items) == limit {
+			out.More = true
+			break
 		}
 		def := byID[wid]
 		out.Items = append(out.Items, api.AlertItem{
@@ -595,6 +630,9 @@ func (s *Store) MarkAlertItemsRead(ctx context.Context, userID int64, in api.Ale
 // AlertsSummary counts a profile's watches and unread items (no decryption).
 func (s *Store) AlertsSummary(ctx context.Context, userID int64) (api.AlertsSummary, error) {
 	var out api.AlertsSummary
+	if !s.AlertsProtected() {
+		return out, nil // as Watches and AlertItems: nothing is readable
+	}
 	err := s.db.QueryRowContext(ctx,
 		`SELECT (SELECT COUNT(*) FROM watches WHERE user_id = ?), (SELECT COUNT(*) FROM watch_items WHERE user_id = ? AND read_at IS NULL)`,
 		userID, userID).Scan(&out.Watches, &out.Unread)

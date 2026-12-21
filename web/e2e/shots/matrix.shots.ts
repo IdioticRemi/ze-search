@@ -612,10 +612,16 @@ async function seedAlerts(page: Page) {
       }
       throw new Error("watch never ran");
     };
+    // Confirm exactly the providers the opt-in dialog would show.
+    type S = { verticals: { vertical: string; providers: { type: string }[] }[] };
+    const status = await call<S>("/api/alerts/status");
+    const providers = (v: string) =>
+      status.verticals.find((x) => x.vertical === v)!.providers.map((p) => p.type);
     const fresh = await call<W>("/api/alerts/watches", "POST", {
       query: "zz-fresh rust",
       vertical: "web",
       confirm: true,
+      providers: providers("web"),
     });
     const first = await settle(fresh.id);
     // The server clock moves in whole seconds; make the next run distinguishable.
@@ -626,6 +632,7 @@ async function seedAlerts(page: Page) {
       query: "iss astronauts",
       vertical: "news",
       confirm: true,
+      providers: providers("news"),
     });
     await settle(news.id);
     await call(`/api/alerts/watches/${news.id}`, "PUT", { paused: true });

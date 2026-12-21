@@ -45,8 +45,8 @@ const (
 	pollTimeout = 20 * time.Second
 	minBackoff  = 15 * time.Minute
 	maxSnippet  = 400
-	// maxBaselined bounds stored source keys (instances × engines).
-	maxBaselined = 200
+	// maxPending bounds stored pending engines (instances × engines).
+	maxPending = 200
 )
 
 // Verticals that can be watched.
@@ -144,16 +144,12 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	disabled, err := w.store.DisabledVerticals(ctx)
-	if err != nil {
-		return 0, err
-	}
 	n := 0
 	for _, rec := range recs {
 		if ctx.Err() != nil {
 			return n, ctx.Err()
 		}
-		if err := w.runWatch(ctx, rec, disabled); err != nil {
+		if err := w.runWatch(ctx, rec); err != nil {
 			if ctx.Err() != nil {
 				return n, ctx.Err()
 			}
@@ -164,12 +160,18 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-func (w *Worker) runWatch(ctx context.Context, rec store.WatchRecord, disabled []api.Vertical) error {
+func (w *Worker) runWatch(ctx context.Context, rec store.WatchRecord) error {
+	// The batch can be stale by now (earlier polls take seconds): recheck the
+	// watch, its profile and the tab settings right before sending anything.
+	if ok, err := w.store.WatchRunnable(ctx, rec); err != nil || !ok {
+		return err
+	}
+	disabled, err := w.store.DisabledVerticals(ctx)
+	if err != nil {
+		return err
+	}
 	if !Watchable(rec.Def.Vertical) || slices.Contains(disabled, rec.Def.Vertical) {
-		return w.commit(ctx, rec, store.WatchRunResult{
-			State: rec.State, Status: api.WatchStatusUnavailable, Failures: rec.Failures,
-			RanAt: w.now(), NextRunAt: w.now().Add(unavailableRetry),
-		})
+		return w.unavailable(ctx, rec)
 	}
 	req, err := w.request(ctx, rec)
 	if err != nil {
@@ -184,10 +186,7 @@ func (w *Worker) runWatch(ctx context.Context, rec store.WatchRecord, disabled [
 	}
 	ranAt := w.now()
 	if errors.Is(err, search.ErrNoProviders) {
-		return w.commit(ctx, rec, store.WatchRunResult{
-			State: rec.State, Status: api.WatchStatusUnavailable, Failures: rec.Failures,
-			RanAt: ranAt, NextRunAt: ranAt.Add(unavailableRetry),
-		})
+		return w.unavailable(ctx, rec)
 	}
 	if err != nil {
 		return w.fail(ctx, rec, err)
@@ -201,6 +200,15 @@ func (w *Worker) runWatch(ctx context.Context, rec store.WatchRecord, disabled [
 		res.NextRunAt = ranAt.Add(Interval)
 	}
 	return w.commit(ctx, rec, res)
+}
+
+// unavailable records a run that sent nothing (tab off, no eligible
+// provider): it keeps the last-checked time and retries cheaply later.
+func (w *Worker) unavailable(ctx context.Context, rec store.WatchRecord) error {
+	return w.commit(ctx, rec, store.WatchRunResult{
+		State: rec.State, Status: api.WatchStatusUnavailable, Failures: rec.Failures,
+		NextRunAt: w.now().Add(unavailableRetry),
+	})
 }
 
 func (w *Worker) fail(ctx context.Context, rec store.WatchRecord, cause error) error {
@@ -269,21 +277,8 @@ func Backoff(failures int) time.Duration {
 	return min(d, Interval)
 }
 
-// sourceKeys names where a result came from: its provider instance, refined
-// by upstream engine for metasearch providers ("3/google"), so an engine that
-// was unresponsive during the baseline is baselined on its own later.
-func sourceKeys(instance int64, r api.Result) []string {
-	base := strconv.FormatInt(instance, 10)
-	var keys []string
-	for _, src := range r.Sources {
-		for _, e := range src.Engines {
-			keys = append(keys, base+"/"+e)
-		}
-	}
-	if len(keys) == 0 {
-		keys = []string{base}
-	}
-	return keys
+func pendingKey(instance int64, engine string) string {
+	return strconv.FormatInt(instance, 10) + "/" + engine
 }
 
 func keyInstance(key string) int64 {
@@ -292,12 +287,29 @@ func keyInstance(key string) int64 {
 	return id
 }
 
-// Evaluate folds one poll into a watch's dedup state. A result is only new
-// when it is unseen and at least one of its sources (instance or engine) was
-// already baselined; results that only come from sources seen for the first
-// time are absorbed silently. Failed providers change nothing, so a failed or
-// degraded poll never clears the baseline or invents items, and a provider or
-// engine recovering later never floods the inbox.
+// fromKnownSource reports whether instance's result r may be new: it has no
+// engine attribution, or at least one engine that is not pending.
+func fromKnownSource(instance int64, r api.Result, pending map[string]bool) bool {
+	attributed := false
+	for _, src := range r.Sources {
+		for _, e := range src.Engines {
+			attributed = true
+			if !pending[pendingKey(instance, e)] {
+				return true
+			}
+		}
+	}
+	return !attributed
+}
+
+// Evaluate folds one poll into a watch's dedup state. The first answer of a
+// provider instance (even an empty one) is its baseline and is absorbed
+// silently; after that its unseen results are new, except those only
+// attributed to upstream engines that were unresponsive when the instance was
+// baselined (their first answer is absorbed too). A result is new when any
+// provider returning it qualifies. Failed providers change nothing, so a
+// failed or degraded poll never clears the baseline or invents items, and a
+// provider or engine recovering later never floods the inbox.
 func Evaluate(prev store.WatchState, poll *search.PollResult) (store.WatchState, []store.WatchItemPayload, api.WatchStatus) {
 	seenSet := make(map[string]bool, len(prev.Seen))
 	for _, id := range prev.Seen {
@@ -310,11 +322,17 @@ func Evaluate(prev store.WatchState, poll *search.PollResult) (store.WatchState,
 	for _, id := range poll.Unhealthy {
 		configured[id] = true
 	}
-	baselined := map[string]bool{}
-	for _, key := range prev.Baselined {
-		// Forget removed instances; a re-added one baselines again.
-		if configured[keyInstance(key)] {
-			baselined[key] = true
+	// Forget removed instances; a re-added one baselines again.
+	baselined := map[int64]bool{}
+	for _, id := range prev.Baselined {
+		if configured[id] {
+			baselined[id] = true
+		}
+	}
+	pending := map[string]bool{}
+	for _, key := range prev.Pending {
+		if baselined[keyInstance(key)] {
+			pending[key] = true
 		}
 	}
 
@@ -324,36 +342,52 @@ func Evaluate(prev store.WatchState, poll *search.PollResult) (store.WatchState,
 	}
 	slices.Sort(ids)
 
-	touched := map[string]bool{}
-	answered := map[string]bool{}
+	first := map[string]api.Result{}
+	fresh := map[string]bool{}
 	var order []string
-	var items []store.WatchItemPayload
 	for _, pid := range ids {
+		wasBaselined := baselined[pid]
 		for _, r := range poll.Healthy[pid] {
-			keys := sourceKeys(pid, r)
-			known := false
-			for _, k := range keys {
-				known = known || baselined[k]
-				answered[k] = true
-			}
-			if r.ID == "" || touched[r.ID] {
+			if r.ID == "" {
 				continue
 			}
-			touched[r.ID] = true
-			order = append(order, r.ID)
-			if known && !seenSet[r.ID] && len(items) < MaxNewPerRun {
-				items = append(items, itemFrom(r))
+			if _, ok := first[r.ID]; !ok {
+				first[r.ID] = r
+				order = append(order, r.ID)
+			}
+			if wasBaselined && fromKnownSource(pid, r, pending) {
+				fresh[r.ID] = true
+			}
+		}
+		down := poll.Down[pid]
+		if !wasBaselined {
+			baselined[pid] = true
+			for _, e := range down {
+				pending[pendingKey(pid, e)] = true
+			}
+			continue
+		}
+		// Pending engines that answered this time are baselined now.
+		for key := range pending {
+			if keyInstance(key) == pid {
+				_, engine, _ := strings.Cut(key, "/")
+				if !slices.Contains(down, engine) {
+					delete(pending, key)
+				}
 			}
 		}
 	}
-	for k := range answered {
-		baselined[k] = true
+	var items []store.WatchItemPayload
+	for _, id := range order {
+		if fresh[id] && !seenSet[id] && len(items) < MaxNewPerRun {
+			items = append(items, itemFrom(first[id]))
+		}
 	}
 
 	// Most recently seen IDs move to the end; the oldest fall off first.
 	seen := make([]string, 0, len(prev.Seen)+len(order))
 	for _, id := range prev.Seen {
-		if !touched[id] {
+		if _, again := first[id]; !again {
 			seen = append(seen, id)
 		}
 	}
@@ -361,13 +395,17 @@ func Evaluate(prev store.WatchState, poll *search.PollResult) (store.WatchState,
 	if over := len(seen) - store.MaxWatchSeen; over > 0 {
 		seen = seen[over:]
 	}
-	next := store.WatchState{Seen: seen, Baselined: make([]string, 0, len(baselined))}
-	for k := range baselined {
-		next.Baselined = append(next.Baselined, k)
+	next := store.WatchState{Seen: seen, Baselined: make([]int64, 0, len(baselined))}
+	for id := range baselined {
+		next.Baselined = append(next.Baselined, id)
 	}
 	slices.Sort(next.Baselined)
-	if over := len(next.Baselined) - maxBaselined; over > 0 {
-		next.Baselined = next.Baselined[over:]
+	for key := range pending {
+		next.Pending = append(next.Pending, key)
+	}
+	slices.Sort(next.Pending)
+	if over := len(next.Pending) - maxPending; over > 0 {
+		next.Pending = next.Pending[over:]
 	}
 
 	status := api.WatchStatusOK

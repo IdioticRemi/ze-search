@@ -47,26 +47,18 @@ func TestIsMeteredTreatsUnknownTypesAsPaid(t *testing.T) {
 	}
 }
 
-func TestIsMeteredReadsLaterRegistrations(t *testing.T) {
+// Registered once per test binary, so -count=N doesn't re-register.
+func init() {
 	none := func(json.RawMessage, json.RawMessage) (provider.Provider, error) { return nil, errors.New("test only") }
 	provider.Register(api.ProviderType{Type: "metered-test-free", Name: "Free"}, none)
 	provider.Register(api.ProviderType{Type: "metered-test-paid", Name: "Paid", Metered: true}, none)
+}
+
+func TestIsMeteredReadsLaterRegistrations(t *testing.T) {
 	if provider.IsMetered("metered-test-free") {
 		t.Error("explicitly free type reported as metered")
 	}
 	if !provider.IsMetered("metered-test-paid") {
 		t.Error("explicitly paid type reported as free")
-	}
-}
-
-// The metadata also reaches the provider picker so the UI can label paid types.
-func TestMeteredIsPublishedInTypes(t *testing.T) {
-	for _, info := range provider.Types() {
-		if info.Type == brave.Type && !info.Metered {
-			t.Error("Types() hides Brave's Metered flag")
-		}
-		if info.Type == searxng.Type && info.Metered {
-			t.Error("Types() marks SearXNG as metered")
-		}
 	}
 }

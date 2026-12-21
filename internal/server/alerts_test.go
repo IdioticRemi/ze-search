@@ -131,6 +131,7 @@ func TestWatchLifecycleAPI(t *testing.T) {
 	for _, tc := range []struct{ body, code string }{
 		{`{"query":"rust","vertical":"web"}`, "confirm_required"},
 		{`{"query":"!gh rust","vertical":"web","confirm":true}`, "invalid_query"},
+		{`{"query":"rust !gh","vertical":"web","confirm":true}`, "invalid_query"},
 		{`{"query":"   ","vertical":"web","confirm":true}`, "invalid_query"},
 		{`{"query":"cats","vertical":"images","confirm":true}`, "invalid_type"},
 		{`{"query":"` + strings.Repeat("a", 600) + `","vertical":"web","confirm":true}`, "invalid_query"},
@@ -139,7 +140,13 @@ func TestWatchLifecycleAPI(t *testing.T) {
 			t.Errorf("%s: %d %s, want 400 %s", tc.body[:min(len(tc.body), 40)], code, ec, tc.code)
 		}
 	}
-	w := do(h, "POST", "/api/alerts/watches", `{"query":"  rust   async ","vertical":"news","confirm":true}`, sameOriginHdr)
+	// The confirmation must name the providers the query will be sent to.
+	for _, shown := range []string{`[]`, `["` + alertFreeType + `","` + alertPaidType + `"]`} {
+		if code, ec := post(`{"query":"rust","vertical":"news","confirm":true,"providers":` + shown + `}`); code != 409 || ec != "providers_changed" {
+			t.Errorf("providers %s: %d %s, want 409 providers_changed", shown, code, ec)
+		}
+	}
+	w := do(h, "POST", "/api/alerts/watches", `{"query":"  rust   async ","vertical":"news","confirm":true,"providers":["`+alertFreeType+`"]}`, sameOriginHdr)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
@@ -147,7 +154,7 @@ func TestWatchLifecycleAPI(t *testing.T) {
 	if wt.Query != "rust async" || wt.Vertical != api.VerticalNews || wt.Frequency != "daily" || wt.Status != api.WatchStatusPending || wt.Paused {
 		t.Fatalf("created %+v", wt)
 	}
-	if code, ec := post(`{"query":"Rust Async","vertical":"news","confirm":true}`); code != 409 || ec != "duplicate_watch" {
+	if code, ec := post(`{"query":"Rust Async","vertical":"news","confirm":true,"providers":["` + alertFreeType + `"]}`); code != 409 || ec != "duplicate_watch" {
 		t.Fatalf("duplicate: %d %s", code, ec)
 	}
 	// Creating a watch does not search inline; the worker does it.

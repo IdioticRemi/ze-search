@@ -133,20 +133,6 @@ func readLegacyAlerts(ctx context.Context, db policyReader, opts KeyModeOptions)
 	return out, nil
 }
 
-func setSequence(ctx context.Context, db *sql.DB, table string, seq int64) error {
-	if seq <= 0 {
-		return nil
-	}
-	res, err := db.ExecContext(ctx, `UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?`, seq, table)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		_, err = db.ExecContext(ctx, `INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)`, table, seq)
-	}
-	return err
-}
-
 // writeMigratedAlerts reseals legacy alerts under the owner's profile key.
 func writeMigratedAlerts(ctx context.Context, db *sql.DB, kr *secrets.Keyring, pid string, la *legacyAlerts) error {
 	if la == nil {
@@ -182,10 +168,10 @@ func writeMigratedAlerts(ctx context.Context, db *sql.DB, kr *secrets.Keyring, p
 			return fmt.Errorf("migrate watch item %d: %w", it.ID, err)
 		}
 	}
-	if err := setSequence(ctx, db, "watches", maxWatch); err != nil {
+	if err := setSequenceAtLeast(ctx, db, "watches", maxWatch); err != nil {
 		return fmt.Errorf("update watch sequence: %w", err)
 	}
-	if err := setSequence(ctx, db, "watch_items", maxItem); err != nil {
+	if err := setSequenceAtLeast(ctx, db, "watch_items", maxItem); err != nil {
 		return fmt.Errorf("update watch item sequence: %w", err)
 	}
 	return nil
@@ -209,7 +195,7 @@ func validateMigratedAlerts(ctx context.Context, st *Store, la *legacyAlerts) er
 			return fmt.Errorf("watch %d mismatch after migration", w.ID)
 		}
 	}
-	items, err := st.AlertItems(ctx, OwnerID, 0, false, len(la.items)+1)
+	items, err := st.AlertItems(ctx, OwnerID, 0, false, 0, len(la.items)+1)
 	if err != nil {
 		return fmt.Errorf("readback watch items: %w", err)
 	}

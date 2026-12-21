@@ -57,7 +57,7 @@ test("I opt in to watching a search, read the new link it finds, then pause and 
     await expect(dialog).toContainText("no email or notifications");
     await expect(dialog).toContainText("SearXNG");
     await expect(dialog).toContainText("no paid providers are used");
-    await expect(dialog).toContainText("keeps no history of the searches you run");
+    await expect(dialog).toContainText("The server stores no other searches you run");
   });
   await when("I confirm and open Alerts", async () => {
     await dialog.getByRole("button", { name: "Watch daily", exact: true }).click();

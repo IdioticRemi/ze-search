@@ -62,11 +62,15 @@ func (s *Service) WatchProviders(v provider.Vertical) (eligible []provider.Insta
 // baseline each provider separately.
 type PollResult struct {
 	// Healthy holds the visible first-page results (after the user's site
-	// rules) of instances that answered, even if some of their upstream
-	// engines were unresponsive: callers baseline per engine (Result.Sources).
+	// rules) of instances that answered, possibly with none, even if some of
+	// their upstream engines were unresponsive (see Down).
 	Healthy map[int64][]api.Result
-	// Unhealthy lists eligible instances that failed or were cooling down
-	// after a rate limit. They contributed nothing.
+	// Down lists, per healthy instance, the upstream engines that were
+	// unresponsive in this answer (metasearch providers only).
+	Down map[int64][]string
+	// Unhealthy lists eligible instances that failed, were cooling down after
+	// a rate limit, or answered nothing because every engine was down. They
+	// contributed nothing.
 	Unhealthy []int64
 }
 
@@ -87,16 +91,23 @@ func (s *Service) Poll(ctx context.Context, r Request) (*PollResult, error) {
 		return nil, err
 	}
 	defer release()
-	out := &PollResult{Healthy: map[int64][]api.Result{}}
+	out := &PollResult{Healthy: map[int64][]api.Result{}, Down: map[int64][]string{}}
 	outcomes := s.runWave(ctx, eligible, nil, r, providerDeadline)
 	for i, o := range outcomes {
 		id := eligible[i].ID
-		if o.err != nil || o.resp == nil {
+		// An empty answer with failed engines is a failure, not "no results"
+		// (as for caching): it must not baseline or reset the backoff.
+		if o.err != nil || o.resp == nil || (len(o.resp.Results) == 0 && len(o.resp.Degraded) > 0) {
 			out.Unhealthy = append(out.Unhealthy, id)
 			continue
 		}
 		visible := applyDomainRules(&api.SearchResponse{Results: o.resp.Results}, r)
 		out.Healthy[id] = visible.Results
+		for _, d := range o.resp.Degraded {
+			if d.Engine != "" {
+				out.Down[id] = append(out.Down[id], d.Engine)
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

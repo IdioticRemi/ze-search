@@ -893,9 +893,11 @@ type Watch struct {
 	NextCheckAt *time.Time `json:"nextCheckAt,omitempty"`
 	// CheckAvailableAt is when "Check now" is allowed again (omitted when it is).
 	CheckAvailableAt *time.Time `json:"checkAvailableAt,omitempty"`
-	Unread           int        `json:"unread"`
-	Items            int        `json:"items"`
-	CreatedAt        time.Time  `json:"createdAt"`
+	// Due reports (by the server clock) that a check is queued or running.
+	Due       bool      `json:"due,omitempty"`
+	Unread    int       `json:"unread"`
+	Items     int       `json:"items"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // WatchInput creates a watch. Confirm must be true: the client shows the exact
@@ -904,6 +906,9 @@ type WatchInput struct {
 	Query    string   `json:"query"`
 	Vertical Vertical `json:"vertical"`
 	Confirm  bool     `json:"confirm"`
+	// Providers are the provider types the confirmation showed. Creation is
+	// refused (providers_changed) when the eligible set differs by then.
+	Providers []string `json:"providers"`
 }
 
 // WatchPatch pauses or resumes a watch.
@@ -969,6 +974,8 @@ type AlertItem struct {
 type AlertItemsResponse struct {
 	Items  []AlertItem `json:"items"`
 	Unread int         `json:"unread"`
+	// More reports older items beyond this page (request them with before=<last item id>).
+	More bool `json:"more,omitempty"`
 }
 
 // AlertReadInput marks items read: explicit IDs, or every item (optionally of one watch).

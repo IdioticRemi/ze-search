@@ -225,6 +225,7 @@ func run() error {
 	select {
 	case err := <-errc:
 		stop()
+		<-alertsDone // its last poll's usage must be in the final flush
 		<-flusherDone
 		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -239,6 +240,7 @@ func run() error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		shutErr := httpSrv.Shutdown(shutCtx)
+		<-alertsDone
 		<-flusherDone
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer flushCancel()

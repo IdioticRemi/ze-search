@@ -533,17 +533,22 @@ export const deleteWatch = (id: number) =>
   request<void>(`/api/alerts/watches/${id}`, { method: "DELETE" });
 export const checkWatchNow = (id: number) =>
   request<Watch>(`/api/alerts/watches/${id}/check`, { method: "POST" });
-export const listAlertItems = (opts: { watch?: number; unread?: boolean } = {}) => {
+export const listAlertItems = (
+  opts: { watch?: number; unread?: boolean; before?: number } = {},
+) => {
   const qs = new URLSearchParams();
   if (opts.watch) qs.set("watch", String(opts.watch));
   if (opts.unread) qs.set("unread", "1");
+  if (opts.before) qs.set("before", String(opts.before));
   const s = qs.toString();
   return request<AlertItemsResponse>(`/api/alerts/items${s ? `?${s}` : ""}`);
 };
-export const markAlertItemsRead = (input: AlertReadInput) =>
+/** `keepalive` lets the request finish when it races a same-tab navigation (opening an item). */
+export const markAlertItemsRead = (input: AlertReadInput, keepalive = false) =>
   request<AlertsSummary>("/api/alerts/items/read", {
     method: "POST",
     body: JSON.stringify(input),
+    keepalive,
   });
 
 export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck"> & {

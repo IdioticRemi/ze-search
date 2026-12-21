@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Bell, CircleAlert, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { BackLink } from "../components/chrome";
 import type { AlertItem, AlertReadInput, Watch } from "../gen/api";
@@ -13,6 +13,7 @@ import {
   setWatchPaused,
 } from "../lib/api";
 import {
+  ALERTS_KEY,
   alertItemsQuery,
   alertsStatusQuery,
   alertVertical,
@@ -62,19 +63,37 @@ function useNow(): number {
   return now;
 }
 
+/** Relative time that never says "just now" about the future. */
+function when(iso: string, now: number): string {
+  const t = Date.parse(iso);
+  return t > now && t - now < 60_000 ? "in under a minute" : formatPublished(iso, now);
+}
+
 function AlertsContent() {
+  const qc = useQueryClient();
   const tick = useNow();
   const watches = useQuery(watchesQuery);
   // Data newer than the last tick also advances the clock (e.g. right after "Check now").
   const now = Math.max(tick, watches.dataUpdatedAt);
   const status = useQuery(alertsStatusQuery);
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const items = useQuery({
+  const checking = !!watches.data?.some((w) => isChecking(w));
+  const items = useInfiniteQuery({
     ...alertItemsQuery(unreadOnly),
     // Follow the watch list: a run that just finished may have filed items.
-    refetchInterval: watches.data?.some((w) => isChecking(w, now)) ? 2_000 : false,
+    refetchInterval: checking ? 2_000 : false,
   });
-  const unread = items.data?.unread ?? 0;
+  // When the last check finishes, fetch its items once more: the two polls are
+  // independent, so the watch list can see the finished run first.
+  const wasChecking = useRef(checking);
+  useEffect(() => {
+    if (wasChecking.current && !checking) {
+      void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "items"] });
+      void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "summary"] });
+    }
+    wasChecking.current = checking;
+  }, [checking, qc]);
+  const unread = items.data?.pages[0]?.unread ?? 0;
 
   useEffect(() => {
     document.title = unread > 0 ? `Alerts (${unread}) – ze-search` : "Alerts – ze-search";
@@ -99,7 +118,10 @@ function AlertsContent() {
         </p>
       )}
       <Inbox
-        items={items.data?.items}
+        items={items.data?.pages.flatMap((p) => p.items)}
+        more={items.hasNextPage}
+        loadingMore={items.isFetchingNextPage}
+        loadMore={() => void items.fetchNextPage()}
         unread={unread}
         loading={items.isPending}
         failed={items.isError}
@@ -120,8 +142,9 @@ function AlertsContent() {
           About alerts
         </h2>
         <p>
-          A watch exists only because you created it. ze-search keeps no history of the searches you
-          run, and never turns them into watches.
+          A watch exists only because you created it; the searches you run never become watches.
+          Apart from watches, the server stores none of your searches (Search history, if you turn
+          it on, stays in this browser).
         </p>
         <p>
           Each watch stores its search, the links it has already seen and the new links it found,
@@ -135,6 +158,9 @@ function AlertsContent() {
 
 function Inbox({
   items,
+  more,
+  loadingMore,
+  loadMore,
   unread,
   loading,
   failed,
@@ -144,6 +170,9 @@ function Inbox({
   hasWatches,
 }: {
   items: AlertItem[] | undefined;
+  more: boolean;
+  loadingMore: boolean;
+  loadMore: () => void;
   unread: number;
   loading: boolean;
   failed: boolean;
@@ -155,9 +184,14 @@ function Inbox({
   const qc = useQueryClient();
   const prefs = usePrefs();
   const read = useProfileMutation({
-    mutationFn: (input: AlertReadInput) => markAlertItemsRead(input),
+    mutationFn: ({ keepalive, ...input }: AlertReadInput & { keepalive?: boolean }) =>
+      markAlertItemsRead(input, keepalive ?? false),
     onSuccess: () => invalidateAlerts(qc),
   });
+  // Opening an item marks it read; keepalive survives a same-tab navigation.
+  const opened = (it: AlertItem) => {
+    if (!it.read) read.mutate({ ids: [it.id], keepalive: true });
+  };
   return (
     <section aria-labelledby="inbox-h">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -222,8 +256,9 @@ function Inbox({
                   <a
                     href={it.url}
                     {...linkProps(prefs.openInNewTab)}
-                    onClick={() => {
-                      if (!it.read) read.mutate({ ids: [it.id] });
+                    onClick={() => opened(it)}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) opened(it);
                     }}
                     className={`text-[1.02rem] break-words text-link hover:underline ${it.read ? "" : "font-medium"}`}
                   >
@@ -255,16 +290,26 @@ function Inbox({
           </ul>
         )}
       </div>
+      {more && (
+        <button
+          type="button"
+          className={`${button} mt-3`}
+          disabled={loadingMore}
+          onClick={loadMore}
+        >
+          {loadingMore ? "Loading…" : "Show older links"}
+        </button>
+      )}
     </section>
   );
 }
 
 function statusLine(w: Watch, unavailable: string | null, now: number): string {
   if (w.paused) return "Paused. Nothing is searched until you resume it.";
-  if (isChecking(w, now)) return w.status === "pending" ? "Taking the first check…" : "Checking…";
+  if (isChecking(w)) return w.status === "pending" ? "Taking the first check…" : "Checking…";
   const last = w.lastCheckedAt ? `Checked ${formatPublished(w.lastCheckedAt, now)}` : "";
-  const next = w.nextCheckAt ? `next check ${formatPublished(w.nextCheckAt, now)}` : "";
-  const retry = w.nextCheckAt ? formatPublished(w.nextCheckAt, now) : "later";
+  const next = w.nextCheckAt ? `next check ${when(w.nextCheckAt, now)}` : "";
+  const retry = w.nextCheckAt ? when(w.nextCheckAt, now) : "later";
   switch (w.status) {
     case "failed":
       return `${last ? `${last}: ` : ""}no provider answered. Trying again ${retry}. Links already seen are kept.`;
@@ -387,10 +432,10 @@ function Watches({
                       <button
                         type="button"
                         className={button}
-                        disabled={busy || cooling || isChecking(w, now)}
+                        disabled={busy || cooling || isChecking(w)}
                         title={
                           cooling
-                            ? `Checked recently; available ${formatPublished(w.checkAvailableAt ?? "", now)}`
+                            ? `Checked recently; available ${when(w.checkAvailableAt ?? "", now)}`
                             : undefined
                         }
                         aria-label={`Check “${w.query}” now`}
