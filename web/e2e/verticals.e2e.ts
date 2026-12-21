@@ -474,6 +474,135 @@ test("maps renders places, filters by Open at, and opens and closes the directio
   });
 });
 
+test("maps local category and distance filters narrow pins and list consistently, open by keyboard, restore on Back, and fit mobile", async ({
+  page,
+}) => {
+  const searchRequests: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/api/search?") && req.url().includes("type=maps")) {
+      searchRequests.push(req.url());
+    }
+  });
+
+  await given("Ghent configured as my home area", async () => {
+    await page.goto("/settings#search");
+    const homeInput = page.getByRole("searchbox", { name: "Home area" });
+    await homeInput.fill("Ghent");
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await page
+      .getByRole("list", { name: "Home area matches" })
+      .getByRole("button", { name: /Ghent, Gent, East Flanders/ })
+      .click();
+    await expect(page.getByText("Ghent", { exact: true }).first()).toBeVisible();
+  });
+
+  await given("a Maps search with home-area distances computed by the backend", async () => {
+    searchRequests.length = 0;
+    await page.goto("/search?q=bakery+ghent&type=maps");
+    await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(5);
+    expect(searchRequests.length).toBe(1);
+    // Ghent itself is 0 m from the configured home area and remains visible.
+    await expect(
+      page
+        .getByRole("article")
+        .filter({ hasText: "Ghent, Gent, East Flanders" })
+        .getByText(/· 0 m\b/),
+    ).toBeVisible();
+  });
+
+  const map = page.getByRole("region", { name: "Map of results" });
+  const activeFilters = page.getByRole("group", { name: "Active place filters" });
+
+  await when("I open Filters by keyboard and filter to Bakery within 1 km", async () => {
+    const filtersTrigger = page.getByRole("button", { name: "Filters" });
+    await filtersTrigger.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Filter places" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText("From Ghent.")).toBeVisible();
+    await dialog.getByLabel(/Bakery/).check();
+    await dialog.getByLabel("Within 1 km").check();
+    await dialog.getByRole("button", { name: "Apply" }).click();
+  });
+
+  await then(
+    "only in-radius bakeries remain with matching pin/list numbers and no extra search request",
+    async () => {
+      await expect(page).toHaveURL(/category=bakery/);
+      await expect(page).toHaveURL(/radiusKm=1/);
+      expect(searchRequests.length).toBe(1);
+      await expect(activeFilters.getByText("Showing 2 of 5 places")).toBeVisible();
+      // Mayana Bakery is ~1.04 km from Ghent so it is excluded at the 1 km boundary.
+      await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeHidden();
+      await expect(page.getByRole("link", { name: "Norman bakery" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Kultur Bakery" })).toBeVisible();
+      // Consistent pin & list numbering: 1 = Norman bakery, 2 = Kultur Bakery.
+      await expect(page.getByRole("button", { name: "Show Norman bakery on map" })).toHaveText("1");
+      await expect(map.getByRole("button", { name: "Show Norman bakery in list" })).toHaveText("1");
+      await expect(page.getByRole("button", { name: "Show Kultur Bakery on map" })).toHaveText("2");
+      await expect(map.getByRole("button", { name: "Show Kultur Bakery in list" })).toHaveText("2");
+    },
+  );
+
+  await when("I combine with Open at Sunday 10:00", async () => {
+    await page.getByRole("button", { name: "Open at…" }).click();
+    await page.getByLabel("Date").fill("2026-11-22");
+    await page.getByRole("combobox", { name: "Hour" }).click();
+    await page.getByRole("option", { name: "10" }).click();
+    await page.getByRole("combobox", { name: "Minute" }).click();
+    await page.getByRole("option", { name: "00" }).click();
+    await page.getByRole("button", { name: "Apply" }).click();
+  });
+
+  await then("Open at composes on top of category and radius filters", async () => {
+    await expect(page).toHaveURL(/openAt=2026-11-22T10%3A00/);
+    await expect(activeFilters.getByText("Showing 2 of 5 places")).toBeVisible();
+    await expect(
+      page
+        .getByRole("region", { name: /Open at 10:00/ })
+        .getByRole("link", { name: "Norman bakery" }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByRole("region", { name: /Hours unknown/ })
+        .getByRole("link", { name: "Kultur Bakery" }),
+    ).toBeVisible();
+    expect(searchRequests.length).toBe(1);
+  });
+
+  await when("I clear category/distance filters and then clear the time filter", async () => {
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(page).not.toHaveURL(/category=/);
+    await expect(page).not.toHaveURL(/radiusKm=/);
+    await expect(page).toHaveURL(/openAt=2026-11-22T10%3A00/);
+    await page.getByRole("button", { name: "Clear time filter" }).click();
+    await expect(page).not.toHaveURL(/openAt=/);
+    await expect(page.getByRole("article")).toHaveCount(5);
+    await page.goBack();
+    await page.goBack();
+  });
+
+  await then("Back restores the combined filters without an extra search request", async () => {
+    await expect(page).toHaveURL(/category=bakery/);
+    await expect(page).toHaveURL(/radiusKm=1/);
+    await expect(page).toHaveURL(/openAt=2026-11-22T10%3A00/);
+    await expect(activeFilters.getByText("Showing 2 of 5 places")).toBeVisible();
+    expect(searchRequests.length).toBe(1);
+  });
+
+  await when("I view the filtered map on a narrow mobile viewport", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+  });
+
+  await then("active filters and map stay usable without horizontal overflow", async () => {
+    await expect(page.getByRole("group", { name: "Active place filters" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
+  });
+});
+
 test("turning a tab off in Settings hides it from search until turned back on", async ({
   page,
 }) => {
