@@ -25,6 +25,7 @@ import { hasBang } from "../lib/format";
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
 import { convert } from "../lib/instant/currency";
 import { prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
+import { hasOpenModal } from "../lib/overlays";
 import { Favicon } from "./favicon";
 
 export type SearchBoxHandle = {
@@ -184,7 +185,7 @@ export function SearchBox({ initial = "", size = "md", autoFocus, type, lens, re
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
-      if (document.querySelector("dialog[open]")) return;
+      if (hasOpenModal()) return;
       e.preventDefault();
       inputRef.current?.focus();
       inputRef.current?.select();

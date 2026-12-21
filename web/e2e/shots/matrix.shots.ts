@@ -142,6 +142,17 @@ async function captureNoneView(page: Page, view: ViewName) {
       await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
       await expect(page.locator(".leaflet-tile-loaded").first()).toBeVisible();
       break;
+    case "maps-details":
+      await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=maps`);
+      await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+      await expect(page.locator(".leaflet-tile-loaded").first()).toBeVisible();
+      await page
+        .getByRole("article")
+        .filter({ hasText: "Mayana Bakery" })
+        .getByRole("button", { name: "Details for Mayana Bakery" })
+        .click();
+      await expect(page.getByRole("dialog", { name: "Mayana Bakery" })).toBeVisible();
+      break;
     case "suggestions": {
       await page.goto("/");
       const box = page.getByRole("combobox", { name: "Search" });

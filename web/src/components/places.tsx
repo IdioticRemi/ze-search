@@ -2,7 +2,7 @@ import { categoryLabel, hasCoordinates, mapLinks } from "../lib/map-links";
 import { formatDistance } from "../lib/distance";
 import { Menu } from "@base-ui/react/menu";
 import { Link } from "@tanstack/react-router";
-import { useContext, useState, useEffect, useRef } from "react";
+import { useContext, useState, useEffect, useRef, type ReactNode } from "react";
 import { MapSelection } from "../lib/map-selection";
 import { DirectionsQrDialog } from "./directions-qr";
 import type { PlaceInfo, Result } from "../gen/api";
@@ -14,16 +14,19 @@ export function HoursLine({
   place,
   now,
   offset,
+  wrap = false,
 }: {
   place: PlaceInfo;
   now?: Date;
   offset?: number;
+  wrap?: boolean;
 }) {
   const [clock, setClock] = useState(() => new Date());
   useEffect(() => {
+    if (now) return;
     const timer = setInterval(() => setClock(new Date()), 60_000);
     return () => clearInterval(timer);
-  }, []);
+  }, [now]);
   if (!place.openingHours) return null;
   const instant = now ?? clock;
   const hours = openingHours(
@@ -32,7 +35,11 @@ export function HoursLine({
     offset ?? -instant.getTimezoneOffset(),
     place.lon,
   );
-  return <p className="truncate text-sm text-muted">{hours?.text ?? place.openingHours}</p>;
+  return (
+    <p className={`${wrap ? "wrap-anywhere" : "truncate"} text-sm text-muted`}>
+      {hours?.text ?? place.openingHours}
+    </p>
+  );
 }
 
 const TARGETS: { id: MapsTarget; label: string }[] = [
@@ -42,7 +49,15 @@ const TARGETS: { id: MapsTarget; label: string }[] = [
   { id: "apple", label: "Apple Maps" },
 ];
 
-export function PlaceActions({ result, newTab }: { result: Result; newTab: boolean }) {
+export function PlaceActions({
+  result,
+  newTab,
+  extra,
+}: {
+  result: Result;
+  newTab: boolean;
+  extra?: ReactNode;
+}) {
   const target = useMapsTarget();
   const [copy, setCopy] = useState("");
   const [qrOpen, setQrOpen] = useState(false);
@@ -71,11 +86,13 @@ export function PlaceActions({ result, newTab }: { result: Result; newTab: boole
             Call
           </a>
         )}
+        {extra}
         <Menu.Root>
           <Menu.Trigger ref={menuTrigger} className={cls}>
             Open in…
           </Menu.Trigger>
           <Menu.Portal>
+            <Menu.Backdrop className="fixed inset-0 z-50" />
             <Menu.Positioner sideOffset={4} align="end" className="z-50 outline-none">
               <Menu.Popup className="max-w-[calc(100vw-2rem)] rounded-xl border border-line-strong bg-surface p-1 text-fg shadow-[var(--ze-shadow-lg)] outline-none">
                 {TARGETS.filter((t) => t.id !== target && (t.id !== "device" || isAndroid())).map(
@@ -204,7 +221,24 @@ export function PlaceItem({
       ) : (
         hours && <p className="truncate text-sm text-muted">{hours}</p>
       )}
-      <PlaceActions result={result} newTab={newTab} />
+      <PlaceActions
+        result={result}
+        newTab={newTab}
+        extra={
+          map && (
+            <button
+              type="button"
+              data-details-trigger=""
+              className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg px-2 text-sm text-link hover:bg-hover focus-visible:outline-link"
+              aria-label={`Details for ${result.title}`}
+              aria-expanded={map.detailsId === result.id}
+              onClick={(event) => map.openDetails(result.id, event.currentTarget)}
+            >
+              Details
+            </button>
+          )
+        }
+      />
     </article>
   );
 }

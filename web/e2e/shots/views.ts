@@ -21,6 +21,7 @@ export const VIEW_DEFS = [
   { name: "news", group: "none", core: false },
   { name: "videos", group: "none", core: false },
   { name: "maps", group: "none", core: false },
+  { name: "maps-details", group: "none", core: false },
   { name: "suggestions", group: "none", core: false },
   { name: "viewer", group: "none", core: false },
   { name: "empty-web", group: "none", core: false },
