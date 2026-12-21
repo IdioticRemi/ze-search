@@ -258,6 +258,20 @@ test("an unavailable watch never suggests deleting it before eligibility is know
   expect(line).not.toContain("Delete it");
 });
 
+test("a failed status refresh doesn't keep advising deletion from stale data", async () => {
+  const { getAlertsStatus } = await import("../lib/api");
+  vi.mocked(listWatches).mockResolvedValue([
+    { ...watch, status: "unavailable", providers: ["gone"] },
+  ]);
+  await render(<AlertsPage />);
+  const line = () => document.querySelector('[data-testid="watch-status"]')!.textContent;
+  expect(line()).toContain("Delete it");
+  vi.mocked(getAlertsStatus).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => qc.invalidateQueries({ queryKey: ["alerts", "status"] }));
+  await act(async () => {});
+  expect(line()).not.toContain("Delete it");
+});
+
 test("explains when there is nothing to show", async () => {
   vi.mocked(listWatches).mockResolvedValueOnce([]);
   vi.mocked(listAlertItems).mockResolvedValueOnce({ items: [], unread: 0, latestId: 0 });

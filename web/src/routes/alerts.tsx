@@ -425,7 +425,11 @@ function Watches({
             {watches.map((w) => {
               const av = status.data ? alertVertical(status.data, w.vertical) : undefined;
               const reason = status.data ? unavailableReason(status.data, av) : null;
-              const runnable = av ? av.providers.some((p) => w.providers.includes(p.type)) : null;
+              // Unknown after a failed refresh too: cached eligibility may be stale.
+              const runnable =
+                av && !status.isError
+                  ? av.providers.some((p) => w.providers.includes(p.type))
+                  : null;
               const cooling = !!w.checkAvailableAt && Date.parse(w.checkAvailableAt) > now;
               return (
                 <li key={w.id} className="flex flex-wrap items-start gap-3 p-4">
