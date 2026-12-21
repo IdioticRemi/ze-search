@@ -85,17 +85,22 @@ function AlertsContent() {
   });
   const unread = items.data?.pages[0]?.unread ?? 0;
   // The watch list and the inbox load independently, so a check can finish
-  // between them. When their unread counts disagree, reload the inbox (once
-  // per disagreement) so the page never shows a finished check without its links.
+  // between them. When their unread counts disagree, reload both once (per
+  // disagreement) so the page never shows a finished check without its links.
   const watchUnread = watches.data?.reduce((n, w) => n + w.unread, 0);
   const settled = !!items.data && !items.isFetching && !watches.isFetching;
   const resynced = useRef("");
   useEffect(() => {
-    if (!settled || watchUnread === undefined || watchUnread === unread) return;
+    if (!settled || watchUnread === undefined) return;
+    if (watchUnread === unread) {
+      resynced.current = ""; // in sync: the next disagreement reloads again
+      return;
+    }
     const key = `${watchUnread}:${unread}`;
     if (resynced.current === key) return;
     resynced.current = key;
     void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "items"] });
+    void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "watches"] });
     void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "summary"] });
   }, [settled, watchUnread, unread, qc]);
 
@@ -308,7 +313,7 @@ function Inbox({
   );
 }
 
-function statusLine(w: Watch, unavailable: string | null, now: number): string {
+function statusLine(w: Watch, unavailable: string | null, runnable: boolean, now: number): string {
   if (w.paused) return "Paused. Nothing is searched until you resume it.";
   if (isChecking(w)) return w.status === "pending" ? "Taking the first check…" : "Checking…";
   const last = w.lastCheckedAt ? `Checked ${formatPublished(w.lastCheckedAt, now)}` : "";
@@ -318,9 +323,12 @@ function statusLine(w: Watch, unavailable: string | null, now: number): string {
     case "failed":
       return `${last ? `${last}: ` : ""}no provider answered. Trying again ${retry}. Links already seen are kept.`;
     case "partial":
-      return `${last}: some providers didn't answer · ${next}`;
+      return `${last}: some sources didn't answer · ${next}`;
     case "unavailable":
-      return `Not running: ${unavailable ?? "the providers you approved for this watch aren't available. Delete it and watch the search again to approve the current ones."}`;
+      if (unavailable) return `Not running: ${unavailable}`;
+      // The tab works again and an approved provider is back: it just waits for its retry.
+      if (runnable) return `Couldn't run at the last check · ${next}`;
+      return "Not running: the providers you approved for this watch aren't available. Delete it and watch the search again to approve the current ones.";
     default:
       return [last, next].filter(Boolean).join(" · ");
   }
@@ -403,9 +411,9 @@ function Watches({
         {!!watches?.length && (
           <ul className="divide-y divide-line">
             {watches.map((w) => {
-              const reason = status.data
-                ? unavailableReason(status.data, alertVertical(status.data, w.vertical))
-                : null;
+              const av = status.data ? alertVertical(status.data, w.vertical) : undefined;
+              const reason = status.data ? unavailableReason(status.data, av) : null;
+              const runnable = !!av?.providers.some((p) => w.providers.includes(p.type));
               const cooling = !!w.checkAvailableAt && Date.parse(w.checkAvailableAt) > now;
               return (
                 <li key={w.id} className="flex flex-wrap items-start gap-3 p-4">
@@ -428,7 +436,7 @@ function Watches({
                       )}
                     </p>
                     <p className="mt-1 text-sm text-muted" data-testid="watch-status">
-                      {statusLine(w, reason, now)}
+                      {statusLine(w, reason, runnable, now)}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">

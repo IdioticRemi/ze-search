@@ -164,8 +164,14 @@ func (w *Worker) runWatch(ctx context.Context, rec store.WatchRecord) error {
 	// The batch can be stale by now (earlier polls take seconds): recheck the
 	// watch, its profile and the tab settings before doing anything, and the
 	// watch again once the poll is admitted (it may wait for a search slot).
-	runnable := func(ctx context.Context) (bool, error) { return w.store.WatchRunnable(ctx, rec) }
-	if ok, err := runnable(ctx); err != nil || !ok {
+	runnable := func(ctx context.Context) (bool, error) {
+		if ok, err := w.store.WatchRunnable(ctx, rec); err != nil || !ok {
+			return false, err
+		}
+		disabled, err := w.store.DisabledVerticals(ctx)
+		return err == nil && Watchable(rec.Def.Vertical) && !slices.Contains(disabled, rec.Def.Vertical), err
+	}
+	if ok, err := w.store.WatchRunnable(ctx, rec); err != nil || !ok {
 		return err
 	}
 	disabled, err := w.store.DisabledVerticals(ctx)

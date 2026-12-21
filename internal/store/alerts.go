@@ -206,6 +206,7 @@ func (c alertCodec) watchFromRow(r watchRow) (api.Watch, WatchDef, error) {
 		Paused:        r.paused,
 		Status:        api.WatchStatus(r.status),
 		LastCheckedAt: unixPtr(r.lastRun),
+		Providers:     append([]string{}, def.Providers...),
 		Unread:        r.unread,
 		Items:         r.items,
 		CreatedAt:     time.Unix(r.created, 0).UTC(),
@@ -547,14 +548,21 @@ func (s *Store) CommitWatchRun(ctx context.Context, rec WatchRecord, res WatchRu
 // watch and/or unread only, and older than item before when it is non-zero.
 func (s *Store) AlertItems(ctx context.Context, userID, watchID int64, unreadOnly bool, before int64, limit int) (api.AlertItemsResponse, error) {
 	out := api.AlertItemsResponse{Items: []api.AlertItem{}}
-	c, err := s.alertCodec(ctx, s.db, userID)
+	// One read transaction: the rows and the unread count come from the same
+	// snapshot, so a run committing in between can't make them disagree.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	c, err := s.alertCodec(ctx, tx, userID)
 	if errors.Is(err, ErrAlertsUnprotected) {
 		return out, nil
 	}
 	if err != nil {
 		return out, err
 	}
-	watches, defs, err := s.readWatches(ctx, s.db, c, userID)
+	watches, defs, err := s.readWatches(ctx, tx, c, userID)
 	if err != nil {
 		return out, err
 	}
@@ -577,7 +585,7 @@ func (s *Store) AlertItems(ctx context.Context, userID, watchID int64, unreadOnl
 	}
 	q += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return out, err
 	}
@@ -607,7 +615,7 @@ func (s *Store) AlertItems(ctx context.Context, userID, watchID int64, unreadOnl
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM watch_items WHERE user_id = ? AND read_at IS NULL`, userID).Scan(&out.Unread)
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watch_items WHERE user_id = ? AND read_at IS NULL`, userID).Scan(&out.Unread)
 	return out, err
 }
 

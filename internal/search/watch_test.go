@@ -91,6 +91,23 @@ func TestPollUsesConfirmedTypesAndRechecksAfterAdmission(t *testing.T) {
 		t.Fatal("a skipped poll contacted a provider")
 	}
 
+	// Eligibility is decided after admission: a provider switched to
+	// fallback while the poll waited is not contacted.
+	_, err := svc.Poll(ctx, r, PollOptions{Types: []string{pollType}, Ready: func(context.Context) (bool, error) {
+		svc.SetInstances([]provider.Instance{
+			{ID: 1, Type: pollType, UseMode: api.ProviderUseFallback, Provider: confirmed},
+			{ID: 2, Type: pollOtherType, UseMode: api.ProviderUseAlways, Provider: other},
+		})
+		return true, nil
+	}})
+	if !errors.Is(err, ErrNoProviders) || confirmed.calls.Load()+other.calls.Load() != 0 {
+		t.Fatalf("provider made ineligible during admission: err=%v calls=%d", err, confirmed.calls.Load()+other.calls.Load())
+	}
+	svc.SetInstances([]provider.Instance{
+		{ID: 1, Type: pollType, UseMode: api.ProviderUseAlways, Provider: confirmed},
+		{ID: 2, Type: pollOtherType, UseMode: api.ProviderUseAlways, Provider: other},
+	})
+
 	if _, err := svc.Poll(ctx, r, PollOptions{Types: []string{pollType}}); err != nil {
 		t.Fatal(err)
 	}

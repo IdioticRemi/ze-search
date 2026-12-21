@@ -1087,6 +1087,10 @@ export interface Watch {
   query: string;
   vertical: Vertical;
   /**
+   * Providers are the provider types the owner confirmed (the only ones polled).
+   */
+  providers: string[];
+  /**
    * Frequency is always "daily" for now.
    */
   frequency: string;

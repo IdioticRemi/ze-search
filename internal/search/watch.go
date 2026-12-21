@@ -86,9 +86,10 @@ type PollOptions struct {
 	// Types limits the poll to these provider types (the ones the user
 	// confirmed); other eligible instances are never contacted.
 	Types []string
-	// Ready runs after per-profile admission, right before any provider is
-	// contacted; false skips the poll (ErrPollSkipped). Admission can wait
-	// behind foreground searches, so the caller rechecks its state here.
+	// Ready runs after per-profile admission, right before eligibility is
+	// decided and any provider is contacted; false skips the poll
+	// (ErrPollSkipped). Admission can wait behind foreground searches, so the
+	// caller rechecks its state (watch, settings) here.
 	Ready func(context.Context) (bool, error)
 }
 
@@ -100,10 +101,8 @@ type PollOptions struct {
 func (s *Service) Poll(ctx context.Context, r Request, opt PollOptions) (*PollResult, error) {
 	r.Text = strings.Join(strings.Fields(r.Text), " ")
 	r.Cursor = ""
-	all, _ := s.WatchProviders(r.Vertical)
-	eligible := slices.DeleteFunc(all, func(in provider.Instance) bool { return !slices.Contains(opt.Types, in.Type) })
-	if len(eligible) == 0 {
-		return nil, ErrNoProviders
+	if len(s.pollProviders(r.Vertical, opt.Types)) == 0 {
+		return nil, ErrNoProviders // don't wait for a slot just to find nothing
 	}
 	release, err := s.acquireScope(ctx, r.Scope)
 	if err != nil {
@@ -118,6 +117,11 @@ func (s *Service) Poll(ctx context.Context, r Request, opt PollOptions) (*PollRe
 		if !ok {
 			return nil, ErrPollSkipped
 		}
+	}
+	// Admission can take a while: decide eligibility now, not before waiting.
+	eligible := s.pollProviders(r.Vertical, opt.Types)
+	if len(eligible) == 0 {
+		return nil, ErrNoProviders
 	}
 	out := &PollResult{Healthy: map[int64][]api.Result{}, Down: map[int64][]string{}}
 	outcomes := s.runWave(ctx, eligible, nil, r, providerDeadline)
@@ -145,6 +149,11 @@ func (s *Service) Poll(ctx context.Context, r Request, opt PollOptions) (*PollRe
 		return nil, err
 	}
 	return out, nil
+}
+
+func (s *Service) pollProviders(v provider.Vertical, types []string) []provider.Instance {
+	eligible, _ := s.WatchProviders(v)
+	return slices.DeleteFunc(eligible, func(in provider.Instance) bool { return !slices.Contains(types, in.Type) })
 }
 
 // InstanceType returns the provider type of a configured instance ("" if unknown).

@@ -58,6 +58,7 @@ const watch: Watch = {
   id: 1,
   query: "rust async",
   vertical: "web",
+  providers: ["searxng"],
   frequency: "daily",
   paused: false,
   status: "ok",
@@ -139,7 +140,9 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
-  vi.clearAllMocks();
+  // Also drops unused mockResolvedValueOnce values, so one failing test can't
+  // leak its responses into the next.
+  vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -199,18 +202,34 @@ test("older inbox items load in pages", async () => {
   expect(byText("Show older links")).toBeUndefined();
 });
 
-test("reloads the inbox when a check finished between the two loads", async () => {
+test("reloads the inbox whenever a check finished between the two loads", async () => {
   // The inbox loaded before the run committed; the watch list after it.
-  vi.mocked(listWatches).mockResolvedValue([{ ...watch, unread: 2 }]);
+  const behind = { items: [items[1]!], unread: 0 };
+  const caughtUp = { items: [{ ...items[0]!, read: false }, items[1]!], unread: 1 };
+  vi.mocked(listWatches)
+    .mockResolvedValueOnce([watch])
+    .mockResolvedValueOnce([watch])
+    .mockResolvedValueOnce([{ ...watch, unread: 0 }])
+    .mockResolvedValueOnce([watch])
+    .mockResolvedValueOnce([watch]);
   vi.mocked(listAlertItems)
-    .mockResolvedValueOnce({ items: [items[1]!], unread: 1 })
-    .mockResolvedValue({ items, unread: 2 });
+    .mockResolvedValueOnce(behind)
+    .mockResolvedValueOnce(caughtUp)
+    .mockResolvedValueOnce({ items: [items[1]!], unread: 0 })
+    .mockResolvedValueOnce(behind)
+    .mockResolvedValueOnce(caughtUp);
   await render(<AlertsPage />);
   await act(async () => {});
   expect(listAlertItems).toHaveBeenCalledTimes(2);
   expect(byText("Brand new post", "a")).toBeDefined();
-  vi.mocked(listWatches).mockResolvedValue([watch]);
-  vi.mocked(listAlertItems).mockResolvedValue({ items, unread: 1 });
+
+  // Read and in sync again; then the same race happens once more.
+  await act(async () => qc.invalidateQueries({ queryKey: ["alerts"] }));
+  await act(async () => {});
+  await act(async () => qc.invalidateQueries({ queryKey: ["alerts"] }));
+  await act(async () => {});
+  expect(listAlertItems).toHaveBeenCalledTimes(5);
+  expect(byText("Brand new post", "a")).toBeDefined();
 });
 
 test("explains when there is nothing to show", async () => {

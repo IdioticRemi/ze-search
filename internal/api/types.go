@@ -884,6 +884,8 @@ type Watch struct {
 	ID       int64    `json:"id"`
 	Query    string   `json:"query"`
 	Vertical Vertical `json:"vertical"`
+	// Providers are the provider types the owner confirmed (the only ones polled).
+	Providers []string `json:"providers"`
 	// Frequency is always "daily" for now.
 	Frequency     string      `json:"frequency"`
 	Paused        bool        `json:"paused"`
