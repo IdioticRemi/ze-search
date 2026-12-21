@@ -241,12 +241,17 @@ func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareRe
 		}()
 	}
 	wg.Wait()
-	// Hold the single per-request admission slot until every detached upstream
-	// call (if the caller canceled early) actually completes.
-	go func() {
+	// Release synchronously on normal completion; only detach the WaitGroup
+	// drain when the caller canceled early while upstream work may still run.
+	if ctx.Err() == nil {
 		inflight.Wait()
 		release()
-	}()
+	} else {
+		go func() {
+			inflight.Wait()
+			release()
+		}()
+	}
 
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -444,6 +449,9 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 				sv := res.Val.(sfVal)
 				resp = sv.resp
 				elapsed = sv.elapsed
+				if len(r.LensDomains) > 0 && resp != nil && len(resp.Degraded) > 0 && compareCacheTTL(resp, r.LensDomains) == 0 {
+					s.compareCache.LimitTTL(cacheKey, 0)
+				}
 			}
 		case <-ctx.Done():
 			// Caller left while the flight may still be running; keep the
