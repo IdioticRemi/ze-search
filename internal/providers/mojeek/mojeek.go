@@ -38,6 +38,7 @@ func init() {
 		Name:        "Mojeek",
 		Description: "Independent UK web index with no user tracking.",
 		Verticals:   []string{string(provider.VerticalWeb)},
+		Metered:     true,
 		PricingNote: "About £2 per 1,000 requests, pay as you go; card required, no auto-charge.",
 		PrivacyNote: "No tracking. API queries kept up to 90 days solely to fix faults; zero retention only on custom plans.",
 		KeyURL:      "https://www.mojeek.com/services/search/web-search-api/",

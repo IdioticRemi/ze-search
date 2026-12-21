@@ -29,10 +29,11 @@ import { SetupGapState } from "../components/setup-gaps";
 import { isSetupGap } from "../lib/api";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Clock, Languages, Loader2, MapPin, Sparkles, X } from "lucide-react";
+import { Clock, Columns2, Languages, Loader2, MapPin, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MapBounds, SearchResponse } from "../gen/api";
 import { AIAnswer } from "../components/ai-answer";
+import { CompareView } from "../components/compare-view";
 import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { VideoResults } from "../components/videos";
 import { ImageResults } from "../components/images";
@@ -69,6 +70,7 @@ import {
   languageLabel,
   type SearchLanguage,
 } from "../lib/languages";
+import { compareSourcesQuery } from "../lib/compare";
 import { coverageSearchParams, removeOmitHost, splitOmitParam } from "../lib/omit";
 import {
   lensesQuery,
@@ -245,6 +247,9 @@ function AuthenticatedSearchPage({
   const videos = type === "videos";
   const maps = type === "maps";
   const web = !type || type === "web";
+  const compare = web && !page && params.compare === "1";
+  const compareSourcesQ = useQuery({ ...compareSourcesQuery, enabled: web && !page });
+  const canCompare = (compareSourcesQ.data?.sources.length ?? 0) >= 2;
   const rawBbox = maps ? params.bbox : undefined;
   const hasBbox = maps && rawBbox !== undefined;
   const committedBounds = useMemo(() => parseMapBounds(rawBbox), [rawBbox]);
@@ -282,7 +287,7 @@ function AuthenticatedSearchPage({
   // null means a decision still needs data. Any definitive negative releases
   // results immediately; explicit requests don't depend on automatic prefs.
   const explicit = params.ai === "1";
-  const wantsAI = web && !page && (explicit || isQuestion(q));
+  const wantsAI = web && !page && !compare && (explicit || isQuestion(q));
   const configKnown = keyMode
     ? aiStatus !== undefined || aiStatusQ.isFetched || aiStatusQ.isError
     : aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
@@ -310,6 +315,7 @@ function AuthenticatedSearchPage({
     lang,
     omit,
     canonicalBbox,
+    compare,
   ]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
@@ -318,7 +324,7 @@ function AuthenticatedSearchPage({
     setPanel({ ...panel, decision });
   }
   const aiDecided = panel.decision !== null;
-  const showAI = aiReady && web && !page && (panel.decision === true || panel.asked);
+  const showAI = aiReady && web && !page && !compare && (panel.decision === true || panel.asked);
 
   const query = useQuery({
     ...searchQuery({
@@ -331,7 +337,7 @@ function AuthenticatedSearchPage({
       omit,
       bbox: maps ? canonicalBbox : undefined,
     }),
-    enabled: q.trim() !== "" && !images && !videos && !invalidBbox,
+    enabled: q.trim() !== "" && !images && !videos && !invalidBbox && !compare,
     placeholderData: (previous, previousQuery) =>
       sameResultScope(previousQuery?.queryKey, lens, lang, omit)
         ? keepPreviousData(previous)
@@ -373,7 +379,9 @@ function AuthenticatedSearchPage({
   const infobox = web && info.key === decisionKey ? info.box : undefined;
   const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
   const paywallAllowed =
-    (web || type === "news") && paywallCheckAllows(prefsQ.data?.articlePaywallCheck, type ?? "web");
+    !compare &&
+    (web || type === "news") &&
+    paywallCheckAllows(prefsQ.data?.articlePaywallCheck, type ?? "web");
   const paywallHandles = useMemo(() => {
     if (!paywallAllowed || !hasData || !aiDecided || !data) return [];
     const seen = new Set<string>();
@@ -410,17 +418,18 @@ function AuthenticatedSearchPage({
   );
   // Computed during render, so the card is in the first paint above the skeletons.
   const local = useMemo(() => {
-    if (!web || page || lens || hasBang(q)) return null;
+    if (!web || page || lens || compare || hasBang(q)) return null;
     const ctx = deviceContext();
     const answer = instantAnswer(q, ctx);
     return { ctx, answer, currency: answer ? null : currencyCandidate(q) };
-  }, [q, web, page, lens]);
+  }, [q, web, page, lens, compare]);
   const instant = local?.answer ?? null;
   // Rates are only requested for a currency query, and never with the setting off.
   const currencyOn = prefsQ.data?.currencyRates;
   const currency = currencyOn === false ? null : (local?.currency ?? null);
   const ratesQ = useQuery({ ...ratesQuery, enabled: !!currency && currencyOn === true });
-  const isLocal = !lens && web && !page && !showAI && params.ai !== "1" && localIntent(q);
+  const isLocal =
+    !lens && web && !page && !compare && !showAI && params.ai !== "1" && localIntent(q);
   const lookup = isLocal && prefsQ.data?.placesInWeb === true && available.includes("maps");
   const reservePlaces =
     isLocal &&
@@ -716,6 +725,7 @@ function AuthenticatedSearchPage({
               type={type}
               lens={lens}
               historyOwner={historyOwner}
+              disableSuggest={compare}
             />
           </div>
           <div className="ml-auto flex">
@@ -726,576 +736,612 @@ function AuthenticatedSearchPage({
       </header>
 
       <div className="safe-area-x mx-auto flex max-w-[80rem] gap-8 pt-4 pb-16 sm:[--page-gutter:1.5rem]">
-        <div aria-hidden className="hidden shrink-0 md:block md:w-40" />
-        <div className={`min-w-0 flex-1 ${images || maps ? "" : "md:max-w-[44rem]"}`}>
-          <div className="mb-3 flex min-h-11 flex-wrap items-center gap-2 sm:gap-3">
-            <VerticalTabs
-              q={q}
-              time={time}
-              lens={lens}
-              lang={lang}
-              omit={omit}
-              active={type ?? "web"}
-              available={available}
-              hidden={hidden}
-            />
-            {vertical.time && (
-              <Select
-                label="Time range"
-                value={time ?? "any"}
-                onChange={(v) =>
-                  void navigate({
-                    to: "/search",
-                    search: { q, time: v === "any" ? undefined : v, type, lens, lang, omit },
-                  })
-                }
-                items={TIME_OPTIONS}
-                icon={<Clock aria-hidden className="size-3.5" />}
-                triggerClassName={
-                  time
-                    ? "border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
-                    : "text-fg-soft"
-                }
+        <div aria-hidden className={`hidden shrink-0 ${compare ? "" : "md:block md:w-40"}`} />
+        <div className={`min-w-0 flex-1 ${images || maps || compare ? "" : "md:max-w-[44rem]"}`}>
+          {compare ? (
+            <main className="min-w-0">
+              <CompareView
+                key={JSON.stringify([q, time ?? "", lang ?? "", lens ?? "", omit ?? ""])}
+                q={q}
+                time={time}
+                lang={lang}
+                lens={lens}
+                lensName={activeLens?.name}
+                omit={omit}
+                favicons={prefs.favicons}
+                newTab={prefs.openInNewTab}
               />
-            )}
-            {maps && (effectiveOpenAt || (isPlaceResults && !error)) && (
-              <OpenAtPicker
-                value={effectiveOpenAtRaw}
-                onChange={setOpenAt}
-                triggerRef={openAtTrigger}
-                disabled={placeActionsDisabled}
-              />
-            )}
-            {maps && (hasLocalFilter || (isPlaceResults && !error)) && (
-              <PlaceFiltersPicker
-                value={effectiveFilterState}
-                options={categoryOptions}
-                homeArea={prefsQ.data?.homeArea}
-                prefsLoaded={!!prefsQ.data}
-                withDistance={filteredPlaces?.withDistance ?? 0}
-                missingDistance={filteredPlaces?.missingDistance ?? 0}
-                onChange={setPlaceFilters}
-                triggerRef={filtersTrigger}
-                disabled={placeActionsDisabled}
-              />
-            )}
-            {hasBbox && (
-              <button
-                type="button"
-                onClick={clearArea}
-                className="inline-flex h-9 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-link/40 bg-link/8 px-3 text-sm font-medium text-link hover:border-link/60 pointer-coarse:min-h-11"
-              >
-                <span>Clear area</span>
-                <X aria-hidden className="size-3.5 shrink-0" />
-              </button>
-            )}
-            <Select<typeof DEFAULT_LANGUAGE_VALUE | SearchLanguage>
-              label="Results language"
-              value={lang ?? DEFAULT_LANGUAGE_VALUE}
-              valueLabel={
-                lang ? (
-                  languageLabel(lang)
-                ) : prefsQ.data ? (
-                  <>
-                    <span>{languageLabel(prefsQ.data.language)}</span>
-                    <span className="sr-only"> (default)</span>
-                  </>
-                ) : (
-                  "Language"
-                )
-              }
-              onChange={(value) => {
-                const next: Record<string, unknown> = {
-                  ...(maps ? params : {}),
-                  q,
-                  time: vertical.time ? time : undefined,
-                  type,
-                  lens,
-                  lang: value === DEFAULT_LANGUAGE_VALUE ? undefined : value,
-                  omit,
-                  openAt: params.openAt,
-                };
-                if (placeFilterState.category) next.category = placeFilterState.category;
-                else delete next.category;
-                if (placeFilterState.radiusKm) next.radiusKm = placeFilterState.radiusKm;
-                else delete next.radiusKm;
-                void navigate({
-                  to: "/search",
-                  search: next as typeof params,
-                });
-              }}
-              items={[
-                {
-                  value: DEFAULT_LANGUAGE_VALUE,
-                  label: prefsQ.data
-                    ? `Use my default (${languageLabel(prefsQ.data.language)})`
-                    : "Use my default",
-                },
-                ...LANGUAGES,
-              ]}
-              icon={<Languages aria-hidden className="size-3.5 shrink-0" />}
-              triggerClassName={
-                lang
-                  ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
-                  : "max-w-full text-fg-soft"
-              }
-            />
-            {supportsLens(type ?? "web") && !!lenses.data?.length && (
-              <Select
-                label="Lens"
-                value={lens ?? "all"}
-                onChange={(value) =>
-                  void navigate({
-                    to: "/search",
-                    search: {
-                      q,
-                      time,
-                      type,
-                      lens: value === "all" ? undefined : value,
-                      lang,
-                      omit,
-                    },
-                  })
-                }
-                items={[
-                  { value: "all", label: "All sites" },
-                  ...lenses.data.map((item) => ({ value: String(item.id), label: item.name })),
-                ]}
-                triggerClassName={
-                  lens
-                    ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
-                    : "text-fg-soft"
-                }
-              />
-            )}
-            {lens && <SearchAllSites q={q} time={time} type={type} lang={lang} omit={omit} />}
-            {aiReady && web && !showAI && !page && data && data.results.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setPanel((p) => ({ ...p, asked: true }))}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
-              >
-                <Sparkles aria-hidden className="size-3.5 text-accent" />
-                Ask AI
-              </button>
-            )}
-            {data && !stale && !images && (
-              <span className="ml-auto hidden text-[0.8125rem] text-muted tabular-nums sm:inline">
-                {data.tookMs > 0 ? `${(data.tookMs / 1000).toFixed(2)} s` : "cached"}
-              </span>
-            )}
-          </div>
-          {omittedHosts.length > 0 && (
-            <div
-              role="group"
-              aria-label="Excluded sites"
-              className="mb-3 flex flex-wrap items-center gap-2"
-            >
-              {omittedHosts.map((host) => (
-                <Link
-                  key={host}
-                  to="/search"
-                  search={{
-                    q,
-                    page,
-                    time: vertical.time ? time : undefined,
-                    type,
-                    lens,
-                    lang,
-                    omit: removeOmitHost(omit, host),
-                  }}
-                  className="inline-flex h-9 max-w-full items-center gap-1.5 rounded-lg border border-link/40 bg-link/8 px-3 text-sm font-medium text-link hover:border-link/60 pointer-coarse:min-h-11"
-                >
-                  <span className="min-w-0 truncate">Excluding {host}</span>
-                  <span className="sr-only">, remove</span>
-                  <X aria-hidden className="size-3.5 shrink-0" />
-                </Link>
-              ))}
-            </div>
-          )}
-
-          {maps && filteredPlaces && hasLocalFilter && (
-            <ActivePlaceFilters
-              value={effectiveFilterState}
-              visibleCount={visiblePlaceCount}
-              totalCount={filteredPlaces.total}
-              homeArea={prefsQ.data?.homeArea}
-              withDistance={filteredPlaces.withDistance}
-              disabled={placeActionsDisabled}
-              onClearCategory={() => clearPlaceFilter({ category: undefined })}
-              onClearRadius={() => clearPlaceFilter({ radiusKm: undefined })}
-              onClearAll={() => clearPlaceFilter({ category: undefined, radiusKm: undefined })}
-            />
-          )}
-
-          {images ? (
-            <ImageResults
-              onEditQuery={editQuery}
-              q={q}
-              lens={lens}
-              lensName={activeLens?.name}
-              lang={lang}
-              time={time}
-              img={params.img}
-              ip={params.ip}
-              newTab={prefs.openInNewTab}
-            />
-          ) : videos ? (
-            <VideoResults
-              onEditQuery={editQuery}
-              key={JSON.stringify([q, time, lang])}
-              q={q}
-              time={time}
-              lang={lang}
-              newTab={prefs.openInNewTab}
-              favicons={prefs.favicons}
-              siteRules={siteRules}
-              editsDisabled={!prefsQ.data}
-            />
+            </main>
           ) : (
             <>
-              <p className="sr-only" role="status" aria-live="polite">
-                {isPending
-                  ? "Searching…"
-                  : filteredPlaces?.noMatches
-                    ? `No places match your filters (0 of ${filteredPlaces.total})`
-                    : openGroups && filteredPlaces
-                      ? `${hasLocalFilter ? `Showing ${visiblePlaceCount} of ${filteredPlaces.total} places. ` : ""}${openGroups.open.length} open, ${openGroups.unknown.length} with unknown hours, ${openGroups.closed} closed hidden`
-                      : filteredPlaces && hasLocalFilter
-                        ? `Showing ${filteredPlaces.visible.length} of ${filteredPlaces.total} places`
-                        : data
-                          ? `${data.results.length} results`
-                          : ""}
-              </p>
-
-              {instant && (
-                <div className="mb-6">
-                  <InstantAnswerCard answer={instant} />
-                </div>
-              )}
-              {currency && local && (
-                <div className="mb-6">
-                  <CurrencyAnswerCard
-                    query={currency}
-                    rates={ratesQ.data}
-                    failed={ratesQ.isError || prefsQ.isError}
-                    ctx={local.ctx}
+              <div className="mb-3 flex min-h-11 flex-wrap items-center gap-2 sm:gap-3">
+                <VerticalTabs
+                  q={q}
+                  time={time}
+                  lens={lens}
+                  lang={lang}
+                  omit={omit}
+                  active={type ?? "web"}
+                  available={available}
+                  hidden={hidden}
+                />
+                {vertical.time && (
+                  <Select
+                    label="Time range"
+                    value={time ?? "any"}
+                    onChange={(v) =>
+                      void navigate({
+                        to: "/search",
+                        search: { q, time: v === "any" ? undefined : v, type, lens, lang, omit },
+                      })
+                    }
+                    items={TIME_OPTIONS}
+                    icon={<Clock aria-hidden className="size-3.5" />}
+                    triggerClassName={
+                      time
+                        ? "border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                        : "text-fg-soft"
+                    }
                   />
+                )}
+                {maps && (effectiveOpenAt || (isPlaceResults && !error)) && (
+                  <OpenAtPicker
+                    value={effectiveOpenAtRaw}
+                    onChange={setOpenAt}
+                    triggerRef={openAtTrigger}
+                    disabled={placeActionsDisabled}
+                  />
+                )}
+                {maps && (hasLocalFilter || (isPlaceResults && !error)) && (
+                  <PlaceFiltersPicker
+                    value={effectiveFilterState}
+                    options={categoryOptions}
+                    homeArea={prefsQ.data?.homeArea}
+                    prefsLoaded={!!prefsQ.data}
+                    withDistance={filteredPlaces?.withDistance ?? 0}
+                    missingDistance={filteredPlaces?.missingDistance ?? 0}
+                    onChange={setPlaceFilters}
+                    triggerRef={filtersTrigger}
+                    disabled={placeActionsDisabled}
+                  />
+                )}
+                {hasBbox && (
+                  <button
+                    type="button"
+                    onClick={clearArea}
+                    className="inline-flex h-9 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-link/40 bg-link/8 px-3 text-sm font-medium text-link hover:border-link/60 pointer-coarse:min-h-11"
+                  >
+                    <span>Clear area</span>
+                    <X aria-hidden className="size-3.5 shrink-0" />
+                  </button>
+                )}
+                <Select<typeof DEFAULT_LANGUAGE_VALUE | SearchLanguage>
+                  label="Results language"
+                  value={lang ?? DEFAULT_LANGUAGE_VALUE}
+                  valueLabel={
+                    lang ? (
+                      languageLabel(lang)
+                    ) : prefsQ.data ? (
+                      <>
+                        <span>{languageLabel(prefsQ.data.language)}</span>
+                        <span className="sr-only"> (default)</span>
+                      </>
+                    ) : (
+                      "Language"
+                    )
+                  }
+                  onChange={(value) => {
+                    const next: Record<string, unknown> = {
+                      ...(maps ? params : {}),
+                      q,
+                      time: vertical.time ? time : undefined,
+                      type,
+                      lens,
+                      lang: value === DEFAULT_LANGUAGE_VALUE ? undefined : value,
+                      omit,
+                      openAt: params.openAt,
+                    };
+                    if (placeFilterState.category) next.category = placeFilterState.category;
+                    else delete next.category;
+                    if (placeFilterState.radiusKm) next.radiusKm = placeFilterState.radiusKm;
+                    else delete next.radiusKm;
+                    void navigate({
+                      to: "/search",
+                      search: next as typeof params,
+                    });
+                  }}
+                  items={[
+                    {
+                      value: DEFAULT_LANGUAGE_VALUE,
+                      label: prefsQ.data
+                        ? `Use my default (${languageLabel(prefsQ.data.language)})`
+                        : "Use my default",
+                    },
+                    ...LANGUAGES,
+                  ]}
+                  icon={<Languages aria-hidden className="size-3.5 shrink-0" />}
+                  triggerClassName={
+                    lang
+                      ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                      : "max-w-full text-fg-soft"
+                  }
+                />
+                {supportsLens(type ?? "web") && !!lenses.data?.length && (
+                  <Select
+                    label="Lens"
+                    value={lens ?? "all"}
+                    onChange={(value) =>
+                      void navigate({
+                        to: "/search",
+                        search: {
+                          q,
+                          time,
+                          type,
+                          lens: value === "all" ? undefined : value,
+                          lang,
+                          omit,
+                        },
+                      })
+                    }
+                    items={[
+                      { value: "all", label: "All sites" },
+                      ...lenses.data.map((item) => ({ value: String(item.id), label: item.name })),
+                    ]}
+                    triggerClassName={
+                      lens
+                        ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                        : "text-fg-soft"
+                    }
+                  />
+                )}
+                {lens && <SearchAllSites q={q} time={time} type={type} lang={lang} omit={omit} />}
+                {aiReady && web && !showAI && !page && data && data.results.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPanel((p) => ({ ...p, asked: true }))}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
+                  >
+                    <Sparkles aria-hidden className="size-3.5 text-accent" />
+                    Ask AI
+                  </button>
+                )}
+                {canCompare && web && !page && (
+                  <Link
+                    to="/search"
+                    search={{ q, time, lens, lang, omit, compare: "1" }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
+                  >
+                    <Columns2 aria-hidden className="size-3.5 text-muted" />
+                    Compare
+                  </Link>
+                )}
+                {data && !stale && !images && (
+                  <span className="ml-auto hidden text-[0.8125rem] text-muted tabular-nums sm:inline">
+                    {data.tookMs > 0 ? `${(data.tookMs / 1000).toFixed(2)} s` : "cached"}
+                  </span>
+                )}
+              </div>
+              {omittedHosts.length > 0 && (
+                <div
+                  role="group"
+                  aria-label="Excluded sites"
+                  className="mb-3 flex flex-wrap items-center gap-2"
+                >
+                  {omittedHosts.map((host) => (
+                    <Link
+                      key={host}
+                      to="/search"
+                      search={{
+                        q,
+                        page,
+                        time: vertical.time ? time : undefined,
+                        type,
+                        lens,
+                        lang,
+                        omit: removeOmitHost(omit, host),
+                      }}
+                      className="inline-flex h-9 max-w-full items-center gap-1.5 rounded-lg border border-link/40 bg-link/8 px-3 text-sm font-medium text-link hover:border-link/60 pointer-coarse:min-h-11"
+                    >
+                      <span className="min-w-0 truncate">Excluding {host}</span>
+                      <span className="sr-only">, remove</span>
+                      <X aria-hidden className="size-3.5 shrink-0" />
+                    </Link>
+                  ))}
                 </div>
               )}
 
-              {showAI && (
-                <AIAnswer
-                  key={JSON.stringify([q, time, lens, lang, omit, aiModelKey, evidence])}
-                  params={{ q, time, lens, lang, omit }}
-                  ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
-                  evidence={evidence}
-                  favicons={prefs.favicons}
-                  newTab={prefs.openInNewTab}
-                  model={aiModelKey}
-                  readPages={aiReadPages}
+              {maps && filteredPlaces && hasLocalFilter && (
+                <ActivePlaceFilters
+                  value={effectiveFilterState}
+                  visibleCount={visiblePlaceCount}
+                  totalCount={filteredPlaces.total}
+                  homeArea={prefsQ.data?.homeArea}
+                  withDistance={filteredPlaces.withDistance}
+                  disabled={placeActionsDisabled}
+                  onClearCategory={() => clearPlaceFilter({ category: undefined })}
+                  onClearRadius={() => clearPlaceFilter({ radiusKm: undefined })}
+                  onClearAll={() => clearPlaceFilter({ category: undefined, radiusKm: undefined })}
                 />
               )}
 
-              {webPlaces.visible && <div className="mb-6 xl:hidden">{placeCard}</div>}
+              {images ? (
+                <ImageResults
+                  onEditQuery={editQuery}
+                  q={q}
+                  lens={lens}
+                  lensName={activeLens?.name}
+                  lang={lang}
+                  time={time}
+                  img={params.img}
+                  ip={params.ip}
+                  newTab={prefs.openInNewTab}
+                />
+              ) : videos ? (
+                <VideoResults
+                  onEditQuery={editQuery}
+                  key={JSON.stringify([q, time, lang])}
+                  q={q}
+                  time={time}
+                  lang={lang}
+                  newTab={prefs.openInNewTab}
+                  favicons={prefs.favicons}
+                  siteRules={siteRules}
+                  editsDisabled={!prefsQ.data}
+                />
+              ) : (
+                <>
+                  <p className="sr-only" role="status" aria-live="polite">
+                    {isPending
+                      ? "Searching…"
+                      : filteredPlaces?.noMatches
+                        ? `No places match your filters (0 of ${filteredPlaces.total})`
+                        : openGroups && filteredPlaces
+                          ? `${hasLocalFilter ? `Showing ${visiblePlaceCount} of ${filteredPlaces.total} places. ` : ""}${openGroups.open.length} open, ${openGroups.unknown.length} with unknown hours, ${openGroups.closed} closed hidden`
+                          : filteredPlaces && hasLocalFilter
+                            ? `Showing ${filteredPlaces.visible.length} of ${filteredPlaces.total} places`
+                            : data
+                              ? `${data.results.length} results`
+                              : ""}
+                  </p>
 
-              {infobox && aiDecided && (
-                <div className="mb-6 xl:hidden">
-                  <InfoboxCard
-                    key={decisionKey}
-                    box={infobox}
-                    newTab={prefs.openInNewTab}
-                    compact
-                  />
-                </div>
-              )}
+                  {instant && (
+                    <div className="mb-6">
+                      <InstantAnswerCard answer={instant} />
+                    </div>
+                  )}
+                  {currency && local && (
+                    <div className="mb-6">
+                      <CurrencyAnswerCard
+                        query={currency}
+                        rates={ratesQ.data}
+                        failed={ratesQ.isError || prefsQ.isError}
+                        ctx={local.ctx}
+                      />
+                    </div>
+                  )}
 
-              <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
-                <SiteRuleNotice siteRules={siteRules} />
-                {(isPending || !aiDecided) && !invalidBbox && !renderSingleMap && (
-                  <ResultSkeleton />
-                )}
-
-                {invalidBbox && aiDecided && areaErrorBody}
-
-                {error && !data && !invalidBbox && aiDecided && isSetupGap(error) && (
-                  <SetupGapState error={error} q={q} type={type} />
-                )}
-                {error &&
-                  !data &&
-                  !invalidBbox &&
-                  aiDecided &&
-                  !isSetupGap(error) &&
-                  !renderSingleMap &&
-                  (areaErrorBody ?? (
-                    <ErrorState
-                      title={invalidLens ? "This lens is unavailable" : undefined}
-                      message={errMsg}
-                      onRetry={invalidLens ? undefined : retrySearch}
-                      retrying={isFetching}
+                  {showAI && (
+                    <AIAnswer
+                      key={JSON.stringify([q, time, lens, lang, omit, aiModelKey, evidence])}
+                      params={{ q, time, lens, lang, omit }}
+                      ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
+                      evidence={evidence}
+                      favicons={prefs.favicons}
+                      newTab={prefs.openInNewTab}
+                      model={aiModelKey}
+                      readPages={aiReadPages}
                     />
-                  ))}
+                  )}
 
-                {renderSingleMap && (
-                  <MapResults
-                    key={JSON.stringify([data?.query ?? q, lang ?? ""])}
-                    results={filteredPlaces ? filteredPlaces.visible : []}
-                    groups={filteredPlaces ? openGroups : null}
-                    committedBounds={committedBounds}
-                    fitKey={mapFitKey}
-                    isPlaceholder={isPlaceholderData}
-                    keepMap={committedBounds !== null || keepPlaceholderMap}
-                    onBoundsChange={handleBoundsChange}
-                    toolbar={showAreaToolbar ? areaToolbar : undefined}
-                    newTab={prefs.openInNewTab}
-                  >
-                    <div className="space-y-3">
-                      {error && (
+                  {webPlaces.visible && <div className="mb-6 xl:hidden">{placeCard}</div>}
+
+                  {infobox && aiDecided && (
+                    <div className="mb-6 xl:hidden">
+                      <InfoboxCard
+                        key={decisionKey}
+                        box={infobox}
+                        newTab={prefs.openInNewTab}
+                        compact
+                      />
+                    </div>
+                  )}
+
+                  <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
+                    <SiteRuleNotice siteRules={siteRules} />
+                    {(isPending || !aiDecided) && !invalidBbox && !renderSingleMap && (
+                      <ResultSkeleton />
+                    )}
+
+                    {invalidBbox && aiDecided && areaErrorBody}
+
+                    {error && !data && !invalidBbox && aiDecided && isSetupGap(error) && (
+                      <SetupGapState error={error} q={q} type={type} />
+                    )}
+                    {error &&
+                      !data &&
+                      !invalidBbox &&
+                      aiDecided &&
+                      !isSetupGap(error) &&
+                      !renderSingleMap &&
+                      (areaErrorBody ?? (
+                        <ErrorState
+                          title={invalidLens ? "This lens is unavailable" : undefined}
+                          message={errMsg}
+                          onRetry={invalidLens ? undefined : retrySearch}
+                          retrying={isFetching}
+                        />
+                      ))}
+
+                    {renderSingleMap && (
+                      <MapResults
+                        key={JSON.stringify([data?.query ?? q, lang ?? ""])}
+                        results={filteredPlaces ? filteredPlaces.visible : []}
+                        groups={filteredPlaces ? openGroups : null}
+                        committedBounds={committedBounds}
+                        fitKey={mapFitKey}
+                        isPlaceholder={isPlaceholderData}
+                        keepMap={committedBounds !== null || keepPlaceholderMap}
+                        onBoundsChange={handleBoundsChange}
+                        toolbar={showAreaToolbar ? areaToolbar : undefined}
+                        newTab={prefs.openInNewTab}
+                      >
                         <div className="space-y-3">
-                          <ErrorState
-                            message={errMsg}
-                            onRetry={retrySearch}
-                            retrying={isFetching}
-                          />
-                          {hasBbox && (
-                            <button type="button" onClick={clearArea} className={areaActionCls}>
-                              Clear area
-                            </button>
+                          {error && (
+                            <div className="space-y-3">
+                              <ErrorState
+                                message={errMsg}
+                                onRetry={retrySearch}
+                                retrying={isFetching}
+                              />
+                              {hasBbox && (
+                                <button type="button" onClick={clearArea} className={areaActionCls}>
+                                  Clear area
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {!data || (isPlaceholderData && !isPlaceResults) ? (
+                            !error && <ResultSkeleton />
+                          ) : data.results.length === 0 ? (
+                            !error &&
+                            (data.degraded.length > 0 && !data.hidden && !omittedCount ? (
+                              <div className="space-y-3">
+                                <SourcesFailure
+                                  items={data.degraded}
+                                  onRetry={retrySearch}
+                                  retrying={isFetching}
+                                />
+                                {hasBbox && (
+                                  <button
+                                    type="button"
+                                    onClick={clearArea}
+                                    className={areaActionCls}
+                                  >
+                                    Clear area
+                                  </button>
+                                )}
+                              </div>
+                            ) : data.hint === "home_area_required" ? (
+                              <HomeAreaHint />
+                            ) : (
+                              <div className="py-6 [overflow-wrap:anywhere]">
+                                <p className="text-lg text-fg">
+                                  No places found in this area for{" "}
+                                  <span className="font-semibold">&ldquo;{q}&rdquo;</span>
+                                </p>
+                                <p className="mt-1 text-sm text-muted">
+                                  Move or zoom out on the map and search again, or clear the area
+                                  filter.
+                                </p>
+                                <div className="mt-4 flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={clearArea}
+                                    className={areaActionCls}
+                                  >
+                                    Clear area
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={editQuery}
+                                    className="inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-line bg-surface px-3 text-sm text-fg-soft hover:border-line-strong hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
+                                  >
+                                    Edit the search
+                                  </button>
+                                </div>
+                              </div>
+                            ))
+                          ) : isPlaceResults && filteredPlaces ? (
+                            <>
+                              {filteredPlaces.noMatches ? (
+                                <PlaceFilterEmpty
+                                  value={effectiveFilterState}
+                                  filtered={filteredPlaces}
+                                  homeArea={prefsQ.data?.homeArea}
+                                  hasOpenAt={!!effectiveOpenAt}
+                                  disabled={placeActionsDisabled}
+                                  onClearCategory={() => clearPlaceFilter({ category: undefined })}
+                                  onClearRadius={() => clearPlaceFilter({ radiusKm: undefined })}
+                                  onClearAll={() =>
+                                    clearPlaceFilter({
+                                      category: undefined,
+                                      radiusKm: undefined,
+                                      openAt: undefined,
+                                    })
+                                  }
+                                />
+                              ) : openGroups && effectiveOpenAt ? (
+                                <OpenAtPlaces
+                                  groups={openGroups}
+                                  at={effectiveOpenAt}
+                                  newTab={prefs.openInNewTab}
+                                  disabled={placeActionsDisabled}
+                                  onClear={() => {
+                                    // The clear button unmounts; keep keyboard focus on the persistent trigger.
+                                    openAtTrigger.current?.focus();
+                                    setOpenAt(undefined);
+                                  }}
+                                />
+                              ) : (
+                                filteredPlaces.visible.map((r) => (
+                                  <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
+                                ))
+                              )}
+                              <DegradedNote items={data.degraded} />
+                            </>
+                          ) : (
+                            <ResultSkeleton />
                           )}
                         </div>
-                      )}
-                      {!data || (isPlaceholderData && !isPlaceResults) ? (
-                        !error && <ResultSkeleton />
-                      ) : data.results.length === 0 ? (
-                        !error &&
-                        (data.degraded.length > 0 && !data.hidden && !omittedCount ? (
-                          <div className="space-y-3">
+                      </MapResults>
+                    )}
+
+                    {!renderSingleMap && data && aiDecided && (
+                      <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
+                        {data.corrections.length > 0 && (
+                          <p className="text-[0.95rem] text-fg-soft">
+                            Did you mean{" "}
+                            <Link
+                              to="/search"
+                              search={{ q: data.corrections[0], time, type, lens, lang }}
+                              className="font-medium text-link italic hover:underline"
+                            >
+                              {data.corrections[0]}
+                            </Link>
+                            ?
+                          </p>
+                        )}
+
+                        {/* SearXNG's calculator, unit and currency plugins would repeat it. */}
+                        {web && !instant && !currency && data.answers.length > 0 && (
+                          <AnswerCard answers={data.answers} />
+                        )}
+
+                        {data.results.length === 0 ? (
+                          data.degraded.length > 0 && !data.hidden && !omittedCount ? (
                             <SourcesFailure
                               items={data.degraded}
                               onRetry={retrySearch}
                               retrying={isFetching}
                             />
-                            {hasBbox && (
-                              <button type="button" onClick={clearArea} className={areaActionCls}>
-                                Clear area
-                              </button>
-                            )}
-                          </div>
-                        ) : data.hint === "home_area_required" ? (
-                          <HomeAreaHint />
-                        ) : (
-                          <div className="py-6 [overflow-wrap:anywhere]">
-                            <p className="text-lg text-fg">
-                              No places found in this area for{" "}
-                              <span className="font-semibold">&ldquo;{q}&rdquo;</span>
-                            </p>
-                            <p className="mt-1 text-sm text-muted">
-                              Move or zoom out on the map and search again, or clear the area
-                              filter.
-                            </p>
-                            <div className="mt-4 flex flex-wrap gap-2">
-                              <button type="button" onClick={clearArea} className={areaActionCls}>
-                                Clear area
-                              </button>
-                              <button
-                                type="button"
-                                onClick={editQuery}
-                                className="inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-line bg-surface px-3 text-sm text-fg-soft hover:border-line-strong hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
-                              >
-                                Edit the search
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      ) : isPlaceResults && filteredPlaces ? (
-                        <>
-                          {filteredPlaces.noMatches ? (
-                            <PlaceFilterEmpty
-                              value={effectiveFilterState}
-                              filtered={filteredPlaces}
-                              homeArea={prefsQ.data?.homeArea}
-                              hasOpenAt={!!effectiveOpenAt}
-                              disabled={placeActionsDisabled}
-                              onClearCategory={() => clearPlaceFilter({ category: undefined })}
-                              onClearRadius={() => clearPlaceFilter({ radiusKm: undefined })}
-                              onClearAll={() =>
-                                clearPlaceFilter({
-                                  category: undefined,
-                                  radiusKm: undefined,
-                                  openAt: undefined,
-                                })
-                              }
+                          ) : omittedCount > 0 ? (
+                            <OmittedEmpty
+                              q={q}
+                              page={page}
+                              time={time}
+                              type={type}
+                              lens={lens}
+                              lang={lang}
+                              hosts={omittedHosts}
+                              hasHidden={data.hidden > 0}
+                              onEditQuery={editQuery}
                             />
-                          ) : openGroups && effectiveOpenAt ? (
-                            <OpenAtPlaces
-                              groups={openGroups}
-                              at={effectiveOpenAt}
-                              newTab={prefs.openInNewTab}
-                              disabled={placeActionsDisabled}
-                              onClear={() => {
-                                // The clear button unmounts; keep keyboard focus on the persistent trigger.
-                                openAtTrigger.current?.focus();
-                                setOpenAt(undefined);
-                              }}
+                          ) : data.hidden > 0 ? (
+                            <p className="py-6 text-sm text-muted">
+                              Results were hidden by your site rules.{" "}
+                              <a href="/settings#domains" className="text-link hover:underline">
+                                Review site rules
+                              </a>
+                              .
+                            </p>
+                          ) : lens ? (
+                            <LensEmpty
+                              q={q}
+                              time={time}
+                              type={type}
+                              lens={lens}
+                              lang={lang}
+                              omit={omit}
+                              name={activeLens?.name ?? "this lens"}
                             />
+                          ) : maps ? (
+                            data.hint === "home_area_required" ? (
+                              <HomeAreaHint />
+                            ) : (
+                              <EmptyResults type="maps" q={q} lang={lang} onEditQuery={editQuery} />
+                            )
                           ) : (
-                            filteredPlaces.visible.map((r) => (
+                            <EmptyResults
+                              type={type}
+                              q={q}
+                              page={page}
+                              time={time}
+                              lang={lang}
+                              omit={omit}
+                              omittedHosts={omittedHosts}
+                              onEditQuery={editQuery}
+                            />
+                          )
+                        ) : (
+                          data.results.map((r) =>
+                            r.kind === "place" && r.place ? (
                               <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
-                            ))
-                          )}
-                          <DegradedNote items={data.degraded} />
-                        </>
-                      ) : (
-                        <ResultSkeleton />
-                      )}
-                    </div>
-                  </MapResults>
-                )}
+                            ) : (
+                              <ResultItem
+                                key={r.id}
+                                result={r}
+                                query={q}
+                                news={type === "news"}
+                                restricted={
+                                  !!r.paywallCheck &&
+                                  restrictedHandles.has(r.paywallCheck) &&
+                                  !dismissalDomain(r.host, "paywall", siteRules.sites)
+                                }
+                                favicons={prefs.favicons}
+                                newTab={prefs.openInNewTab}
+                              />
+                            ),
+                          )
+                        )}
 
-                {!renderSingleMap && data && aiDecided && (
-                  <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
-                    {data.corrections.length > 0 && (
-                      <p className="text-[0.95rem] text-fg-soft">
-                        Did you mean{" "}
-                        <Link
-                          to="/search"
-                          search={{ q: data.corrections[0], time, type, lens, lang }}
-                          className="font-medium text-link italic hover:underline"
-                        >
-                          {data.corrections[0]}
-                        </Link>
-                        ?
-                      </p>
-                    )}
+                        {data.suggestions.length > 0 && (
+                          <section aria-labelledby="related" className="border-t border-line pt-5">
+                            <h2 id="related" className="mb-3 text-sm font-medium text-fg-soft">
+                              Related searches
+                            </h2>
+                            <ul className="flex flex-wrap gap-2">
+                              {data.suggestions.slice(0, 8).map((s) => (
+                                <li key={s}>
+                                  <Link
+                                    to="/search"
+                                    search={{ q: s, time, type, lens, lang }}
+                                    className="inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
+                                  >
+                                    {s}
+                                  </Link>
+                                </li>
+                              ))}
+                            </ul>
+                          </section>
+                        )}
 
-                    {/* SearXNG's calculator, unit and currency plugins would repeat it. */}
-                    {web && !instant && !currency && data.answers.length > 0 && (
-                      <AnswerCard answers={data.answers} />
-                    )}
-
-                    {data.results.length === 0 ? (
-                      data.degraded.length > 0 && !data.hidden && !omittedCount ? (
-                        <SourcesFailure
-                          items={data.degraded}
-                          onRetry={retrySearch}
-                          retrying={isFetching}
-                        />
-                      ) : omittedCount > 0 ? (
-                        <OmittedEmpty
-                          q={q}
-                          page={page}
-                          time={time}
-                          type={type}
-                          lens={lens}
-                          lang={lang}
-                          hosts={omittedHosts}
-                          hasHidden={data.hidden > 0}
-                          onEditQuery={editQuery}
-                        />
-                      ) : data.hidden > 0 ? (
-                        <p className="py-6 text-sm text-muted">
-                          Results were hidden by your site rules.{" "}
-                          <a href="/settings#domains" className="text-link hover:underline">
-                            Review site rules
-                          </a>
-                          .
-                        </p>
-                      ) : lens ? (
-                        <LensEmpty
-                          q={q}
-                          time={time}
-                          type={type}
-                          lens={lens}
-                          lang={lang}
-                          omit={omit}
-                          name={activeLens?.name ?? "this lens"}
-                        />
-                      ) : maps ? (
-                        data.hint === "home_area_required" ? (
-                          <HomeAreaHint />
-                        ) : (
-                          <EmptyResults type="maps" q={q} lang={lang} onEditQuery={editQuery} />
-                        )
-                      ) : (
-                        <EmptyResults
-                          type={type}
-                          q={q}
-                          page={page}
-                          time={time}
-                          lang={lang}
-                          omit={omit}
-                          omittedHosts={omittedHosts}
-                          onEditQuery={editQuery}
-                        />
-                      )
-                    ) : (
-                      data.results.map((r) =>
-                        r.kind === "place" && r.place ? (
-                          <PlaceItem key={r.id} result={r} newTab={prefs.openInNewTab} />
-                        ) : (
-                          <ResultItem
-                            key={r.id}
-                            result={r}
-                            query={q}
-                            news={type === "news"}
-                            restricted={
-                              !!r.paywallCheck &&
-                              restrictedHandles.has(r.paywallCheck) &&
-                              !dismissalDomain(r.host, "paywall", siteRules.sites)
-                            }
-                            favicons={prefs.favicons}
-                            newTab={prefs.openInNewTab}
+                        {!maps && (
+                          <Pager
+                            type={type}
+                            q={q}
+                            time={time}
+                            lens={lens}
+                            lang={lang}
+                            omit={omit}
+                            prev={data.prev}
+                            prevFirst={data.prevFirst}
+                            next={data.next}
                           />
-                        ),
-                      )
+                        )}
+                        {(data.results.length > 0 || data.hidden > 0 || omittedCount > 0) && (
+                          <DegradedNote items={data.degraded} />
+                        )}
+                        <HiddenResultsNote hidden={data.hidden} />
+                        {!maps && <AttributionNote results={data.results} />}
+                      </div>
                     )}
-
-                    {data.suggestions.length > 0 && (
-                      <section aria-labelledby="related" className="border-t border-line pt-5">
-                        <h2 id="related" className="mb-3 text-sm font-medium text-fg-soft">
-                          Related searches
-                        </h2>
-                        <ul className="flex flex-wrap gap-2">
-                          {data.suggestions.slice(0, 8).map((s) => (
-                            <li key={s}>
-                              <Link
-                                to="/search"
-                                search={{ q: s, time, type, lens, lang }}
-                                className="inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-sm text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
-                              >
-                                {s}
-                              </Link>
-                            </li>
-                          ))}
-                        </ul>
-                      </section>
-                    )}
-
-                    {!maps && (
-                      <Pager
-                        type={type}
-                        q={q}
-                        time={time}
-                        lens={lens}
-                        lang={lang}
-                        omit={omit}
-                        prev={data.prev}
-                        prevFirst={data.prevFirst}
-                        next={data.next}
-                      />
-                    )}
-                    {(data.results.length > 0 || data.hidden > 0 || omittedCount > 0) && (
-                      <DegradedNote items={data.degraded} />
-                    )}
-                    <HiddenResultsNote hidden={data.hidden} />
-                    {!maps && <AttributionNote results={data.results} />}
-                  </div>
-                )}
-              </main>
+                  </main>
+                </>
+              )}
             </>
           )}
         </div>
-        {(infobox || webPlaces.visible) && web && (
+        {(infobox || webPlaces.visible) && web && !compare && (
           <aside className="hidden w-80 shrink-0 pt-14 xl:block">
             <div className="sticky top-24 space-y-6">
               {webPlaces.visible && placeCard}
@@ -1306,7 +1352,7 @@ function AuthenticatedSearchPage({
       </div>
     </div>
   );
-  return videos || maps ? (
+  return videos || maps || compare ? (
     contents
   ) : (
     <SiteMenuProvider

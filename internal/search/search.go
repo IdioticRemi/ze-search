@@ -5,6 +5,7 @@ package search
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -54,12 +56,16 @@ var ErrBoundedMapsUnsupported = errors.New("no provider supports bounded map sea
 var ErrBadBounds = errors.New("invalid map bounds")
 
 type Service struct {
-	mu        sync.RWMutex
-	instances []provider.Instance
-	results   *cache.LRU[*api.SearchResponse]
-	suggest   *cache.LRU[[]string]
-	sf        singleflight.Group
-	now       func() time.Time
+	mu           sync.RWMutex
+	instances    []provider.Instance
+	results      *cache.LRU[*api.SearchResponse]
+	suggest      *cache.LRU[[]string]
+	compareCache *cache.LRU[*provider.Response]
+	sf           singleflight.Group
+	compareSF    singleflight.Group
+	compareSalt  [16]byte
+	compareGen   atomic.Uint64
+	now          func() time.Time
 
 	scopeMu sync.Mutex
 	scopes  map[string]*scopeSlot
@@ -79,14 +85,18 @@ type scopeSlot struct {
 const perScopeSearchLimit = 2
 
 func NewService(instances []provider.Instance) *Service {
+	var salt [16]byte
+	_, _ = rand.Read(salt[:])
 	return &Service{
-		instances: instances,
-		results:   cache.NewLRU[*api.SearchResponse](500),
-		suggest:   cache.NewLRU[[]string](2000),
-		now:       time.Now,
-		scopes:    map[string]*scopeSlot{},
-		status:    map[int64]api.ProviderStatus{},
-		cooldown:  map[int64]time.Time{},
+		instances:    instances,
+		results:      cache.NewLRU[*api.SearchResponse](500),
+		suggest:      cache.NewLRU[[]string](2000),
+		compareCache: cache.NewLRU[*provider.Response](500),
+		compareSalt:  salt,
+		now:          time.Now,
+		scopes:       map[string]*scopeSlot{},
+		status:       map[int64]api.ProviderStatus{},
+		cooldown:     map[int64]time.Time{},
 	}
 }
 
@@ -100,6 +110,8 @@ func (s *Service) SetInstances(instances []provider.Instance) {
 		oldTypes[in.ID] = in.Type
 	}
 	s.instances = instances
+	s.compareGen.Add(1)
+	s.compareCache.Purge()
 	s.mu.Unlock()
 
 	keep := make(map[int64]struct{}, len(instances))

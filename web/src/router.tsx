@@ -35,6 +35,8 @@ export type SearchRouteParams = {
   lang?: SearchLanguage;
   omit?: string;
   ai?: "1";
+  /** Web only, first page: opens the explicit provider ranking comparison view. */
+  compare?: "1";
   /** Vertical; absent means web, so plain `?q=` URLs stay web searches. */
   type?: VerticalId;
   /** Image viewer: the open image's id and the cursor of the page it came from. */
@@ -69,6 +71,7 @@ export const searchRoute = createRoute({
       lang: isSearchLanguage(lang) ? lang : undefined,
       omit: supportsOmit(type ?? "web") ? parseOmitParam(raw.omit) : undefined,
       ai: raw.ai === "1" || raw.ai === 1 ? "1" : undefined,
+      compare: !type && (raw.compare === "1" || raw.compare === 1) ? "1" : undefined,
       type,
       img: str(raw.img) || undefined,
       ip: str(raw.ip) || undefined,

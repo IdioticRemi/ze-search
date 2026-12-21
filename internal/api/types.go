@@ -519,6 +519,8 @@ type ProviderType struct {
 	PrivacyNote string   `json:"privacyNote,omitempty"`
 	PricingNote string   `json:"pricingNote,omitempty"`
 	KeyURL      string   `json:"keyUrl,omitempty"`
+	// Metered providers bill per request; background work (alerts) never uses them.
+	Metered bool `json:"metered,omitempty"`
 }
 
 type ProviderState string

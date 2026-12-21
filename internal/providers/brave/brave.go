@@ -70,6 +70,7 @@ func init() {
 		Name:        "Brave Search",
 		Description: "Independent search index via the Brave Search API.",
 		Verticals:   verticals,
+		Metered:     true,
 		PricingNote: "$5 per 1,000 requests, with $5/month free credit (about 1,000 searches). Each tab you enable bills its own searches. Card required. Free credit requires attribution.",
 		PrivacyNote: "Query logs kept 90 days; zero retention is Enterprise only. Results are not cached or sent to AI answers to comply with Brave's terms.",
 		KeyURL:      "https://api-dashboard.search.brave.com/",

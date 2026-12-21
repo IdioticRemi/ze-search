@@ -71,8 +71,18 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	// text on direct open and reload instead of redirecting away.
 	t := r.URL.Query().Get("type")
 	omits := r.URL.Query()["omit"]
-	skipBangs := false
-	if (t == "" || t == string(provider.VerticalWeb) || t == string(provider.VerticalNews)) && len(omits) == 1 {
+	qs := r.URL.Query()
+	lastParam := func(key string) string {
+		vals := qs[key]
+		if len(vals) == 0 {
+			return ""
+		}
+		return vals[len(vals)-1]
+	}
+	lastType := lastParam("type")
+	nonWeb := lastType == string(provider.VerticalImages) || lastType == string(provider.VerticalMaps) || lastType == string(provider.VerticalNews) || lastType == string(provider.VerticalVideos)
+	skipBangs := lastParam("compare") == "1" && !nonWeb && lastParam("page") == ""
+	if !skipBangs && (t == "" || t == string(provider.VerticalWeb) || t == string(provider.VerticalNews)) && len(omits) == 1 {
 		_, skipBangs = parseOmitValue(omits[0])
 	}
 	if !skipBangs {

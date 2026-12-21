@@ -261,6 +261,7 @@ function useProviderMutation<T>(
       qc.setQueryData(queryKey, data);
       // Provider changes invalidate cached result pages.
       invalidateResults(qc);
+      void qc.invalidateQueries({ queryKey: ["compare-sources"] });
       void qc.invalidateQueries({ queryKey: ["verticals"] });
       // Which tabs can be switched on depends on the providers (Settings, /manage, setup).
       void qc.invalidateQueries({ predicate: (q) => q.queryKey.at(-1) === "tabs" });

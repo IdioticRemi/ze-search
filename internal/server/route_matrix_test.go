@@ -162,6 +162,8 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "GET /fav/{host}", path: "/fav/example.com", class: routeProfile},
 		{pattern: "GET " + imgproxy.Path, path: signedImg, class: routeProfile},
 		{pattern: "GET /api/search", path: "/api/search?q=cats", class: routeProfile},
+		{pattern: "GET /api/compare/sources", class: routeProfile},
+		{pattern: "POST /api/compare", class: routeProfile},
 		{pattern: "POST /api/paywall-checks", class: routeProfile},
 		{pattern: "GET /api/verticals", class: routeProfile},
 		{pattern: "GET /api/rates", class: routeProfile},
