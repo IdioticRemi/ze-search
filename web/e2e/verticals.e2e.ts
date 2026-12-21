@@ -603,6 +603,243 @@ test("maps local category and distance filters narrow pins and list consistently
   });
 });
 
+test("maps place details: pin → details → QR → return, row → details preserving pan, raw hours, incomplete data, and filter close", async ({
+  page,
+}) => {
+  await given("a desktop Maps search", async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/search?q=bakery+ghent&type=maps");
+    await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+  });
+
+  const map = page.getByRole("region", { name: "Map of results" });
+  const mayanaPin = map.getByRole("button", { name: "Show Mayana Bakery in list" });
+  const mapDetailsBtn = map.getByRole("button", { name: "Details for Mayana Bakery" });
+
+  await when("I select a pin and open Details from the selected-place control", async () => {
+    await mayanaPin.click();
+    await expect(mapDetailsBtn).toBeVisible();
+    await mapDetailsBtn.click();
+  });
+
+  const details = page.getByRole("dialog", { name: "Mayana Bakery" });
+  await then("the details panel opens with address, weekly hours, and focus inside", async () => {
+    await expect(details).toBeVisible();
+    await expect(details).toHaveAttribute("aria-modal", "false");
+    await expect(details.getByText(/Sint-Pietersnieuwstraat/)).toBeVisible();
+    await expect(details.getByText("11:00–18:00").first()).toBeVisible();
+    await expect(details.getByRole("button", { name: "Close place details" })).toBeFocused();
+  });
+
+  const detailsOpenIn = details.getByRole("button", { name: "Open in…" });
+  await when("I open the directions QR dialog from details and press Escape twice", async () => {
+    await detailsOpenIn.click();
+    await page.getByRole("menuitem", { name: "Show directions QR" }).click();
+    const qrDialog = page.getByRole("dialog", { name: "Directions on your phone" });
+    await expect(qrDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(qrDialog).toBeHidden();
+    await expect(details).toBeVisible();
+    await expect(detailsOpenIn).toBeFocused();
+    await page.keyboard.press("Escape");
+  });
+  await then("details closes and focus returns to the selected-place Details button", async () => {
+    await expect(details).toBeHidden();
+    await expect(mapDetailsBtn).toBeFocused();
+    await expect(page.getByRole("button", { name: "Show Mayana Bakery on map" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  await when("I pan the map away and open Details from a row", async () => {
+    const box = (await map.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.5 + 80, box.y + box.height * 0.5, { steps: 6 });
+    await page.mouse.up();
+    const pinCenter = async () => {
+      const p = (await mayanaPin.boundingBox())!;
+      return p.x + p.width / 2;
+    };
+    const pinBefore = await pinCenter();
+    const rowDetails = page
+      .getByRole("article")
+      .filter({ hasText: "Kultur Bakery" })
+      .getByRole("button", { name: "Details for Kultur Bakery" });
+    await rowDetails.click();
+    const kulturDetails = page.getByRole("dialog", { name: "Kultur Bakery" });
+    await expect(kulturDetails).toBeVisible();
+    await expect(
+      kulturDetails.getByText("Tu-Fr 08:30-18:00, Sa 08:00-18:00, Su 08:00-13:00"),
+    ).toBeVisible();
+    // Selected pin scales slightly (1.2x), so compare center coordinates to verify zero pan.
+    expect(await pinCenter()).toBeCloseTo(pinBefore, 0);
+    await kulturDetails.getByRole("button", { name: "Close place details" }).click();
+    await expect(rowDetails).toBeFocused();
+    expect(await pinCenter()).toBeCloseTo(pinBefore, 0);
+  });
+
+  await when("I open Details for a place with incomplete data", async () => {
+    const ghentDetails = page
+      .getByRole("article")
+      .filter({ hasText: "Ghent, Gent, East Flanders" })
+      .getByRole("button", { name: /Details for Ghent/ });
+    await ghentDetails.click();
+    const dialog = page.getByRole("dialog", { name: /Ghent, Gent, East Flanders/ });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText("Address")).toHaveCount(0);
+    await expect(dialog.getByText("Hours")).toHaveCount(0);
+    await expect(dialog.getByText("Phone")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Close place details" }).click();
+  });
+
+  await when("I press / to focus search and press Escape", async () => {
+    await page
+      .getByRole("article")
+      .filter({ hasText: "Mayana Bakery" })
+      .getByRole("button", { name: "Details for Mayana Bakery" })
+      .click();
+    await expect(details).toBeVisible();
+    await page.keyboard.press("/");
+    await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(details).toBeVisible();
+    await details.getByRole("button", { name: "Close place details" }).click();
+    await expect(details).toBeHidden();
+  });
+
+  await when(
+    "I open Norman bakery details, apply Open at keeping it visible, and close",
+    async () => {
+      await page
+        .getByRole("article")
+        .filter({ hasText: "Norman bakery" })
+        .getByRole("button", { name: "Details for Norman bakery" })
+        .click();
+      const normanDetails = page.getByRole("dialog", { name: "Norman bakery" });
+      await expect(normanDetails).toBeVisible();
+      await page.getByRole("button", { name: "Open at…" }).click();
+      await page.getByLabel("Date").fill("2026-11-22");
+      await page.getByRole("combobox", { name: "Hour" }).click();
+      await page.getByRole("option", { name: "10" }).click();
+      await page.getByRole("combobox", { name: "Minute" }).click();
+      await page.getByRole("option", { name: "00" }).click();
+      await page.getByRole("button", { name: "Apply" }).click();
+      await expect(normanDetails).toBeVisible();
+      await normanDetails.getByRole("button", { name: "Close place details" }).click();
+      await expect(
+        page
+          .getByRole("article")
+          .filter({ hasText: "Norman bakery" })
+          .getByRole("button", { name: "Details for Norman bakery" }),
+      ).toBeFocused();
+      await page.getByRole("button", { name: "Clear time filter" }).click();
+    },
+  );
+
+  await when("I open Mayana Bakery details and apply an Open at filter that hides it", async () => {
+    await page
+      .getByRole("article")
+      .filter({ hasText: "Mayana Bakery" })
+      .getByRole("button", { name: "Details for Mayana Bakery" })
+      .click();
+    await expect(details).toBeVisible();
+    await page.getByRole("button", { name: "Open at…" }).click();
+    await page.getByLabel("Date").fill("2026-11-22");
+    await page.getByRole("combobox", { name: "Hour" }).click();
+    await page.getByRole("option", { name: "10" }).click();
+    await page.getByRole("combobox", { name: "Minute" }).click();
+    await page.getByRole("option", { name: "00" }).click();
+    await page.getByRole("button", { name: "Apply" }).click();
+  });
+  await then("the stale details panel closes automatically", async () => {
+    await expect(details).toBeHidden();
+    await expect(page.getByText("1 closed place hidden.")).toBeVisible();
+  });
+});
+
+test.describe("touch Maps place details", () => {
+  test.use({ hasTouch: true });
+  test("narrow mobile opens an accessible bottom sheet without overflow", async ({ page }) => {
+    await given("a narrow touch screen on Maps", async () => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.goto("/search?q=bakery+ghent&type=maps");
+      await expect(page.getByRole("link", { name: "Mayana Bakery" })).toBeVisible();
+    });
+    const rowBtn = page
+      .getByRole("article")
+      .filter({ hasText: "Mayana Bakery" })
+      .getByRole("button", { name: "Details for Mayana Bakery" });
+    await when("I tap Details on a row", async () => {
+      await rowBtn.tap();
+    });
+    const sheet = page.getByRole("dialog", { name: "Mayana Bakery" });
+    const closeBtn = sheet.getByRole("button", { name: "Close place details" });
+    await then("the sheet opens modally with inert background and no overflow", async () => {
+      await expect(sheet).toBeVisible();
+      await expect(sheet).toHaveAttribute("aria-modal", "true");
+      await expect(closeBtn).toBeFocused();
+      expect(await page.evaluate(() => document.getElementById("root")?.inert ?? false)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        360,
+      );
+    });
+    await when("I press /, j, k, Shift+Tab and Tab from the Close button", async () => {
+      for (const key of ["/", "j", "k"]) {
+        await page.keyboard.press(key);
+        await expect(closeBtn).toBeFocused();
+      }
+      await page.keyboard.press("Shift+Tab");
+      expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      for (let i = 0; i < 6; i++) {
+        await page.keyboard.press("Tab");
+        expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      }
+    });
+    await when("I open Open in… and tap the dimmed backdrop", async () => {
+      const sheetOpenIn = sheet.getByRole("button", { name: "Open in…" });
+      await sheetOpenIn.tap();
+      await expect(page.getByRole("menu")).toBeVisible();
+      // Tap above the bottom sheet so only the menu closes, not the sheet.
+      await page.touchscreen.tap(180, 120);
+      await expect(page.getByRole("menu")).toBeHidden();
+      await expect(sheet).toBeVisible();
+    });
+    await when("I open the nested QR dialog from the sheet and press Escape twice", async () => {
+      const sheetOpenIn = sheet.getByRole("button", { name: "Open in…" });
+      await sheetOpenIn.tap();
+      await page.getByRole("menuitem", { name: "Show directions QR" }).tap();
+      const qrDialog = page.getByRole("dialog", { name: "Directions on your phone" });
+      await expect(qrDialog).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(qrDialog).toBeHidden();
+      await expect(sheet).toBeVisible();
+      await expect(sheetOpenIn).toBeFocused();
+      await page.keyboard.press("Escape");
+    });
+    await then(
+      "the sheet closes, background is interactive and focus returns to Details",
+      async () => {
+        await expect(sheet).toBeHidden();
+        expect(await page.evaluate(() => document.getElementById("root")?.inert ?? false)).toBe(
+          false,
+        );
+        await expect(rowBtn).toBeFocused();
+      },
+    );
+    await when("I reopen and dismiss the sheet via Close", async () => {
+      await rowBtn.tap();
+      await expect(sheet).toBeVisible();
+      await closeBtn.tap();
+    });
+    await then("the sheet closes and focus returns to Details", async () => {
+      await expect(sheet).toBeHidden();
+      await expect(rowBtn).toBeFocused();
+    });
+  });
+});
+
 test("turning a tab off in Settings hides it from search until turned back on", async ({
   page,
 }) => {

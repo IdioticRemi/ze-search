@@ -12,7 +12,7 @@ const MIN_ZOOM = 0;
 
 type Props = {
   results: Result[];
-  selection: { id: string } | null;
+  selection: { id: string; recenter?: boolean } | null;
   onSelect: (id: string) => void;
   /** Committed viewport bounds currently driving results (from URL), if any. */
   committedBounds?: MapBounds | null;
@@ -27,6 +27,8 @@ type Props = {
   onBoundsChange?: (bounds: MapBounds, moved: boolean) => void;
   /** Optional toolbar slot rendered above the map canvas (e.g. "Search this area"). */
   toolbar?: ReactNode;
+  onOpenDetails?: (id: string, origin: HTMLElement) => void;
+  detailsOpen?: boolean;
 };
 
 type Anchor = { center: L.LatLng; zoom: number };
@@ -91,6 +93,8 @@ export default function PlaceMap({
   isPlaceholder = false,
   onBoundsChange,
   toolbar,
+  onOpenDetails,
+  detailsOpen = false,
 }: Props) {
   const mapElRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -322,7 +326,7 @@ export default function PlaceMap({
       const active = id === selection?.id;
       button.setAttribute("aria-current", String(active));
       marker.setZIndexOffset(active ? 1000 : 0);
-      if (active && mapRef.current) {
+      if (active && selection?.recenter !== false && mapRef.current) {
         programmaticRef.current = true;
         try {
           mapRef.current.panTo(marker.getLatLng(), { animate: false });
@@ -390,26 +394,30 @@ export default function PlaceMap({
             </div>
           )}
           {toolbar && <div className="pointer-events-auto max-w-full">{toolbar}</div>}
-          {selected && !failed && !toolbar && (
-            <button
-              type="button"
-              className="pointer-events-auto max-w-full cursor-pointer self-start truncate rounded-xl border border-line bg-surface px-3 py-2 text-sm font-medium text-link shadow-sm hover:underline pointer-coarse:min-h-11"
-              onClick={() => onSelect(selected.id)}
-            >
-              {selected.title}
-            </button>
+          {selected && !failed && (
+            <div className="pointer-events-auto flex max-w-full items-center self-start overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
+              <button
+                type="button"
+                className="min-w-0 cursor-pointer truncate px-3 py-2 text-sm font-medium text-link hover:bg-hover hover:underline pointer-coarse:min-h-11"
+                onClick={() => onSelect(selected.id)}
+              >
+                {selected.title}
+              </button>
+              {onOpenDetails && (
+                <button
+                  type="button"
+                  data-map-details-trigger=""
+                  className="shrink-0 cursor-pointer border-l border-line px-3 py-2 text-sm font-medium text-fg-soft hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
+                  aria-label={`Details for ${selected.title}`}
+                  aria-expanded={detailsOpen}
+                  onClick={(event) => onOpenDetails(selected.id, event.currentTarget)}
+                >
+                  Details
+                </button>
+              )}
+            </div>
           )}
         </div>
-      )}
-
-      {selected && !failed && toolbar && (
-        <button
-          type="button"
-          className="absolute bottom-9 left-2 z-[500] max-w-[calc(100%-1rem)] cursor-pointer truncate rounded-xl border border-line bg-surface px-3 py-1.5 text-sm font-medium text-link shadow-sm hover:underline pointer-coarse:min-h-11 sm:bottom-2 sm:max-w-[calc(100%-14rem)]"
-          onClick={() => onSelect(selected.id)}
-        >
-          {selected.title}
-        </button>
       )}
 
       <div className="absolute top-3 right-3 z-[500] grid gap-2">

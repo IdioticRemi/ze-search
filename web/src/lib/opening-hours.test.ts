@@ -1,5 +1,11 @@
 import { expect, test } from "vite-plus/test";
-import { hoursAt, openingHours, parseOpenAt, parseOpeningHours } from "./opening-hours";
+import {
+  hoursAt,
+  openingHours,
+  parseOpenAt,
+  parseOpeningHours,
+  weeklyOpeningHours,
+} from "./opening-hours";
 
 // 2026-11-16 is a Monday. Times are wall-clock at the venue: no offset or longitude.
 test.each([
@@ -105,4 +111,62 @@ test.each([
   "Tu-Fr 08:30-18:00, Sa 08:00-18:00, Su 08:00-13:00",
 ])("unsupported %s is never partially interpreted", (raw) => {
   expect(parseOpeningHours(raw)).toBeNull();
+  expect(weeklyOpeningHours(raw)).toBeNull();
+});
+
+test("weeklyOpeningHours formats Mon-Sun schedule, today highlight, and public holiday note", () => {
+  const monday = new Date("2026-11-16T12:00:00Z");
+  const weekly = weeklyOpeningHours(
+    "Mo-Fr 08:00-18:00; Sa 09:00-13:00; Su off; PH off",
+    monday,
+    60,
+    3.72,
+  )!;
+  expect(weekly.publicHolidayNote).toBe("Closed on public holidays");
+  expect(weekly.days.map((d) => [d.label, d.text, d.today])).toEqual([
+    ["Mon", "08:00–18:00", true],
+    ["Tue", "08:00–18:00", false],
+    ["Wed", "08:00–18:00", false],
+    ["Thu", "08:00–18:00", false],
+    ["Fri", "08:00–18:00", false],
+    ["Sat", "09:00–13:00", false],
+    ["Sun", "Closed", false],
+  ]);
+
+  // Far-away longitude omits today highlight instead of guessing.
+  const far = weeklyOpeningHours("Mo-Fr 08:00-18:00", monday, 60, 120)!;
+  expect(far.days.every((d) => !d.today)).toBe(true);
+  expect(far.publicHolidayNote).toBeUndefined();
+});
+
+test("weeklyOpeningHours distinguishes overnight spills from separate midnight ranges", () => {
+  expect(weeklyOpeningHours("24/7")!.days.every((d) => d.text === "Open 24 hours")).toBe(true);
+  const overnight = weeklyOpeningHours("Fr 18:00-02:00")!;
+  expect(overnight.days.find((d) => d.label === "Fri")?.text).toBe("18:00–02:00");
+  expect(overnight.days.find((d) => d.label === "Sat")?.text).toBe("00:00–02:00 (from Fri)");
+  expect(overnight.days.find((d) => d.label === "Sun")?.text).toBe("Closed");
+
+  const replaced = weeklyOpeningHours("Fr 18:00-02:00; Sa off")!;
+  expect(replaced.days.find((d) => d.label === "Fri")?.text).toBe("18:00–24:00");
+  expect(replaced.days.find((d) => d.label === "Sat")?.text).toBe("Closed");
+
+  const separate = weeklyOpeningHours("Mo 18:00-24:00; Tu 00:00-08:00")!;
+  expect(separate.days.find((d) => d.label === "Mon")?.text).toBe("18:00–24:00");
+  expect(separate.days.find((d) => d.label === "Tue")?.text).toBe("00:00–08:00");
+
+  // Later rule on Sa replaces Friday's spill, matching parseOpeningHours and hoursAt.
+  const touching = weeklyOpeningHours("Fr 22:00-06:00; Sa 06:00-12:00")!;
+  expect(touching.days.find((d) => d.label === "Fri")?.text).toBe("22:00–24:00");
+  expect(touching.days.find((d) => d.label === "Sat")?.text).toBe("06:00–12:00");
+
+  // Consecutive overnight days show both continuation and own range.
+  const consecutive = weeklyOpeningHours("Fr-Sa 18:00-02:00")!;
+  expect(consecutive.days.find((d) => d.label === "Sat")?.text).toBe(
+    "00:00–02:00 (from Fri), 18:00–02:00",
+  );
+
+  // Replacement rule on Fr does not absorb the surviving spill from the earlier rule.
+  const overridden = weeklyOpeningHours("Fr 18:00-02:00; Fr 20:00-24:00")!;
+  expect(overridden.days.find((d) => d.label === "Fri")?.text).toBe("20:00–24:00");
+  expect(overridden.days.find((d) => d.label === "Sat")?.text).toBe("00:00–02:00");
 });

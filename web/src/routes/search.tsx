@@ -79,6 +79,7 @@ import {
 import { searchRoute } from "../router";
 import { useSiteRules } from "../lib/site-rules";
 import { dismissalDomain } from "../lib/site-tags";
+import { hasOpenOverlay } from "../lib/overlays";
 import { SiteMenuProvider, SiteRuleNotice } from "../components/site-menu";
 
 const TIME_OPTIONS = [
@@ -96,7 +97,7 @@ function useResultKeys() {
       if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== "j" && e.key !== "k")) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
-      if (document.querySelector('dialog[open], [role="menu"], [data-popup-open]')) return;
+      if (hasOpenOverlay()) return;
       const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-result-link]")];
       if (links.length === 0) return;
       e.preventDefault();
@@ -1009,6 +1010,7 @@ function AuthenticatedSearchPage({ keyMode }: { keyMode: boolean }) {
                     keepMap={committedBounds !== null || keepPlaceholderMap}
                     onBoundsChange={handleBoundsChange}
                     toolbar={showAreaToolbar ? areaToolbar : undefined}
+                    newTab={prefs.openInNewTab}
                   >
                     <div className="space-y-3">
                       {error && (

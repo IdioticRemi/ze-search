@@ -5,16 +5,23 @@ type Week = Range[][];
 const DAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 export const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+type DetailedRange = { from: number; to: number; spill: boolean; rule: number };
+type DetailedWeek = DetailedRange[][];
+
 /** Deliberately strict: a partial parse would make a false open/closed claim. */
-export function parseOpeningHours(raw: string): Week | null {
-  const week: Week = Array.from({ length: 7 }, () => []);
-  if (raw === "24/7") return week.map(() => [[0, 1440]]);
+function parseOpeningHoursDetailed(raw: string): DetailedWeek | null {
+  const week: DetailedWeek = Array.from({ length: 7 }, () => []);
+  if (raw === "24/7") return week.map(() => [{ from: 0, to: 1440, spill: false, rule: 0 }]);
   let understood = false;
+  let ruleIndex = 0;
   for (const rule of raw.split(";")) {
+    ruleIndex++;
     const text = rule.trim();
     if (/^PH (off|closed)$/.test(text)) continue;
     if (text === "24/7") {
-      for (let day = 0; day < 7; day++) week[day] = [[0, 1440]];
+      for (let day = 0; day < 7; day++) {
+        week[day] = [{ from: 0, to: 1440, spill: false, rule: ruleIndex }];
+      }
       understood = true;
       continue;
     }
@@ -51,13 +58,30 @@ export function parseOpeningHours(raw: string): Week | null {
         ranges.push([from, to]);
       }
     // Split at midnight so a later rule naming tomorrow can replace the spill.
-    for (const day of days) week[day] = ranges.map(([a, b]) => [a, Math.min(b, 1440)]);
     for (const day of days) {
-      for (const [, end] of ranges) if (end > 1440) week[(day + 1) % 7].push([0, end - 1440]);
+      week[day] = ranges.map(([a, b]) => ({
+        from: a,
+        to: Math.min(b, 1440),
+        spill: false,
+        rule: ruleIndex,
+      }));
+    }
+    for (const day of days) {
+      for (const [, end] of ranges) {
+        if (end > 1440) {
+          week[(day + 1) % 7].push({ from: 0, to: end - 1440, spill: true, rule: ruleIndex });
+        }
+      }
     }
     understood = true;
   }
   return understood ? week : null;
+}
+
+/** Deliberately strict: a partial parse would make a false open/closed claim. */
+export function parseOpeningHours(raw: string): Week | null {
+  const week = parseOpeningHoursDetailed(raw);
+  return week ? week.map((day) => day.map((r) => [r.from, r.to] as Range)) : null;
 }
 
 export const clock = (minutes: number) =>
@@ -194,6 +218,89 @@ export function openAtLabel(at: OpenAt, thisYear: number) {
 }
 
 export type OpenAtGroups = { open: Result[]; unknown: Result[]; closed: number };
+
+export type WeeklyHoursDay = {
+  day: number;
+  label: string;
+  text: string;
+  today: boolean;
+};
+
+export type WeeklyHours = {
+  days: WeeklyHoursDay[];
+  publicHolidayNote?: string;
+};
+
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
+
+function formatDetailedDayRanges(week: DetailedWeek, day: number): string {
+  const prevDay = (day + 6) % 7;
+  const nextDay = (day + 1) % 7;
+  const all = merged(week[day].map((r) => [r.from, r.to] as Range));
+  if (!all.length) return "Closed";
+  if (all.length === 1 && all[0][0] === 0 && all[0][1] === 1440) return "Open 24 hours";
+  const prevRules = new Set(
+    week[prevDay].filter((r) => !r.spill && r.to === 1440).map((r) => r.rule),
+  );
+  const ownRules = new Set(week[day].filter((r) => !r.spill && r.to === 1440).map((r) => r.rule));
+  const own = merged(week[day].filter((r) => !r.spill).map((r) => [r.from, r.to] as Range));
+  // Only label a spill "(from Prev)" when its source rule still survives on prevDay;
+  // likewise only join nextDay's spill onto today's own range from the same rule.
+  const linkedSpills = merged(
+    week[day].filter((r) => r.spill && prevRules.has(r.rule)).map((r) => [r.from, r.to] as Range),
+  );
+  const orphanSpills = merged(
+    week[day].filter((r) => r.spill && !prevRules.has(r.rule)).map((r) => [r.from, r.to] as Range),
+  );
+  const nextSpills = merged(
+    week[nextDay]
+      .filter((r) => r.spill && ownRules.has(r.rule))
+      .map((r) => [r.from, r.to] as Range),
+  );
+  const nextSpill = nextSpills.find(([a, b]) => a === 0 && b < 1440);
+  const parts: string[] = [];
+  for (const [a, b] of linkedSpills) {
+    parts.push(`${clock(a)}–${clock(b)} (from ${DAY_LABELS[prevDay]})`);
+  }
+  for (const [a, b] of orphanSpills) {
+    parts.push(`${clock(a)}–${clock(b)}`);
+  }
+  for (const [a, b] of own) {
+    const end = b < 1440 ? clock(b) : nextSpill && nextSpill[1] < a ? clock(nextSpill[1]) : "24:00";
+    parts.push(`${clock(a)}–${end}`);
+  }
+  return parts.join(", ");
+}
+
+/**
+ * Formats supported opening_hours strings into a Monday–Sunday schedule.
+ * Returns null whenever parsing is uncertain so callers show the raw string.
+ */
+export function weeklyOpeningHours(
+  raw: string,
+  now?: Date,
+  offsetMinutes?: number,
+  lon?: number,
+): WeeklyHours | null {
+  const week = parseOpeningHoursDetailed(raw);
+  if (!week) return null;
+  const honest =
+    now !== undefined &&
+    offsetMinutes !== undefined &&
+    lon !== undefined &&
+    Math.abs(offsetMinutes / 60 - lon / 15) <= 1.5;
+  const today = honest ? new Date(now.getTime() + offsetMinutes * 60_000).getUTCDay() : undefined;
+  const hasPublicHoliday = raw.split(";").some((rule) => /^PH (off|closed)$/.test(rule.trim()));
+  return {
+    days: WEEK_ORDER.map((day) => ({
+      day,
+      label: DAY_LABELS[day],
+      text: formatDetailedDayRanges(week, day),
+      today: day === today,
+    })),
+    ...(hasPublicHoliday ? { publicHolidayNote: "Closed on public holidays" } : {}),
+  };
+}
 
 /** Splits places by their listed hours at `at`, keeping the original order in each group. */
 export function groupOpenAt(results: Result[], at: OpenAt): OpenAtGroups {
