@@ -788,6 +788,8 @@ type legacySnapshot struct {
 	tabsRaw       json.RawMessage
 	// setupCompleted carries first-run setup's completion marker across.
 	setupCompleted bool
+	// alerts are the owner's watches and inbox, decrypted for resealing.
+	alerts *legacyAlerts
 }
 
 type legacyBang struct {
@@ -895,6 +897,9 @@ func preflightVerifyLegacyKey(ctx context.Context, dbPath string, opts KeyModeOp
 			return err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err := readLegacyAlerts(ctx, db, opts); err != nil {
 		return err
 	}
 	return nil
@@ -1245,6 +1250,12 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 		rows.Close()
 	}
 
+	la, err := readLegacyAlerts(ctx, db, opts)
+	if err != nil {
+		return nil, err
+	}
+	snap.alerts = la
+
 	// Note: legacy favicons table is intentionally excluded (key mode uses transient memory cache).
 	return snap, nil
 }
@@ -1417,6 +1428,11 @@ func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacy
 	}
 
 	if err := migrateLegacySaved(ctx, db, keyring, pid, snap.saved); err != nil {
+		db.Close()
+		return nil, err
+	}
+
+	if err := writeMigratedAlerts(ctx, db, keyring, pid, snap.alerts); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1734,7 +1750,7 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 			return fmt.Errorf("readback tabs mismatch: %v", err)
 		}
 	}
-	return nil
+	return validateMigratedAlerts(ctx, st, snap.alerts)
 }
 
 func bootstrapIdentityAndMeta(ctx context.Context, st *Store, suppressClaim, migrated bool) (*BootstrapResult, error) {

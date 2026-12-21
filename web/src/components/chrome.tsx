@@ -1,5 +1,6 @@
 import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
-import { ArrowLeft, Bookmark, Settings } from "lucide-react";
+import { ArrowLeft, Bell, Bookmark, Settings } from "lucide-react";
+import { useUnreadAlerts } from "../lib/alerts";
 import type { MouseEvent } from "react";
 
 /**
@@ -103,6 +104,30 @@ export function SavedLink() {
       className="grid size-11 shrink-0 place-items-center rounded-xl text-muted hover:bg-hover hover:text-fg"
     >
       <Bookmark aria-hidden className="size-[1.15rem]" />
+    </Link>
+  );
+}
+
+/** Alerts inbox. The unread badge is only fetched for profiles that watch something. */
+export function AlertsLink() {
+  const unread = useUnreadAlerts();
+  const label = unread ? `Alerts, ${unread} unread` : "Alerts";
+  return (
+    <Link
+      to="/alerts"
+      aria-label={label}
+      title={label}
+      className="relative grid size-11 shrink-0 place-items-center rounded-xl text-muted hover:bg-hover hover:text-fg"
+    >
+      <Bell aria-hidden className="size-[1.15rem]" />
+      {!!unread && (
+        <span
+          aria-hidden
+          className="absolute top-1.5 right-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-link px-1 text-[0.65rem] leading-none font-semibold text-on-accent"
+        >
+          {unread > 99 ? "99+" : unread}
+        </span>
+      )}
     </Link>
   );
 }

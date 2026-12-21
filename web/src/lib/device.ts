@@ -118,3 +118,25 @@ export const getMapsTarget = (): MapsTarget =>
   );
 export const setMapsTarget = (target: MapsTarget) => write("ze.maps", target);
 export const useMapsTarget = () => useSyncExternalStore(subscribe, getMapsTarget);
+
+// Which profiles on this device have alerts (non-secret handles or "local"),
+// so the header only asks for an unread count when there can be one.
+const ALERTS_HINT_KEY = "ze.alerts.watching";
+
+export function readAlertsHints(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(ALERTS_HINT_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeAlertsHints(hints: string[]) {
+  try {
+    if (hints.length) localStorage.setItem(ALERTS_HINT_KEY, JSON.stringify(hints));
+    else localStorage.removeItem(ALERTS_HINT_KEY);
+  } catch {
+    /* Optional: the badge just stays hidden. */
+  }
+}

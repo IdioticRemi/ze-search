@@ -28,11 +28,14 @@ var stubCategories = map[string]string{
 //	zz-down      SearXNG answers 503
 //	zz-hang      no answer until POST /stub/release; after that, it answers at once
 //	zz-paywall   the first result moves to paywall.example, whose articles are restricted
+//	zz-fresh     the first result becomes https://fresh.example/<n>, where n counts
+//	             requests for that exact query, so each alert poll finds one new link
 const (
 	scenarioEmpty   = "zz-empty"
 	scenarioDown    = "zz-down"
 	scenarioHang    = "zz-hang"
 	scenarioPaywall = "zz-paywall"
+	scenarioFresh   = "zz-fresh"
 )
 
 // stubHandler serves everything a dev or e2e stack reaches out to: the
@@ -44,6 +47,8 @@ func stubHandler(root string) http.Handler {
 	searxng := filepath.Join(root, fixtures)
 	var releaseOnce sync.Once
 	release := make(chan struct{})
+	var freshMu sync.Mutex
+	fresh := map[string]int{}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /search", func(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +81,17 @@ func stubHandler(root string) http.Handler {
 				v := u.Query()
 				v.Set("zz-page", page)
 				u.RawQuery = v.Encode()
+			})
+		}
+		if strings.Contains(q, scenarioFresh) {
+			freshMu.Lock()
+			fresh[q]++
+			n := fresh[q]
+			freshMu.Unlock()
+			body = rewriteResults(body, func(i int, u *url.URL) {
+				if i == 0 {
+					u.Host, u.Path, u.RawQuery = "fresh.example", "/"+strconv.Itoa(n), ""
+				}
 			})
 		}
 		if strings.Contains(q, scenarioPaywall) {

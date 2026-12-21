@@ -54,6 +54,7 @@ type Server struct {
 	setup       *setupState                    // nil unless started in first-run setup mode
 	tabsOff     atomic.Pointer[[]api.Vertical] // installation-wide disabled tabs
 	tabsMu      sync.Mutex
+	alerts      alertsRuntime
 }
 
 func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, rs *rates.Service, pg *pages.Reader, pw *paywall.Service, assets fs.FS) (*Server, error) {
@@ -156,6 +157,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 	mux.HandleFunc("GET /api/bangs/custom", s.requireProfile(s.handleListCustomBangs))
 	mux.HandleFunc("PUT /api/bangs/custom", s.requireProfile(s.handlePutCustomBang))
 	mux.HandleFunc("DELETE /api/bangs/custom/{trigger}", s.requireProfile(s.handleDeleteCustomBang))
+	s.registerAlertRoutes(mux)
 
 	// Installation management API (scoped under /manage so the management
 	// cookie with Path=/manage is only ever sent here).

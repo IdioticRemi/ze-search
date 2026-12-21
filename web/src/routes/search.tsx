@@ -45,7 +45,8 @@ import {
   type HistoryOwner,
 } from "../lib/history";
 import { Select } from "../components/select";
-import { Logo, SavedLink, SettingsLink } from "../components/chrome";
+import { AlertsLink, Logo, SavedLink, SettingsLink } from "../components/chrome";
+import { WatchButton } from "../components/watch-dialog";
 import {
   AnswerCard,
   AttributionNote,
@@ -730,6 +731,7 @@ function AuthenticatedSearchPage({
           </div>
           <div className="ml-auto flex">
             <SavedLink />
+            <AlertsLink />
             <SettingsLink />
           </div>
         </div>
@@ -914,6 +916,9 @@ function AuthenticatedSearchPage({
                     <Columns2 aria-hidden className="size-3.5 text-muted" />
                     Compare
                   </Link>
+                )}
+                {(web || type === "news") && !page && !hasBang(q) && data && !stale && (
+                  <WatchButton query={q} vertical={type === "news" ? "news" : "web"} />
                 )}
                 {data && !stale && !images && (
                   <span className="ml-auto hidden text-[0.8125rem] text-muted tabular-nums sm:inline">

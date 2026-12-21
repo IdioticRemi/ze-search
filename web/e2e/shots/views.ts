@@ -13,6 +13,7 @@ export type ViewGroup =
   | "none-ai"
   | "none-saved"
   | "none-compare"
+  | "none-alerts"
   | "key"
   | "setup";
 
@@ -65,6 +66,10 @@ export const VIEW_DEFS = [
   { name: "results-saved", group: "none-saved", core: false },
   { name: "saved-library", group: "none-saved", core: false },
   { name: "saved-places", group: "none-saved", core: false },
+  // Alerts: opt-in dialog, empty inbox, and a seeded inbox with watches.
+  { name: "watch-dialog", group: "none", core: false },
+  { name: "alerts-empty", group: "none", core: false },
+  { name: "alerts", group: "none-alerts", core: false },
 
   // Private profile / key mode views.
   { name: "sign-in", group: "key", core: false },

@@ -1054,3 +1054,149 @@ export interface SetupProgressInput {
   step: SetupStep;
   keySaved?: boolean;
 }
+/**
+ * WatchStatus is the outcome of a watch's most recent scheduled check.
+ */
+export type WatchStatus = string;
+/**
+ * WatchStatusPending: created, baseline not taken yet.
+ */
+export const WatchStatusPending: WatchStatus = "pending";
+/**
+ * WatchStatusOK: every eligible provider answered.
+ */
+export const WatchStatusOK: WatchStatus = "ok";
+/**
+ * WatchStatusPartial: some providers failed; their baseline is kept.
+ */
+export const WatchStatusPartial: WatchStatus = "partial";
+/**
+ * WatchStatusFailed: no provider answered; retried with backoff.
+ */
+export const WatchStatusFailed: WatchStatus = "failed";
+/**
+ * WatchStatusUnavailable: the tab is off or no eligible provider is configured.
+ */
+export const WatchStatusUnavailable: WatchStatus = "unavailable";
+/**
+ * Watch is a profile-owned, explicitly created recurring Web or News query.
+ * It is never inferred from searches the user ran.
+ */
+export interface Watch {
+  id: number /* int64 */;
+  query: string;
+  vertical: Vertical;
+  /**
+   * Frequency is always "daily" for now.
+   */
+  frequency: string;
+  paused: boolean;
+  status: WatchStatus;
+  lastCheckedAt?: string /* RFC3339 */;
+  /**
+   * NextCheckAt is omitted while paused.
+   */
+  nextCheckAt?: string /* RFC3339 */;
+  /**
+   * CheckAvailableAt is when "Check now" is allowed again (omitted when it is).
+   */
+  checkAvailableAt?: string /* RFC3339 */;
+  unread: number /* int */;
+  items: number /* int */;
+  createdAt: string /* RFC3339 */;
+}
+/**
+ * WatchInput creates a watch. Confirm must be true: the client shows the exact
+ * query, frequency and provider implications before the user opts in.
+ */
+export interface WatchInput {
+  query: string;
+  vertical: Vertical;
+  confirm: boolean;
+}
+/**
+ * WatchPatch pauses or resumes a watch.
+ */
+export interface WatchPatch {
+  paused: boolean;
+}
+/**
+ * AlertProvider is a provider type a watch would query (types only: instance
+ * names are installation configuration).
+ */
+export interface AlertProvider {
+  type: string;
+  name: string;
+  privacyNote?: string;
+  /**
+   * Reason is set on excluded providers: "metered", "fallback" or "retention".
+   */
+  reason?: string;
+}
+/**
+ * AlertVertical reports whether watches can run on a vertical and which
+ * provider types they would contact.
+ */
+export interface AlertVertical {
+  vertical: Vertical;
+  available: boolean;
+  reason?: string;
+  providers: AlertProvider[];
+  /**
+   * Excluded lists provider types skipped for watches (paid, fallback-only or
+   * terms that forbid storing results).
+   */
+  excluded: AlertProvider[];
+}
+/**
+ * AlertsStatus describes whether this installation can store and run watches.
+ */
+export interface AlertsStatus {
+  available: boolean;
+  /**
+   * Reason is set when Available is false: "storage_unprotected".
+   */
+  reason?: string;
+  frequency: string;
+  maxWatches: number /* int */;
+  verticals: AlertVertical[];
+}
+/**
+ * AlertsSummary is the cheap unread badge payload.
+ */
+export interface AlertsSummary {
+  watches: number /* int */;
+  unread: number /* int */;
+}
+/**
+ * AlertItem is one newly discovered link in the in-app inbox.
+ */
+export interface AlertItem {
+  id: number /* int64 */;
+  watchId: number /* int64 */;
+  query: string;
+  vertical: Vertical;
+  title: string;
+  url: string;
+  host: string;
+  displayUrl: string;
+  snippet: string;
+  published?: string /* RFC3339 */;
+  foundAt: string /* RFC3339 */;
+  read: boolean;
+}
+/**
+ * AlertItemsResponse is one page of the inbox, newest first.
+ */
+export interface AlertItemsResponse {
+  items: AlertItem[];
+  unread: number /* int */;
+}
+/**
+ * AlertReadInput marks items read: explicit IDs, or every item (optionally of one watch).
+ */
+export interface AlertReadInput {
+  ids?: number /* int64 */[];
+  all?: boolean;
+  watchId?: number /* int64 */;
+}

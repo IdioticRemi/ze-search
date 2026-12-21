@@ -16,7 +16,7 @@ Set `ZE_AUTH` to `none` or `key`, or leave it unset and choose in the [first-run
 
 | Mode | Best for | What you get |
 | --- | --- | --- |
-| `ZE_AUTH=none` | A single user on a private network (LAN, VPN, or localhost) | No sign-in screen. One shared profile. Providers and AI settings appear directly inside `/settings`. `ZE_SECRET_KEY` is optional unless you store provider or AI API keys. |
+| `ZE_AUTH=none` | A single user on a private network (LAN, VPN, or localhost) | No sign-in screen. One shared profile. Providers and AI settings appear directly inside `/settings`. `ZE_SECRET_KEY` is optional unless you store provider or AI API keys or use alerts (watched searches are only stored encrypted). |
 | `ZE_AUTH=key` | Public HTTPS deployments or sharing one server with family/friends | Multi-user private profiles with one 43-character account key per person. Personal settings and credentials are encrypted at rest. Shared providers and AI config live behind a separate `/manage` login. Requires HTTPS and a high-entropy `ZE_SECRET_KEY`. |
 
 > **Important:** Converting a data directory to `ZE_AUTH=key` is one-way. Once initialized or upgraded to `key` mode, ze-search refuses to open that directory in `ZE_AUTH=none` mode.
@@ -26,14 +26,14 @@ Set `ZE_AUTH` to `none` or `key`, or leave it unset and choose in the [first-run
 In `ZE_AUTH=key` mode, ze-search protects against:
 
 - **Another user** reading or modifying your profile, settings, bangs, lenses, site rules, tags, caches, or AI streams.
-- **Database-only disclosure** (`ze-search.db` without `ZE_SECRET_KEY`): personal settings, home coordinates, domain rules, tags, dismissals, custom bangs, lenses, provider URLs/config/secrets, AI endpoint/model/key, and the image-signing key are encrypted before SQLite receives them. Credentials are stored only as domain-separated keyed HMAC verifiers.
+- **Database-only disclosure** (`ze-search.db` without `ZE_SECRET_KEY`): personal settings, home coordinates, domain rules, tags, dismissals, custom bangs, lenses, watched search queries with their seen links and found alerts, provider URLs/config/secrets, AI endpoint/model/key, and the image-signing key are encrypted before SQLite receives them. Credentials are stored only as domain-separated keyed HMAC verifiers.
 
 Understand what remains outside server-side storage encryption:
 
 - While running, the server decrypts your settings to process searches. Anyone controlling the running container/process or holding **both** the database and `ZE_SECRET_KEY` can access them.
 - Configured search providers and AI providers see whatever queries, snippets, or pages are sent to them.
 - Browser search-engine sync, browser extensions, a compromised device, and copies of a private setup link are outside the server's control.
-- ze-search keeps its no-query-history policy: search terms are never persisted or logged.
+- ze-search keeps its no-query-history policy: search terms are never logged, and searches you run are never persisted. The only stored queries are watches a user explicitly created from a results page (encrypted as above, deleted with the watch or the profile); they are never inferred from searches.
 
 #### What remains visible in SQLite metadata
 
@@ -43,6 +43,7 @@ Only operational metadata needed to run the database stays unencrypted:
 - Non-secret `profile_id` handles (`prf_…`), internal integer IDs, creation/update timestamps, and session/claim expiry timestamps
 - Keyed HMAC verifiers for active keys, sessions, and pending claims (unusable without `ZE_SECRET_KEY`)
 - Provider row metadata (`id`, `type`, `enabled`, `position`) — provider names, URLs, configs, and secrets are encrypted
+- Alert scheduling metadata: how many watches and alerts a profile has, whether each watch is paused, its last/next check times, last status (ok, partial, failed, unavailable) and failure count, and when each alert was found and read — never the query, vertical, or links
 - Aggregate daily provider usage counters (request/error counts and latency totals — never queries or URLs)
 - Public ECB currency reference rate snapshot (`app_settings["rates"]`) and embedded public bangs/reputation lists
 - Which search tabs are turned off for the installation (`app_settings["tabs"]`), and first-run setup progress until setup finishes

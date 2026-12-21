@@ -10,6 +10,10 @@ import type {
   AIFollowUpRequest,
   AIModelsRequest,
   AIModelsResponse,
+  AlertItemsResponse,
+  AlertReadInput,
+  AlertsStatus,
+  AlertsSummary,
   AuthSession,
   Bang,
   BangInput,
@@ -44,6 +48,8 @@ import type {
   TabSettingsInput,
   TagList,
   VerticalsResponse,
+  Watch,
+  WatchInput,
 } from "../gen/api";
 
 export class ApiError extends Error {
@@ -510,6 +516,35 @@ export const renameSavedCollection = (id: number, name: string) =>
   });
 export const deleteSavedCollection = (id: number) =>
   request<void>(`/api/saved/collections/${id}`, { method: "DELETE" });
+
+// ---- alerts (explicit watches + in-app inbox) ----
+
+export const getAlertsStatus = () => request<AlertsStatus>("/api/alerts/status");
+export const getAlertsSummary = () => request<AlertsSummary>("/api/alerts/summary");
+export const listWatches = () => request<Watch[]>("/api/alerts/watches");
+export const createWatch = (w: WatchInput) =>
+  request<Watch>("/api/alerts/watches", { method: "POST", body: JSON.stringify(w) });
+export const setWatchPaused = (id: number, paused: boolean) =>
+  request<Watch>(`/api/alerts/watches/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ paused }),
+  });
+export const deleteWatch = (id: number) =>
+  request<void>(`/api/alerts/watches/${id}`, { method: "DELETE" });
+export const checkWatchNow = (id: number) =>
+  request<Watch>(`/api/alerts/watches/${id}/check`, { method: "POST" });
+export const listAlertItems = (opts: { watch?: number; unread?: boolean } = {}) => {
+  const qs = new URLSearchParams();
+  if (opts.watch) qs.set("watch", String(opts.watch));
+  if (opts.unread) qs.set("unread", "1");
+  const s = qs.toString();
+  return request<AlertItemsResponse>(`/api/alerts/items${s ? `?${s}` : ""}`);
+};
+export const markAlertItemsRead = (input: AlertReadInput) =>
+  request<AlertsSummary>("/api/alerts/items/read", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 
 export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck"> & {
   articlePaywallCheck?: Prefs["articlePaywallCheck"];
