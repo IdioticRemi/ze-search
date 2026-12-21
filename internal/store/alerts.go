@@ -175,6 +175,7 @@ func unixPtr(v sql.NullInt64) *time.Time {
 
 type watchRow struct {
 	id, userID, revision int64
+	latest               int64
 	ct, state, status    string
 	paused               bool
 	failures             int
@@ -185,11 +186,12 @@ type watchRow struct {
 
 const watchCols = `w.id, w.user_id, w.ciphertext, w.state, w.paused, w.revision, w.status, w.failures, w.next_run_at, w.last_run_at, w.created_at,
 	(SELECT COUNT(*) FROM watch_items i WHERE i.watch_id = w.id AND i.read_at IS NULL),
-	(SELECT COUNT(*) FROM watch_items i WHERE i.watch_id = w.id)`
+	(SELECT COUNT(*) FROM watch_items i WHERE i.watch_id = w.id),
+	(SELECT COALESCE(MAX(i.id), 0) FROM watch_items i WHERE i.watch_id = w.id)`
 
 func scanWatchRow(sc interface{ Scan(...any) error }) (watchRow, error) {
 	var r watchRow
-	err := sc.Scan(&r.id, &r.userID, &r.ct, &r.state, &r.paused, &r.revision, &r.status, &r.failures, &r.nextRun, &r.lastRun, &r.created, &r.unread, &r.items)
+	err := sc.Scan(&r.id, &r.userID, &r.ct, &r.state, &r.paused, &r.revision, &r.status, &r.failures, &r.nextRun, &r.lastRun, &r.created, &r.unread, &r.items, &r.latest)
 	return r, err
 }
 
@@ -209,6 +211,7 @@ func (c alertCodec) watchFromRow(r watchRow) (api.Watch, WatchDef, error) {
 		Providers:     append([]string{}, def.Providers...),
 		Unread:        r.unread,
 		Items:         r.items,
+		LatestItemID:  r.latest,
 		CreatedAt:     time.Unix(r.created, 0).UTC(),
 	}
 	if !r.paused {
@@ -615,7 +618,8 @@ func (s *Store) AlertItems(ctx context.Context, userID, watchID int64, unreadOnl
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watch_items WHERE user_id = ? AND read_at IS NULL`, userID).Scan(&out.Unread)
+	err = tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM watch_items WHERE user_id = ? AND read_at IS NULL),
+		(SELECT COALESCE(MAX(id), 0) FROM watch_items WHERE user_id = ?)`, userID, userID).Scan(&out.Unread, &out.LatestID)
 	return out, err
 }
 

@@ -85,24 +85,28 @@ function AlertsContent() {
   });
   const unread = items.data?.pages[0]?.unread ?? 0;
   // The watch list and the inbox load independently, so a check can finish
-  // between them. When their unread counts disagree, reload both once (per
-  // disagreement) so the page never shows a finished check without its links.
-  const watchUnread = watches.data?.reduce((n, w) => n + w.unread, 0);
+  // between them. When they disagree (unread count, or newest item: a full
+  // watch can add and prune one link at once), reload both once per
+  // disagreement so the page never shows a finished check without its links.
+  const fromWatches = watches.data
+    ? `${watches.data.reduce((n, w) => n + w.unread, 0)}/${Math.max(0, ...watches.data.map((w) => w.latestItemId))}`
+    : undefined;
+  const fromInbox = `${unread}/${items.data?.pages[0]?.latestId ?? 0}`;
   const settled = !!items.data && !items.isFetching && !watches.isFetching;
   const resynced = useRef("");
   useEffect(() => {
-    if (!settled || watchUnread === undefined) return;
-    if (watchUnread === unread) {
+    if (!settled || fromWatches === undefined) return;
+    if (fromWatches === fromInbox) {
       resynced.current = ""; // in sync: the next disagreement reloads again
       return;
     }
-    const key = `${watchUnread}:${unread}`;
+    const key = `${fromWatches}:${fromInbox}`;
     if (resynced.current === key) return;
     resynced.current = key;
     void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "items"] });
     void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "watches"] });
     void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "summary"] });
-  }, [settled, watchUnread, unread, qc]);
+  }, [settled, fromWatches, fromInbox, qc]);
 
   useEffect(() => {
     document.title = unread > 0 ? `Alerts (${unread}) – ze-search` : "Alerts – ze-search";
@@ -313,7 +317,13 @@ function Inbox({
   );
 }
 
-function statusLine(w: Watch, unavailable: string | null, runnable: boolean, now: number): string {
+/** `runnable`: an approved provider is eligible again (null while unknown). */
+function statusLine(
+  w: Watch,
+  unavailable: string | null,
+  runnable: boolean | null,
+  now: number,
+): string {
   if (w.paused) return "Paused. Nothing is searched until you resume it.";
   if (isChecking(w)) return w.status === "pending" ? "Taking the first check…" : "Checking…";
   const last = w.lastCheckedAt ? `Checked ${formatPublished(w.lastCheckedAt, now)}` : "";
@@ -326,8 +336,10 @@ function statusLine(w: Watch, unavailable: string | null, runnable: boolean, now
       return `${last}: some sources didn't answer · ${next}`;
     case "unavailable":
       if (unavailable) return `Not running: ${unavailable}`;
-      // The tab works again and an approved provider is back: it just waits for its retry.
-      if (runnable) return `Couldn't run at the last check · ${next}`;
+      // The tab works again and an approved provider is back (or we don't
+      // know yet): it just waits for its retry. Never advise deleting the
+      // watch, and its links, without knowing.
+      if (runnable !== false) return `Couldn't run at the last check · ${next}`;
       return "Not running: the providers you approved for this watch aren't available. Delete it and watch the search again to approve the current ones.";
     default:
       return [last, next].filter(Boolean).join(" · ");
@@ -413,7 +425,7 @@ function Watches({
             {watches.map((w) => {
               const av = status.data ? alertVertical(status.data, w.vertical) : undefined;
               const reason = status.data ? unavailableReason(status.data, av) : null;
-              const runnable = !!av?.providers.some((p) => w.providers.includes(p.type));
+              const runnable = av ? av.providers.some((p) => w.providers.includes(p.type)) : null;
               const cooling = !!w.checkAvailableAt && Date.parse(w.checkAvailableAt) > now;
               return (
                 <li key={w.id} className="flex flex-wrap items-start gap-3 p-4">

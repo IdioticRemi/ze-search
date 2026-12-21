@@ -896,10 +896,12 @@ type Watch struct {
 	// CheckAvailableAt is when "Check now" is allowed again (omitted when it is).
 	CheckAvailableAt *time.Time `json:"checkAvailableAt,omitempty"`
 	// Due reports (by the server clock) that a check is queued or running.
-	Due       bool      `json:"due,omitempty"`
-	Unread    int       `json:"unread"`
-	Items     int       `json:"items"`
-	CreatedAt time.Time `json:"createdAt"`
+	Due    bool `json:"due,omitempty"`
+	Unread int  `json:"unread"`
+	// LatestItemID is the newest inbox item this watch filed (0 for none).
+	LatestItemID int64     `json:"latestItemId"`
+	Items        int       `json:"items"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 // WatchInput creates a watch. Confirm must be true: the client shows the exact
@@ -976,6 +978,9 @@ type AlertItem struct {
 type AlertItemsResponse struct {
 	Items  []AlertItem `json:"items"`
 	Unread int         `json:"unread"`
+	// LatestID is the newest item of the profile (any watch, read or not),
+	// from the same snapshot as Unread.
+	LatestID int64 `json:"latestId"`
 	// More reports older items beyond this page (request them with before=<last item id>).
 	More bool `json:"more,omitempty"`
 }

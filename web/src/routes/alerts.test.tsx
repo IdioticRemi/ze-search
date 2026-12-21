@@ -65,6 +65,7 @@ const watch: Watch = {
   lastCheckedAt: "2026-12-20T08:00:00Z",
   nextCheckAt: "2099-12-21T08:00:00Z",
   unread: 1,
+  latestItemId: 11,
   items: 2,
   createdAt: "2026-12-19T08:00:00Z",
 };
@@ -104,7 +105,7 @@ vi.mock("../lib/api", async (importOriginal) => ({
   getAlertsStatus: vi.fn(() => Promise.resolve(status)),
   getAlertsSummary: vi.fn(() => Promise.resolve({ watches: 1, unread: 3 })),
   listWatches: vi.fn(() => Promise.resolve([watch])),
-  listAlertItems: vi.fn(() => Promise.resolve({ items, unread: 1 })),
+  listAlertItems: vi.fn(() => Promise.resolve({ items, unread: 1, latestId: 11 })),
   markAlertItemsRead: vi.fn(() => Promise.resolve({ watches: 1, unread: 0 })),
   setWatchPaused: vi.fn((id: number, paused: boolean) => Promise.resolve({ ...watch, id, paused })),
   deleteWatch: vi.fn(() => Promise.resolve()),
@@ -190,8 +191,8 @@ test("inbox lists new links, marks them read and manages watches", async () => {
 
 test("older inbox items load in pages", async () => {
   vi.mocked(listAlertItems)
-    .mockResolvedValueOnce({ items: [items[0]!], unread: 1, more: true })
-    .mockResolvedValueOnce({ items: [items[1]!], unread: 1 });
+    .mockResolvedValueOnce({ items: [items[0]!], unread: 1, latestId: 11, more: true })
+    .mockResolvedValueOnce({ items: [items[1]!], unread: 1, latestId: 11 });
   await render(<AlertsPage />);
   expect(byText("Older post", "a")).toBeUndefined();
   await act(async () => byText("Show older links")!.click());
@@ -204,8 +205,8 @@ test("older inbox items load in pages", async () => {
 
 test("reloads the inbox whenever a check finished between the two loads", async () => {
   // The inbox loaded before the run committed; the watch list after it.
-  const behind = { items: [items[1]!], unread: 0 };
-  const caughtUp = { items: [{ ...items[0]!, read: false }, items[1]!], unread: 1 };
+  const behind = { items: [items[1]!], unread: 0, latestId: 10 };
+  const caughtUp = { items: [{ ...items[0]!, read: false }, items[1]!], unread: 1, latestId: 11 };
   vi.mocked(listWatches)
     .mockResolvedValueOnce([watch])
     .mockResolvedValueOnce([watch])
@@ -215,7 +216,7 @@ test("reloads the inbox whenever a check finished between the two loads", async 
   vi.mocked(listAlertItems)
     .mockResolvedValueOnce(behind)
     .mockResolvedValueOnce(caughtUp)
-    .mockResolvedValueOnce({ items: [items[1]!], unread: 0 })
+    .mockResolvedValueOnce({ items: [items[1]!], unread: 0, latestId: 11 })
     .mockResolvedValueOnce(behind)
     .mockResolvedValueOnce(caughtUp);
   await render(<AlertsPage />);
@@ -232,9 +233,34 @@ test("reloads the inbox whenever a check finished between the two loads", async 
   expect(byText("Brand new post", "a")).toBeDefined();
 });
 
+test("reloads the inbox when a full watch added and pruned a link at once", async () => {
+  // Same unread count on both sides, but the watch list knows a newer item.
+  vi.mocked(listWatches)
+    .mockResolvedValueOnce([{ ...watch, latestItemId: 12 }])
+    .mockResolvedValueOnce([{ ...watch, latestItemId: 12 }]);
+  vi.mocked(listAlertItems)
+    .mockResolvedValueOnce({ items, unread: 1, latestId: 11 })
+    .mockResolvedValueOnce({ items, unread: 1, latestId: 12 });
+  await render(<AlertsPage />);
+  await act(async () => {});
+  expect(listAlertItems).toHaveBeenCalledTimes(2);
+});
+
+test("an unavailable watch never suggests deleting it before eligibility is known", async () => {
+  const { getAlertsStatus } = await import("../lib/api");
+  vi.mocked(getAlertsStatus).mockReturnValueOnce(new Promise(() => {}));
+  vi.mocked(listWatches).mockResolvedValueOnce([
+    { ...watch, status: "unavailable", providers: ["gone"] },
+  ]);
+  await render(<AlertsPage />);
+  const line = document.querySelector('[data-testid="watch-status"]')!.textContent;
+  expect(line).toContain("Couldn't run at the last check");
+  expect(line).not.toContain("Delete it");
+});
+
 test("explains when there is nothing to show", async () => {
   vi.mocked(listWatches).mockResolvedValueOnce([]);
-  vi.mocked(listAlertItems).mockResolvedValueOnce({ items: [], unread: 0 });
+  vi.mocked(listAlertItems).mockResolvedValueOnce({ items: [], unread: 0, latestId: 0 });
   await render(<AlertsPage />);
   expect(host.textContent).toContain("You're not watching any searches.");
   expect(host.textContent).toContain("choose Watch on the results");

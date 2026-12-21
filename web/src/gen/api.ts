@@ -1110,6 +1110,10 @@ export interface Watch {
    */
   due?: boolean;
   unread: number /* int */;
+  /**
+   * LatestItemID is the newest inbox item this watch filed (0 for none).
+   */
+  latestItemId: number /* int64 */;
   items: number /* int */;
   createdAt: string /* RFC3339 */;
 }
@@ -1204,6 +1208,11 @@ export interface AlertItem {
 export interface AlertItemsResponse {
   items: AlertItem[];
   unread: number /* int */;
+  /**
+   * LatestID is the newest item of the profile (any watch, read or not),
+   * from the same snapshot as Unread.
+   */
+  latestId: number /* int64 */;
   /**
    * More reports older items beyond this page (request them with before=<last item id>).
    */
