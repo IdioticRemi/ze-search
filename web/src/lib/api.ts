@@ -14,6 +14,9 @@ import type {
   Bang,
   BangInput,
   ClaimPreviewResponse,
+  CompareRequest,
+  CompareResponse,
+  CompareSourcesResponse,
   DomainRule,
   DomainRuleInput,
   DomainTags,
@@ -453,6 +456,16 @@ export const checkPaywalls = (handles: string[], signal?: AbortSignal) =>
   request<PaywallChecksResponse>("/api/paywall-checks", {
     method: "POST",
     body: JSON.stringify({ handles }),
+    signal,
+  });
+
+export const getCompareSources = (signal?: AbortSignal) =>
+  request<CompareSourcesResponse>("/api/compare/sources", { signal });
+
+export const runCompare = (body: CompareRequest, signal?: AbortSignal) =>
+  request<CompareResponse>("/api/compare", {
+    method: "POST",
+    body: JSON.stringify(body),
     signal,
   });
 

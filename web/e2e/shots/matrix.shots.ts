@@ -1,3 +1,5 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test, type Stack } from "../fixtures.ts";
@@ -33,6 +35,7 @@ const noneViews = viewsInGroup(selectedViews, "none");
 const noneRulesViews = viewsInGroup(selectedViews, "none-rules");
 const noneAIViews = viewsInGroup(selectedViews, "none-ai");
 const noneSavedViews = viewsInGroup(selectedViews, "none-saved");
+const noneCompareViews = viewsInGroup(selectedViews, "none-compare");
 const keyViews = viewsInGroup(selectedViews, "key");
 const setupViews = viewsInGroup(selectedViews, "setup");
 
@@ -460,6 +463,117 @@ test.describe("shots: saved library", () => {
           await capture(page, outDir, view, theme, vp.name);
         }
       }
+    }
+  });
+});
+
+test.describe("shots: compare sources", () => {
+  test.skip(noneCompareViews.length === 0, "no compare views selected");
+
+  test("capture compare screens", async ({ page }) => {
+    const outDir = getOutDir();
+    const second: Server = createServer((req, res) => {
+      if (req.url?.startsWith("/config")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          query: "",
+          number_of_results: 3,
+          results: [
+            {
+              title: "Axum Routing Guide (Indie Mirror)",
+              url: "https://indie-rust.example/axum-routing",
+              content: "A concise walkthrough of nested routers, extractors, and error handling.",
+              engines: ["stub-b"],
+            },
+            {
+              title: "axum - Rust - Docs.rs",
+              url: "https://docs.rs/axum/latest/axum/?utm_source=compare-shot",
+              content: "API documentation for the axum web application framework.",
+              engines: ["stub-b"],
+            },
+            {
+              title: "Tokio & Axum Production Notes",
+              url: "https://tokio.rs/tokio/tutorial",
+              content: "Shared async runtime guide returned by both local sources.",
+              engines: ["stub-b"],
+            },
+          ],
+          answers: [],
+          corrections: [],
+          infoboxes: [],
+          suggestions: [],
+          unresponsive_engines: [],
+        }),
+      );
+    });
+    await new Promise<void>((done) => second.listen(0, "127.0.0.1", done));
+    const addr = second.address() as AddressInfo;
+
+    try {
+      await preparePage(page);
+      // Stabilize elapsed time on POST /api/compare too.
+      await page.route("**/api/compare", async (route) => {
+        if (route.request().method() !== "POST") {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        const ct = response.headers()["content-type"] ?? "";
+        if (!ct.includes("application/json")) {
+          await route.fulfill({ response });
+          return;
+        }
+        const body = (await response.json()) as {
+          tookMs: number;
+          sources: Array<{ tookMs: number }>;
+        };
+        body.tookMs = 0;
+        for (const s of body.sources) s.tookMs = 0;
+        await route.fulfill({ response, json: body });
+      });
+
+      await page.goto("/");
+      const addRes = await page.request.post("/api/providers", {
+        data: {
+          type: "searxng",
+          name: "Second SearXNG",
+          enabled: true,
+          useMode: "fallback",
+          config: { url: `http://127.0.0.1:${addr.port}` },
+        },
+      });
+      expect(addRes.ok()).toBe(true);
+
+      for (const theme of selectedThemes) {
+        await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+        for (const vp of selectedWidths) {
+          await page.setViewportSize({ width: vp.width, height: vp.height });
+          for (const view of noneCompareViews) {
+            if (view === "results-compare") {
+              await page.goto(`/search?q=${encodeURIComponent(QUERY)}`);
+              await expect(page.getByRole("link", { name: "Compare", exact: true })).toBeVisible();
+            } else if (view === "compare-select") {
+              await page.goto(`/search?q=${encodeURIComponent(QUERY)}&compare=1`);
+              await expect(page.getByRole("checkbox", { name: /Second SearXNG/i })).toBeVisible();
+            } else if (view === "compare-results") {
+              await page.goto(`/search?q=${encodeURIComponent(QUERY)}&compare=1`);
+              const secondBox = page.getByRole("checkbox", { name: /Second SearXNG/i });
+              await expect(secondBox).toBeVisible();
+              await secondBox.check();
+              await page.getByRole("button", { name: "Run comparison" }).click();
+              await expect(page.getByText(/unique URLs/)).toBeVisible();
+            }
+            await capture(page, outDir, view, theme, vp.name);
+          }
+        }
+      }
+    } finally {
+      await new Promise<void>((done) => second.close(() => done()));
     }
   });
 });

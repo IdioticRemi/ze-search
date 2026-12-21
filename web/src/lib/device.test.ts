@@ -99,6 +99,36 @@ test.each([
 );
 
 test.each([
+  { search: "?q=cats&compare=1", skip: true },
+  { search: "?q=cats&type=web&compare=1", skip: true },
+  { search: "?q=cats&type=bogus&compare=1", skip: true },
+  { search: "?q=cats&%63ompare=1", skip: true },
+  { search: "?q=cats&type=images&type=web&compare=1", skip: true },
+  { search: "?q=cats&compare=1&type=images", skip: false },
+  { search: "?q=cats&compare=1&page=2", skip: false },
+  { search: "?q=cats&compare=1&compare=0", skip: false },
+])("boot search prefetch compare handling ($search -> skip=$skip)", ({ search, skip }) => {
+  const fetch = vi.fn(() => Promise.resolve(new Response("{}")));
+  const win: { __zeBoot?: { search: string } } = {};
+  runInNewContext(boot, {
+    localStorage,
+    matchMedia: () => media,
+    document,
+    location: { pathname: "/search", search },
+    history: { state: null },
+    fetch,
+    window: win,
+  });
+  if (skip) {
+    expect(fetch).not.toHaveBeenCalled();
+    expect(win.__zeBoot).toBeUndefined();
+  } else {
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(win.__zeBoot?.search).toBe(search);
+  }
+});
+
+test.each([
   ['["images"]', ["images"]],
   ['["web","junk","images","images"]', ["images"]],
   ["{}", []],

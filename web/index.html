@@ -44,8 +44,28 @@
           );
         e.dataset.density = d;
         e.dataset.accent = ["ember", "coral", "blue"].includes(a) ? a : "vermilion";
-        var l = location;
-        if (l.pathname === "/search" && /[?&]q=[^&]/.test(l.search)) {
+        var l = location,
+          cm = "",
+          lt = "",
+          lp = "",
+          raw = l.search ? l.search.slice(1).split("&") : [];
+        for (var i = 0; i < raw.length; i++) {
+          var part = raw[i];
+          if (!part) continue;
+          var eq = part.indexOf("="),
+            k = eq < 0 ? part : part.slice(0, eq),
+            v = eq < 0 ? "" : part.slice(eq + 1);
+          try {
+            k = decodeURIComponent(k.replace(/\+/g, " "));
+            v = decodeURIComponent(v.replace(/\+/g, " "));
+          } catch (_) {}
+          if (k === "compare") cm = v;
+          else if (k === "type") lt = v;
+          else if (k === "page") lp = v;
+        }
+        var nonWeb = lt === "images" || lt === "maps" || lt === "news" || lt === "videos";
+        var isCompare = cm === "1" && !nonWeb && !lp;
+        if (l.pathname === "/search" && /[?&]q=[^&]/.test(l.search) && !isCompare) {
           // A reloaded or restored entry keeps the profile that created it, so
           // the server refuses (409) instead of running it under another profile.
           var s = l.search,

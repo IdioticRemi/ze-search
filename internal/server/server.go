@@ -122,6 +122,8 @@ func (s *Server) registerRoutes(mux routeMux) {
 
 	// Profile-scoped search & personal settings API.
 	mux.HandleFunc("GET /api/search", s.requireProfile(s.handleSearchAPI))
+	mux.HandleFunc("GET /api/compare/sources", s.requireProfile(s.handleCompareSources))
+	mux.HandleFunc("POST /api/compare", s.requireProfile(s.handleCompare))
 	mux.HandleFunc("POST /api/paywall-checks", s.requireProfile(s.handlePaywallChecks))
 	mux.HandleFunc("GET /api/verticals", s.requireProfile(s.handleVerticals))
 	mux.HandleFunc("GET /api/rates", s.requireProfile(s.handleRates))

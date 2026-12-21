@@ -168,6 +168,21 @@ func New(typ string, config, secrets json.RawMessage) (Provider, error) {
 	return r.factory(config, secrets)
 }
 
+// TypeInfo returns the registered description of a provider type.
+func TypeInfo(typ string) (api.ProviderType, bool) {
+	mu.RLock()
+	defer mu.RUnlock()
+	r, ok := registry[typ]
+	return r.info, ok
+}
+
+// IsMetered reports whether a provider type bills per request. Unknown types
+// count as metered so background work never assumes they are free.
+func IsMetered(typ string) bool {
+	info, ok := TypeInfo(typ)
+	return !ok || info.Metered
+}
+
 // Types lists registered provider types, sorted by name.
 func Types() []api.ProviderType {
 	mu.RLock()
