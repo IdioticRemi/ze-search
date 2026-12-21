@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,10 +70,26 @@ type PollResult struct {
 	// Down lists, per healthy instance, the upstream engines that were
 	// unresponsive in this answer (metasearch providers only).
 	Down map[int64][]string
-	// Unhealthy lists eligible instances that failed, were cooling down after
-	// a rate limit, or answered nothing because every engine was down. They
-	// contributed nothing.
+	// Inconclusive lists healthy instances that answered nothing while some
+	// engines were down: maybe no results, maybe every engine failed.
+	Inconclusive []int64
+	// Unhealthy lists eligible instances that failed or were cooling down
+	// after a rate limit. They contributed nothing.
 	Unhealthy []int64
+}
+
+// ErrPollSkipped is returned when PollOptions.Ready refuses the poll.
+var ErrPollSkipped = errors.New("search: poll skipped")
+
+// PollOptions narrows one poll.
+type PollOptions struct {
+	// Types limits the poll to these provider types (the ones the user
+	// confirmed); other eligible instances are never contacted.
+	Types []string
+	// Ready runs after per-profile admission, right before any provider is
+	// contacted; false skips the poll (ErrPollSkipped). Admission can wait
+	// behind foreground searches, so the caller rechecks its state here.
+	Ready func(context.Context) (bool, error)
 }
 
 // Poll runs one first-page query for an alert against eligible providers
@@ -79,10 +97,11 @@ type PollResult struct {
 // but reuses provider timeouts, rate-limit cooldowns, per-profile admission,
 // status and usage accounting. It returns ErrNoProviders when nothing is
 // eligible and never logs the query.
-func (s *Service) Poll(ctx context.Context, r Request) (*PollResult, error) {
+func (s *Service) Poll(ctx context.Context, r Request, opt PollOptions) (*PollResult, error) {
 	r.Text = strings.Join(strings.Fields(r.Text), " ")
 	r.Cursor = ""
-	eligible, _ := s.WatchProviders(r.Vertical)
+	all, _ := s.WatchProviders(r.Vertical)
+	eligible := slices.DeleteFunc(all, func(in provider.Instance) bool { return !slices.Contains(opt.Types, in.Type) })
 	if len(eligible) == 0 {
 		return nil, ErrNoProviders
 	}
@@ -91,15 +110,28 @@ func (s *Service) Poll(ctx context.Context, r Request) (*PollResult, error) {
 		return nil, err
 	}
 	defer release()
+	if opt.Ready != nil {
+		ok, err := opt.Ready(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrPollSkipped
+		}
+	}
 	out := &PollResult{Healthy: map[int64][]api.Result{}, Down: map[int64][]string{}}
 	outcomes := s.runWave(ctx, eligible, nil, r, providerDeadline)
 	for i, o := range outcomes {
 		id := eligible[i].ID
-		// An empty answer with failed engines is a failure, not "no results"
-		// (as for caching): it must not baseline or reset the backoff.
-		if o.err != nil || o.resp == nil || (len(o.resp.Results) == 0 && len(o.resp.Degraded) > 0) {
+		if o.err != nil || o.resp == nil {
 			out.Unhealthy = append(out.Unhealthy, id)
 			continue
+		}
+		// An empty answer with failed engines can't tell "no results" from
+		// "every engine failed" (SearXNG often lists a suspended engine on
+		// every query). The down engines stay pending in the baseline.
+		if len(o.resp.Results) == 0 && len(o.resp.Degraded) > 0 {
+			out.Inconclusive = append(out.Inconclusive, id)
 		}
 		visible := applyDomainRules(&api.SearchResponse{Results: o.resp.Results}, r)
 		out.Healthy[id] = visible.Results

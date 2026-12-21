@@ -186,13 +186,31 @@ test("inbox lists new links, marks them read and manages watches", async () => {
 });
 
 test("older inbox items load in pages", async () => {
-  vi.mocked(listAlertItems).mockResolvedValueOnce({ items: [items[0]!], unread: 1, more: true });
+  vi.mocked(listAlertItems)
+    .mockResolvedValueOnce({ items: [items[0]!], unread: 1, more: true })
+    .mockResolvedValueOnce({ items: [items[1]!], unread: 1 });
   await render(<AlertsPage />);
   expect(byText("Older post", "a")).toBeUndefined();
   await act(async () => byText("Show older links")!.click());
   expect(listAlertItems).toHaveBeenLastCalledWith({ unread: false, before: 11 });
+  const titles = [...document.querySelectorAll("li a")].map((a) => a.textContent);
+  expect(titles.filter((t) => t?.includes("Brand new post"))).toHaveLength(1);
   expect(byText("Older post", "a")).toBeDefined();
   expect(byText("Show older links")).toBeUndefined();
+});
+
+test("reloads the inbox when a check finished between the two loads", async () => {
+  // The inbox loaded before the run committed; the watch list after it.
+  vi.mocked(listWatches).mockResolvedValue([{ ...watch, unread: 2 }]);
+  vi.mocked(listAlertItems)
+    .mockResolvedValueOnce({ items: [items[1]!], unread: 1 })
+    .mockResolvedValue({ items, unread: 2 });
+  await render(<AlertsPage />);
+  await act(async () => {});
+  expect(listAlertItems).toHaveBeenCalledTimes(2);
+  expect(byText("Brand new post", "a")).toBeDefined();
+  vi.mocked(listWatches).mockResolvedValue([watch]);
+  vi.mocked(listAlertItems).mockResolvedValue({ items, unread: 1 });
 });
 
 test("explains when there is nothing to show", async () => {

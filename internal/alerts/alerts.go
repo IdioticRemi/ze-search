@@ -162,8 +162,10 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 
 func (w *Worker) runWatch(ctx context.Context, rec store.WatchRecord) error {
 	// The batch can be stale by now (earlier polls take seconds): recheck the
-	// watch, its profile and the tab settings right before sending anything.
-	if ok, err := w.store.WatchRunnable(ctx, rec); err != nil || !ok {
+	// watch, its profile and the tab settings before doing anything, and the
+	// watch again once the poll is admitted (it may wait for a search slot).
+	runnable := func(ctx context.Context) (bool, error) { return w.store.WatchRunnable(ctx, rec) }
+	if ok, err := runnable(ctx); err != nil || !ok {
 		return err
 	}
 	disabled, err := w.store.DisabledVerticals(ctx)
@@ -178,11 +180,14 @@ func (w *Worker) runWatch(ctx context.Context, rec store.WatchRecord) error {
 		return w.fail(ctx, rec, err)
 	}
 	pctx, cancel := context.WithTimeout(ctx, pollTimeout)
-	poll, err := w.search.Poll(pctx, req)
+	poll, err := w.search.Poll(pctx, req, search.PollOptions{Types: rec.Def.Providers, Ready: runnable})
 	cancel()
 	if ctx.Err() != nil {
 		// Shutdown: store nothing; the watch stays due and runs after restart.
 		return ctx.Err()
+	}
+	if errors.Is(err, search.ErrPollSkipped) {
+		return nil // paused, changed or deleted while waiting: nothing was sent
 	}
 	ranAt := w.now()
 	if errors.Is(err, search.ErrNoProviders) {
@@ -310,6 +315,10 @@ func fromKnownSource(instance int64, r api.Result, pending map[string]bool) bool
 // provider returning it qualifies. Failed providers change nothing, so a
 // failed or degraded poll never clears the baseline or invents items, and a
 // provider or engine recovering later never floods the inbox.
+//
+// Trade-off: SearXNG reports failed engines but not engines that answered
+// with nothing, so an engine enabled after the baseline files its current
+// results as new once (bounded by MaxNewPerRun).
 func Evaluate(prev store.WatchState, poll *search.PollResult) (store.WatchState, []store.WatchItemPayload, api.WatchStatus) {
 	seenSet := make(map[string]bool, len(prev.Seen))
 	for _, id := range prev.Seen {
@@ -412,7 +421,9 @@ func Evaluate(prev store.WatchState, poll *search.PollResult) (store.WatchState,
 	switch {
 	case len(poll.Healthy) == 0:
 		status = api.WatchStatusFailed
-	case len(poll.Unhealthy) > 0:
+	case len(poll.Unhealthy) > 0 || len(poll.Inconclusive) > 0:
+		// Inconclusive is not a failure: a suspended engine would otherwise
+		// keep the watch in backoff forever.
 		status = api.WatchStatusPartial
 	}
 	return next, items, status

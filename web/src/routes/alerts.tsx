@@ -83,17 +83,21 @@ function AlertsContent() {
     // Follow the watch list: a run that just finished may have filed items.
     refetchInterval: checking ? 2_000 : false,
   });
-  // When the last check finishes, fetch its items once more: the two polls are
-  // independent, so the watch list can see the finished run first.
-  const wasChecking = useRef(checking);
-  useEffect(() => {
-    if (wasChecking.current && !checking) {
-      void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "items"] });
-      void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "summary"] });
-    }
-    wasChecking.current = checking;
-  }, [checking, qc]);
   const unread = items.data?.pages[0]?.unread ?? 0;
+  // The watch list and the inbox load independently, so a check can finish
+  // between them. When their unread counts disagree, reload the inbox (once
+  // per disagreement) so the page never shows a finished check without its links.
+  const watchUnread = watches.data?.reduce((n, w) => n + w.unread, 0);
+  const settled = !!items.data && !items.isFetching && !watches.isFetching;
+  const resynced = useRef("");
+  useEffect(() => {
+    if (!settled || watchUnread === undefined || watchUnread === unread) return;
+    const key = `${watchUnread}:${unread}`;
+    if (resynced.current === key) return;
+    resynced.current = key;
+    void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "items"] });
+    void qc.invalidateQueries({ queryKey: [...ALERTS_KEY, "summary"] });
+  }, [settled, watchUnread, unread, qc]);
 
   useEffect(() => {
     document.title = unread > 0 ? `Alerts (${unread}) – ze-search` : "Alerts – ze-search";
@@ -316,7 +320,7 @@ function statusLine(w: Watch, unavailable: string | null, now: number): string {
     case "partial":
       return `${last}: some providers didn't answer · ${next}`;
     case "unavailable":
-      return `Not running: ${unavailable ?? "no provider can run this watch right now."}`;
+      return `Not running: ${unavailable ?? "the providers you approved for this watch aren't available. Delete it and watch the search again to approve the current ones."}`;
     default:
       return [last, next].filter(Boolean).join(" · ");
   }

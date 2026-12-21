@@ -43,6 +43,9 @@ var (
 type WatchDef struct {
 	Query    string       `json:"query"`
 	Vertical api.Vertical `json:"vertical"`
+	// Providers are the provider types the user confirmed; polls never
+	// contact any other type, even if one becomes eligible later.
+	Providers []string `json:"providers"`
 }
 
 // WatchState is the sealed dedup state of a watch. Seen holds normalized

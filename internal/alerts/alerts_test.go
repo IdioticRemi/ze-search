@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	freeType = "alerttest"
-	paidType = "alerttest-paid"
+	freeType      = "alerttest"
+	otherFreeType = "alerttest-other"
+	paidType      = "alerttest-paid"
 )
 
 func init() {
@@ -28,6 +29,7 @@ func init() {
 		return nil, errors.New("test only")
 	}
 	provider.Register(api.ProviderType{Type: freeType, Name: "Alert test"}, noFactory)
+	provider.Register(api.ProviderType{Type: otherFreeType, Name: "Alert test other"}, noFactory)
 	provider.Register(api.ProviderType{Type: paidType, Name: "Alert test paid", Metered: true}, noFactory)
 }
 
@@ -177,7 +179,7 @@ func free(id int64, p provider.Provider) provider.Instance {
 
 func (e *env) watch(t *testing.T, userID int64, q string) api.Watch {
 	t.Helper()
-	w, err := e.st.CreateWatch(context.Background(), userID, store.WatchDef{Query: q, Vertical: api.VerticalWeb})
+	w, err := e.st.CreateWatch(context.Background(), userID, store.WatchDef{Query: q, Vertical: api.VerticalWeb, Providers: []string{freeType}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,9 +415,11 @@ func TestEmptyBaselineFilesFirstLinks(t *testing.T) {
 	}
 }
 
-// SearXNG answers 200 with no results when every engine is down: that is a
-// failed poll (backoff, nothing baselined or reset), not "no results".
-func TestFullyDegradedEmptyAnswerIsAFailure(t *testing.T) {
+// SearXNG answers 200 with no results both when nothing matches while some
+// engine is suspended and when every engine is down. Such an answer is
+// "partial" (no backoff: a suspended engine would keep it there forever); it
+// never clears what was seen, and its down engines stay pending.
+func TestEmptyDegradedAnswerIsPartialAndKeepsBaseline(t *testing.T) {
 	p := &fakeProvider{}
 	p.set("https://a.example/1 @google")
 	e := newEnv(t, free(1, p))
@@ -426,15 +430,48 @@ func TestFullyDegradedEmptyAnswerIsAFailure(t *testing.T) {
 	p.set()
 	p.setDown("google", "brave")
 	e.run(t)
-	if wt := e.get(t, store.OwnerID, w.ID); wt.Status != api.WatchStatusFailed || wt.NextCheckAt.Sub(e.clock.Now()) != 15*time.Minute {
+	if wt := e.get(t, store.OwnerID, w.ID); wt.Status != api.WatchStatusPartial || wt.NextCheckAt.Sub(e.clock.Now()) != Interval {
 		t.Fatalf("all engines down: status=%s next=%v", wt.Status, wt.NextCheckAt)
 	}
 
-	e.clock.Advance(15 * time.Minute)
+	e.clock.Advance(Interval)
 	p.set("https://a.example/1 @google", "https://a.example/2 @google")
 	e.run(t)
 	if got := e.items(t, store.OwnerID); len(got) != 1 || got[0].URL != "https://a.example/2" {
 		t.Fatalf("after recovery: %+v", got)
+	}
+}
+
+// An instance whose Brave engine is always suspended still baselines on an
+// empty answer: later Google links are new, Brave's first answer is absorbed.
+func TestEmptyBaselineWithSuspendedEngine(t *testing.T) {
+	p := &fakeProvider{}
+	p.setDown("brave")
+	e := newEnv(t, free(1, p))
+	w := e.watch(t, store.OwnerID, "not yet announced")
+	e.run(t)
+	if wt := e.get(t, store.OwnerID, w.ID); wt.Status != api.WatchStatusPartial {
+		t.Fatalf("baseline status = %s", wt.Status)
+	}
+	e.clock.Advance(Interval)
+	p.set("https://a.example/first @google", "https://b.example/old @brave")
+	e.run(t)
+	if got := e.items(t, store.OwnerID); len(got) != 1 || got[0].URL != "https://a.example/first" {
+		t.Fatalf("after baseline with a suspended engine: %+v", got)
+	}
+}
+
+// A watch only polls the provider types its owner confirmed, even when the
+// operator adds another eligible provider later.
+func TestWatchPollsOnlyConfirmedProviders(t *testing.T) {
+	confirmed, added := &fakeProvider{}, &fakeProvider{}
+	confirmed.set("https://a.example/1")
+	added.set("https://b.example/1")
+	e := newEnv(t, free(1, confirmed), provider.Instance{ID: 2, Type: otherFreeType, UseMode: api.ProviderUseAlways, Provider: added})
+	e.watch(t, store.OwnerID, "consent")
+	e.run(t)
+	if confirmed.callCount() != 1 || added.callCount() != 0 {
+		t.Fatalf("calls: confirmed=%d added=%d", confirmed.callCount(), added.callCount())
 	}
 }
 
@@ -467,7 +504,7 @@ func TestStaleBatchIsRecheckedBeforeEachPoll(t *testing.T) {
 	ctx := context.Background()
 	e.watch(t, store.OwnerID, "first")
 	second := e.watch(t, store.OwnerID, "second")
-	if _, err := e.st.CreateWatch(ctx, store.OwnerID, store.WatchDef{Query: "third", Vertical: api.VerticalNews}); err != nil {
+	if _, err := e.st.CreateWatch(ctx, store.OwnerID, store.WatchDef{Query: "third", Vertical: api.VerticalNews, Providers: []string{freeType}}); err != nil {
 		t.Fatal(err)
 	}
 	e.w.PerProfile = 3
@@ -764,7 +801,7 @@ func TestDisabledTabMakesWatchUnavailable(t *testing.T) {
 	if _, err := e.st.SetDisabledVerticals(ctx, []api.Vertical{api.VerticalNews}); err != nil {
 		t.Fatal(err)
 	}
-	w, err := e.st.CreateWatch(ctx, store.OwnerID, store.WatchDef{Query: "tab off", Vertical: api.VerticalNews})
+	w, err := e.st.CreateWatch(ctx, store.OwnerID, store.WatchDef{Query: "tab off", Vertical: api.VerticalNews, Providers: []string{freeType}})
 	if err != nil {
 		t.Fatal(err)
 	}

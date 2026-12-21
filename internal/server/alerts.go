@@ -191,6 +191,7 @@ func (s *Server) handleCreateWatch(w http.ResponseWriter, r *http.Request) {
 		writeWatchError(w, store.ErrAlertsUnprotected)
 		return
 	}
+	var confirmed []string
 	for _, av := range s.alertsStatus().Verticals {
 		if av.Vertical != in.Vertical {
 			continue
@@ -212,8 +213,9 @@ func (s *Server) handleCreateWatch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "providers_changed", "the providers for this tab changed; review them and confirm again")
 			return
 		}
+		confirmed = current
 	}
-	wt, err := s.store.CreateWatch(r.Context(), s.userID(r), store.WatchDef{Query: q, Vertical: in.Vertical})
+	wt, err := s.store.CreateWatch(r.Context(), s.userID(r), store.WatchDef{Query: q, Vertical: in.Vertical, Providers: confirmed})
 	if err != nil {
 		writeWatchError(w, err)
 		return

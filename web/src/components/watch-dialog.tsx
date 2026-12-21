@@ -72,11 +72,8 @@ export function WatchDialog({
       setWatchingHint(true);
       invalidateAlerts(qc);
     },
-    onError: (err) => {
-      if (err instanceof ApiError && err.code === "providers_changed") {
-        void qc.invalidateQueries({ queryKey: alertsStatusQuery.queryKey });
-      }
-    },
+    // Refusals mean the tab, providers or storage changed: show the current state.
+    onError: () => void qc.invalidateQueries({ queryKey: alertsStatusQuery.queryKey }),
   });
 
   useEffect(() => {
