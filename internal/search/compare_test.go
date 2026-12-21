@@ -558,3 +558,69 @@ func TestCompareReloadPreventsStaleCacheRefill(t *testing.T) {
 		t.Fatalf("got stale cached result %q, want https://new.example", afterResp.Sources[0].Results[0].Result.URL)
 	}
 }
+
+func TestCompareScopeUsesOneSlotForThreeSourcesAndRetainsOnCancel(t *testing.T) {
+	entered := make(chan struct{}, 3)
+	release := make(chan struct{})
+	mk := func(id string) *stubProvider {
+		return &stubProvider{fn: func(_ context.Context, _ provider.Query) (*provider.Response, error) {
+			entered <- struct{}{}
+			<-release
+			return &provider.Response{Results: []api.Result{rawWebResult(id, "https://"+id+".example", id, id+".example")}}, nil
+		}}
+	}
+	svc := NewService([]provider.Instance{
+		{ID: 1, Name: "S1", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: mk("s1")},
+		{ID: 2, Name: "S2", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: mk("s2")},
+		{ID: 3, Name: "S3", Type: "cmp_free", UseMode: api.ProviderUseAlways, Provider: mk("s3")},
+	})
+	srcs := svc.CompareSources(false)
+	ids := []string{srcs[0].ID, srcs[1].ID, srcs[2].ID}
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() {
+		_, err := svc.Compare(ctxA, CompareRequest{Scope: "prf_test", Text: "parallel", SourceIDs: ids})
+		errA <- err
+	}()
+	// All 3 sources must enter concurrently under a single per-request admission slot.
+	for range 3 {
+		<-entered
+	}
+	cancelA()
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller A err=%v, want context.Canceled", err)
+	}
+
+	// Slot stays held by detached work (1/2 used), so a second compare still gets slot 2/2.
+	ctxB, cancelB := context.WithCancel(context.Background())
+	errB := make(chan error, 1)
+	go func() {
+		_, err := svc.Compare(ctxB, CompareRequest{Scope: "prf_test", Text: "parallel-2", SourceIDs: ids})
+		errB <- err
+	}()
+	for range 3 {
+		<-entered
+	}
+	cancelB()
+	if err := <-errB; !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller B err=%v, want context.Canceled", err)
+	}
+
+	// Verify both slots remain held by the detached work until release closes.
+	svc.scopeMu.Lock()
+	inUse := len(svc.scopes["prf_test"].sem)
+	svc.scopeMu.Unlock()
+	if inUse != 2 {
+		t.Fatalf("expected 2/2 scope slots retained by detached work, got %d", inUse)
+	}
+
+	// With both slots occupied by detached work, a pre-canceled caller must not start a new call.
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if _, err := svc.Compare(canceledCtx, CompareRequest{Scope: "prf_test", Text: "parallel-3", SourceIDs: ids}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled compare err=%v, want context.Canceled", err)
+	}
+
+	close(release)
+}

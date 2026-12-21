@@ -218,16 +218,35 @@ func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareRe
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	release, err := s.acquireScope(ctx, r.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+
+	var inflight sync.WaitGroup
 	outcomes := make([]compareRawOutcome, len(selected))
 	var wg sync.WaitGroup
 	for i, sel := range selected {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			outcomes[i] = s.fetchCompareInstance(ctx, sel.inst, r, gen)
+			outcomes[i] = s.fetchCompareInstance(ctx, sel.inst, r, gen, &inflight)
 		}()
 	}
 	wg.Wait()
+	// Hold the single per-request admission slot until every detached upstream
+	// call (if the caller canceled early) actually completes.
+	go func() {
+		inflight.Wait()
+		release()
+	}()
 
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -308,7 +327,7 @@ func (s *Service) Compare(ctx context.Context, r CompareRequest) (*api.CompareRe
 	}, nil
 }
 
-func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance, r CompareRequest, gen uint64) compareRawOutcome {
+func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance, r CompareRequest, gen uint64, inflight *sync.WaitGroup) compareRawOutcome {
 	if rem := s.cooldownRemaining(in.ID); rem > 0 {
 		s.statusMu.Lock()
 		st, exists := s.status[in.ID]
@@ -328,6 +347,9 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 	cacheKey := strings.Join([]string{r.Scope, strconv.FormatInt(in.ID, 10), r.Text, r.Language, strconv.Itoa(r.SafeSearch), string(r.TimeRange)}, "\x00")
 	if cacheable {
 		if cached, ok := s.compareCache.Get(cacheKey); ok {
+			if len(r.LensDomains) > 0 && len(cached.Degraded) > 0 && compareCacheTTL(cached, r.LensDomains) == 0 {
+				s.compareCache.LimitTTL(cacheKey, 0)
+			}
 			return compareRawOutcome{resp: cached}
 		}
 	}
@@ -371,19 +393,16 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 		err     error
 	)
 	if !cacheable {
-		// Acquire the admission slot before launching the detached goroutine so
-		// callers canceled while queued never start a metered upstream call,
-		// and hold the slot until the detached call actually finishes.
-		release, aerr := s.acquireScope(ctx, r.Scope)
-		if aerr != nil {
-			return compareRawOutcome{err: aerr}
+		if err := ctx.Err(); err != nil {
+			return compareRawOutcome{err: err}
 		}
 		ch := make(chan struct {
 			v   sfVal
 			err error
 		}, 1)
+		inflight.Add(1)
 		go func() {
-			defer release()
+			defer inflight.Done()
 			got, took, gerr := call()
 			ch <- struct {
 				v   sfVal
@@ -404,11 +423,6 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 			if cached, ok := s.compareCache.Get(cacheKey); ok {
 				return sfVal{resp: cached}, nil
 			}
-			release, aerr := s.acquireScope(ctx, r.Scope)
-			if aerr != nil {
-				return nil, aerr
-			}
-			defer release()
 			got, took, gerr := call()
 			if gerr != nil {
 				return nil, gerr
@@ -432,6 +446,13 @@ func (s *Service) fetchCompareInstance(ctx context.Context, in provider.Instance
 				elapsed = sv.elapsed
 			}
 		case <-ctx.Done():
+			// Caller left while the flight may still be running; keep the
+			// per-request admission slot until the flight completes.
+			inflight.Add(1)
+			go func() {
+				defer inflight.Done()
+				<-ch
+			}()
 			return compareRawOutcome{err: ctx.Err()}
 		}
 	}
