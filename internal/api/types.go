@@ -379,6 +379,9 @@ type SavedCollection struct {
 
 type SavedCollectionInput struct {
 	Name string `json:"name"`
+	// ItemID, on create, files that saved item in the new collection in the
+	// same transaction.
+	ItemID int64 `json:"itemId,omitempty"`
 }
 
 // SavedLibrary is the whole library, returned by GET /api/saved. Filtering

@@ -50,7 +50,7 @@ test("I save one of each kind, organise them and find them again with !saved", a
     await viewer.getByRole("textbox", { name: "New collection" }).fill("Wallpapers");
     await Promise.all([
       page.waitForResponse(
-        (r) => /\/api\/saved\/\d+$/.test(r.url()) && r.request().method() === "PATCH",
+        (r) => r.url().endsWith("/api/saved/collections") && r.request().method() === "POST",
       ),
       viewer.getByRole("button", { name: "Add", exact: true }).click(),
     ]);
@@ -237,7 +237,7 @@ test.describe("touch", () => {
       await page.getByRole("textbox", { name: "New collection" }).fill("Weekend");
       await Promise.all([
         page.waitForResponse(
-          (r) => /\/api\/saved\/\d+$/.test(r.url()) && r.request().method() === "PATCH",
+          (r) => r.url().endsWith("/api/saved/collections") && r.request().method() === "POST",
         ),
         page.getByRole("button", { name: "Add", exact: true }).tap(),
       ]);

@@ -227,6 +227,8 @@ export function useSavedToggle(url: string) {
       announceSaved("Removed from saved");
       return ctx;
     },
+    // A change queued before this one may have written the ref back.
+    onSuccess: () => qc.setQueryData(key, null),
     onError: (err, _id, ctx) => {
       // Already gone elsewhere is what the user asked for.
       if (err instanceof ApiError && err.status === 404) return;
@@ -261,16 +263,17 @@ export function useSavedToggle(url: string) {
     onSettled: (_d, err) => settle(err),
   });
 
-  // Creating and filing is one mutation owned by the toggle, so it completes
-  // even if the popover is closed while it runs.
+  // Creating and filing is one request (one server transaction) owned by the
+  // toggle, so it completes even if the popover is closed while it runs.
   const fileInNew = useProfileMutation({
     scope,
-    mutationFn: async ({ id, name }: { id: number; name: string }) => {
-      const collection = await createSavedCollection(name);
-      return { collection, item: await updateSaved(id, { addCollectionIds: [collection.id] }) };
-    },
-    onSuccess: ({ collection, item }) => {
-      qc.setQueryData(key, refFromItem(url, item));
+    mutationFn: ({ id, name }: { id: number; name: string }) => createSavedCollection(name, id),
+    onSuccess: (collection) => {
+      qc.setQueryData<SavedRef | null>(key, (ref) =>
+        ref && !ref.collectionIds.includes(collection.id)
+          ? { ...ref, collectionIds: [...ref.collectionIds, collection.id] }
+          : ref,
+      );
       qc.setQueryData(savedLibraryQuery.queryKey, (lib) =>
         lib && !lib.collections.some((c) => c.id === collection.id)
           ? { ...lib, collections: [...lib.collections, collection] }

@@ -407,6 +407,11 @@ export interface SavedCollection {
 }
 export interface SavedCollectionInput {
   name: string;
+  /**
+   * ItemID, on create, files that saved item in the new collection in the
+   * same transaction.
+   */
+  itemId?: number /* int64 */;
 }
 /**
  * SavedLibrary is the whole library, returned by GET /api/saved. Filtering

@@ -164,6 +164,25 @@ func TestSavedLibraryAPI(t *testing.T) {
 	if w := do(h, "POST", "/api/saved/collections", `{"name":""}`, nil); w.Code != http.StatusBadRequest {
 		t.Fatalf("empty collection = %d", w.Code)
 	}
+	// Create-and-file is atomic: an unknown item creates nothing.
+	if w := do(h, "POST", "/api/saved/collections", `{"name":"Ghost","itemId":999}`, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("file unknown item = %d", w.Code)
+	}
+	picks := decodeBody[api.SavedCollection](t, do(h, "POST", "/api/saved/collections", fmt.Sprintf(`{"name":"Picks","itemId":%d}`, ids[api.SavedKindVideo]), nil).Body.Bytes())
+	lib0 := decodeBody[api.SavedLibrary](t, do(h, "GET", "/api/saved", "", nil).Body.Bytes())
+	for _, c := range lib0.Collections {
+		if c.Name == "Ghost" {
+			t.Fatal("collection created for an unknown item")
+		}
+	}
+	for _, it := range lib0.Items {
+		if it.ID == ids[api.SavedKindVideo] && (len(it.CollectionIDs) != 1 || it.CollectionIDs[0] != picks.ID) {
+			t.Fatalf("filed video = %+v", it.CollectionIDs)
+		}
+	}
+	if w := do(h, "DELETE", fmt.Sprintf("/api/saved/collections/%d", picks.ID), "", nil); w.Code != http.StatusNoContent {
+		t.Fatalf("delete picks = %d", w.Code)
+	}
 	place := ids[api.SavedKindPlace]
 	w = do(h, "PATCH", fmt.Sprintf("/api/saved/%d", place), fmt.Sprintf(`{"notes":"Go early","tags":["#ramen","Ramen","# lunch"],"collectionIds":[%d,%d]}`, trip.ID, food.ID), nil)
 	edited := decodeBody[api.SavedItem](t, w.Body.Bytes())

@@ -484,10 +484,11 @@ export const lookupSaved = (urls: string[], signal?: AbortSignal) =>
     body: JSON.stringify({ urls }),
     signal,
   });
-export const createSavedCollection = (name: string) =>
+/** Creates a collection; with `itemId`, files that item in it atomically. */
+export const createSavedCollection = (name: string, itemId?: number) =>
   request<SavedCollection>("/api/saved/collections", {
     method: "POST",
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, itemId }),
   });
 export const renameSavedCollection = (id: number, name: string) =>
   request<SavedCollection>(`/api/saved/collections/${id}`, {

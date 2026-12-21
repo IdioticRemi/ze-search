@@ -18,14 +18,14 @@ func TestSavedLibraryNoneMode(t *testing.T) {
 	st := open(t, t.TempDir())
 	defer st.Close()
 
-	trip, err := st.CreateSavedCollection(ctx, OwnerID, "Tokyo trip")
+	trip, err := st.CreateSavedCollection(ctx, OwnerID, "Tokyo trip", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateSavedCollection(ctx, OwnerID, "tokyo TRIP"); !errors.Is(err, ErrDuplicateCollection) {
+	if _, err := st.CreateSavedCollection(ctx, OwnerID, "tokyo TRIP", 0); !errors.Is(err, ErrDuplicateCollection) {
 		t.Fatalf("duplicate collection err = %v", err)
 	}
-	food, err := st.CreateSavedCollection(ctx, OwnerID, "Food")
+	food, err := st.CreateSavedCollection(ctx, OwnerID, "Food", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestSavedLibraryKeyModeCutoverEncryptionAndDeletion(t *testing.T) {
 	canaryTag := "canarysavedtag"
 	canaryCollection := "CanarySavedCollection"
 
-	coll, err := legacy.CreateSavedCollection(ctx, OwnerID, canaryCollection)
+	coll, err := legacy.CreateSavedCollection(ctx, OwnerID, canaryCollection, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestSavedLibraryKeyModeCutoverEncryptionAndDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateSavedCollection(ctx, member, canaryCollection); err != nil {
+	if _, err := st.CreateSavedCollection(ctx, member, canaryCollection, 0); err != nil {
 		t.Fatalf("collection names are per profile: %v", err)
 	}
 

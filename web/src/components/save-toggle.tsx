@@ -87,7 +87,10 @@ export function SaveToggle({
           open={open}
           onOpenChange={(next) => {
             setOpen(next);
-            if (!next) setConfirmRemove(false);
+            if (!next) {
+              setConfirmRemove(false);
+              if (!fileInNew.isPending) fileInNew.reset();
+            }
           }}
         >
           <Popover.Trigger

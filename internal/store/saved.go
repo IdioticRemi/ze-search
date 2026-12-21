@@ -452,7 +452,9 @@ func (s *Store) DeleteSavedItem(ctx context.Context, userID, id int64) error {
 
 func sameCollectionName(a, b string) bool { return strings.EqualFold(a, b) }
 
-func (s *Store) CreateSavedCollection(ctx context.Context, userID int64, name string) (api.SavedCollection, error) {
+// CreateSavedCollection adds a collection and, when fileItemID is set, files
+// that item in it atomically (ErrNotFound if the item isn't the user's).
+func (s *Store) CreateSavedCollection(ctx context.Context, userID int64, name string, fileItemID int64) (api.SavedCollection, error) {
 	tx, err := s.beginImmediate(ctx)
 	if err != nil {
 		return api.SavedCollection{}, err
@@ -489,6 +491,18 @@ func (s *Store) CreateSavedCollection(ctx context.Context, userID int64, name st
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE saved_collections SET data = ? WHERE id = ?`, data, id); err != nil {
 		return api.SavedCollection{}, err
+	}
+	if fileItemID != 0 {
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM saved_items WHERE id = ? AND user_id = ?`, fileItemID, userID).Scan(&one); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return api.SavedCollection{}, ErrNotFound
+			}
+			return api.SavedCollection{}, err
+		}
+		if err := addMemberships(ctx, tx, fileItemID, []int64{id}); err != nil {
+			return api.SavedCollection{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return api.SavedCollection{}, err

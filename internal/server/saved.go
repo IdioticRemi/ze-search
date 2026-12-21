@@ -105,7 +105,7 @@ func cleanText(s string, max int) string {
 func (s *Server) selfHosts(r *http.Request) []string {
 	hosts := []string{hostname(r.Host)}
 	if s.cfg != nil && s.cfg.PublicURL != nil {
-		hosts = append(hosts, strings.ToLower(s.cfg.PublicURL.Hostname()))
+		hosts = append(hosts, hostname(s.cfg.PublicURL.Host))
 	}
 	return hosts
 }
@@ -448,27 +448,28 @@ func (s *Server) handleLookupSaved(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) decodeCollectionName(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (s *Server) decodeCollectionInput(w http.ResponseWriter, r *http.Request) (api.SavedCollectionInput, bool) {
 	var in api.SavedCollectionInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
-		return "", false
+		return in, false
 	}
 	name, ok := validCollectionName(in.Name)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_name", "Use a name with 1 to 60 characters.")
-		return "", false
+		return in, false
 	}
-	return name, true
+	in.Name = name
+	return in, true
 }
 
 // POST /api/saved/collections
 func (s *Server) handleCreateSavedCollection(w http.ResponseWriter, r *http.Request) {
-	name, ok := s.decodeCollectionName(w, r)
+	in, ok := s.decodeCollectionInput(w, r)
 	if !ok {
 		return
 	}
-	c, err := s.store.CreateSavedCollection(r.Context(), s.userID(r), name)
+	c, err := s.store.CreateSavedCollection(r.Context(), s.userID(r), in.Name, in.ItemID)
 	if savedStoreError(w, err) {
 		return
 	}
@@ -481,11 +482,11 @@ func (s *Server) handleRenameSavedCollection(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	name, ok := s.decodeCollectionName(w, r)
+	in, ok := s.decodeCollectionInput(w, r)
 	if !ok {
 		return
 	}
-	c, err := s.store.RenameSavedCollection(r.Context(), s.userID(r), id, name)
+	c, err := s.store.RenameSavedCollection(r.Context(), s.userID(r), id, in.Name)
 	if savedStoreError(w, err) {
 		return
 	}

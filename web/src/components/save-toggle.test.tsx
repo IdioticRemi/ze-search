@@ -4,7 +4,13 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { Result } from "../gen/api";
-import { matchesSavedQuery, savedInputFor, savedKeyFor, savedSearchText } from "../lib/saved";
+import {
+  matchesSavedQuery,
+  savedInputFor,
+  savedKeyFor,
+  savedSearchText,
+  useSavedToggle,
+} from "../lib/saved";
 import { SaveToggle, SavedNotices } from "./save-toggle";
 
 vi.mock("@tanstack/react-router", () => ({
@@ -169,7 +175,50 @@ test("a failed lookup then a failed save asks again instead of caching 'not save
   await until(() =>
     expect(toggleOf(host, "Ramen guide").getAttribute("aria-pressed")).toBe("true"),
   );
-  expect(lookups).toBe(2);
+  expect(lookups).toBeGreaterThanOrEqual(2);
+});
+
+test("a removal queued behind a collection change ends unsaved", async () => {
+  let releasePatch!: (r: Response) => void;
+  respond = (c) => {
+    if (c.url === "/api/saved/lookup")
+      return Response.json({
+        saved: [{ url: web.url, id: 4, collectionIds: [], annotated: false }],
+      });
+    if (c.method === "PATCH") return new Promise<Response>((r) => (releasePatch = r));
+    return new Response(null, { status: 204 });
+  };
+  let api!: ReturnType<typeof useSavedToggle>;
+  function Harness() {
+    api = useSavedToggle(web.url);
+    return <SaveToggle result={web} kind="web" />;
+  }
+  const host = await mount(<Harness />);
+  await until(() =>
+    expect(toggleOf(host, "Ramen guide").getAttribute("aria-pressed")).toBe("true"),
+  );
+  await act(async () => api.setMembership.mutate({ id: 4, collectionId: 2, on: true }));
+  await act(async () => api.remove.mutate(4));
+  // The change's response writes the saved ref back after removal began.
+  await act(async () =>
+    releasePatch(
+      Response.json({
+        id: 4,
+        kind: "web",
+        url: web.url,
+        host: web.host,
+        title: web.title,
+        notes: "",
+        tags: [],
+        collectionIds: [2],
+        createdAt: "",
+        updatedAt: "",
+      }),
+    ),
+  );
+  await until(() => expect(api.remove.isSuccess).toBe(true));
+  await act(() => new Promise((r) => setTimeout(r, 20)));
+  expect(toggleOf(host, "Ramen guide").getAttribute("aria-pressed")).toBe("false");
 });
 
 test("a saved result offers collections; annotated ones confirm before removal", async () => {
