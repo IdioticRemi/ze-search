@@ -18,6 +18,7 @@ import {
   getActiveProfileHeader,
   getAuthEpoch,
   getPrefs,
+  getDefinition,
   getRates,
   listLenses,
   putPrefs,
@@ -309,6 +310,15 @@ export const ratesQuery = queryOptions({
   staleTime: 60 * 60_000,
   retry: false,
 });
+
+/** The bundled dictionary never changes while the server runs. Failures aren't kept. */
+export const definitionQuery = (word: string) =>
+  queryOptions({
+    queryKey: ["define", word],
+    queryFn: ({ signal }) => getDefinition(word, signal),
+    staleTime: 60 * 60_000,
+    retry: false,
+  });
 
 export function paywallCheckAllows(
   mode: ArticlePaywallCheck | undefined,

@@ -20,6 +20,7 @@ import {
   getAIStatus,
   getAuthSession,
   getPrefs,
+  getDefinition,
   getRates,
   putDomainTags,
 } from "../lib/api";
@@ -128,6 +129,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     fetchSearch: vi.fn(() =>
       Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
     ),
+    getDefinition: vi.fn(() => Promise.resolve({ groups: [] })),
     listDomainTags: vi.fn(() => Promise.resolve([])),
     listTagLists: vi.fn(() =>
       Promise.resolve([
@@ -830,6 +832,53 @@ test("turning currency conversion off removes the card even with cached rates", 
   );
   expect(instantCard()).toBeNull();
   expect(getRates).toHaveBeenCalledOnce();
+});
+
+const definitionCard = () => container.querySelector('[aria-label="Definition"]');
+
+test("a definition shows above the results, and an unknown phrase shows nothing", async () => {
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  mocks.params = { q: "define happy" };
+  vi.mocked(getDefinition).mockResolvedValueOnce({
+    groups: [
+      {
+        word: "happy",
+        partOfSpeech: "adjective",
+        senses: [{ definition: "enjoying joy", synonyms: [] }],
+      },
+    ],
+  });
+  await render();
+  const main = container.querySelector("main")!;
+  expect(definitionCard()?.textContent).toContain("enjoying joy");
+  expect(
+    definitionCard()!.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(fetchSearch).toHaveBeenCalledOnce();
+
+  mocks.params = { q: "define bonjour" };
+  await render();
+  expect(definitionCard()).toBeNull();
+  expect(container.textContent).toContain("“bonjour” isn't in the built-in dictionary");
+
+  mocks.params = { q: "define function in python" };
+  await render();
+  expect(container.textContent).not.toContain("built-in dictionary");
+  expect(getDefinition).toHaveBeenLastCalledWith("function in python", expect.anything());
+  expect(definitionCard()).toBeNull();
+});
+
+test.each([
+  { q: "happy" },
+  { q: "define happy", page: "2" },
+  { q: "define happy", type: "images" as const },
+  { q: "define happy !w" },
+])("no definition is requested for %j", async (params) => {
+  vi.mocked(getDefinition).mockClear();
+  mocks.params = params;
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  await render();
+  expect(getDefinition).not.toHaveBeenCalled();
 });
 
 test("an instant answer is in the first paint, above the skeletons and the AI panel", async () => {

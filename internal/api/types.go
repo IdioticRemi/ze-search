@@ -484,6 +484,34 @@ type Rates struct {
 	Rates map[string]float64 `json:"rates"`
 }
 
+type DefineRequest struct {
+	Word string `json:"word"`
+}
+
+// Definition answers a dictionary lookup. It has no groups when the dictionary
+// doesn't know the word.
+type Definition struct {
+	// InflectedForm is the looked-up text when the groups define the word it is
+	// a form of, e.g. "mice" for "mouse".
+	InflectedForm string            `json:"inflectedForm,omitempty"`
+	Groups        []DefinitionGroup `json:"groups"`
+}
+
+// DefinitionGroup is one word used as one part of speech. A lookup can match
+// several words, e.g. "polish" and "Polish".
+type DefinitionGroup struct {
+	Word string `json:"word"`
+	// PartOfSpeech is "noun", "verb", "adjective" or "adverb".
+	PartOfSpeech string            `json:"partOfSpeech"`
+	Senses       []DefinitionSense `json:"senses"`
+}
+
+type DefinitionSense struct {
+	Definition string   `json:"definition"`
+	Example    string   `json:"example,omitempty"`
+	Synonyms   []string `json:"synonyms"`
+}
+
 // HomeArea is the owner's reference place for near-me searches and distances.
 // Coordinates stay on the server and in the browser.
 type HomeArea struct {

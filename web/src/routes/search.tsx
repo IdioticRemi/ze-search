@@ -62,10 +62,16 @@ import {
   SourcesFailure,
 } from "../components/results";
 import { SavedMatchesCard } from "../components/saved-matches";
+import { DefinitionCard, NoDefinition } from "../components/definition-card";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
-import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
+import {
+  currencyCandidate,
+  definitionCandidate,
+  deviceContext,
+  instantAnswer,
+} from "../lib/instant";
 import {
   DEFAULT_LANGUAGE_VALUE,
   LANGUAGES,
@@ -79,6 +85,7 @@ import {
   paywallCheckAllows,
   paywallChecksQuery,
   prefsQuery,
+  definitionQuery,
   ratesQuery,
   sameResultScope,
   searchQuery,
@@ -433,13 +440,16 @@ function AuthenticatedSearchPage({
     if (!web || page || lens || compare || hasBang(q)) return null;
     const ctx = deviceContext();
     const answer = instantAnswer(q, ctx);
-    return { ctx, answer, currency: answer ? null : currencyCandidate(q) };
+    const currency = answer ? null : currencyCandidate(q);
+    return { ctx, answer, currency, define: answer || currency ? null : definitionCandidate(q) };
   }, [q, web, page, lens, compare]);
   const instant = local?.answer ?? null;
   // Rates are only requested for a currency query, and never with the setting off.
   const currencyOn = prefsQ.data?.currencyRates;
   const currency = currencyOn === false ? null : (local?.currency ?? null);
   const ratesQ = useQuery({ ...ratesQuery, enabled: !!currency && currencyOn === true });
+  const defineWord = local?.define ?? null;
+  const definitionQ = useQuery({ ...definitionQuery(defineWord ?? ""), enabled: !!defineWord });
   const isLocal =
     !lens && web && !page && !compare && !showAI && params.ai !== "1" && localIntent(q);
   const lookup = isLocal && prefsQ.data?.placesInWeb === true && available.includes("maps");
@@ -1035,6 +1045,21 @@ function AuthenticatedSearchPage({
                       />
                     </div>
                   )}
+
+                  {defineWord && !!definitionQ.data?.groups.length && (
+                    <div className="mb-6">
+                      <DefinitionCard key={defineWord} definition={definitionQ.data} />
+                    </div>
+                  )}
+
+                  {/* A phrase is more likely a search that happens to start with "define". */}
+                  {defineWord &&
+                    !/\s/.test(defineWord) &&
+                    definitionQ.data?.groups.length === 0 && (
+                      <div className="mb-6">
+                        <NoDefinition word={defineWord} />
+                      </div>
+                    )}
 
                   {showAI && (
                     <AIAnswer

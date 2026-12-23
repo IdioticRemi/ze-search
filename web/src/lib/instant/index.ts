@@ -1,6 +1,7 @@
 import { calc } from "./calc";
 import { currencyQuery, type CurrencyQuery } from "./currency";
 import { dates } from "./dates";
+import { defineQuery } from "./define";
 import { times } from "./time";
 import { convertUnits } from "./units";
 
@@ -63,6 +64,16 @@ export function currencyCandidate(q: string): CurrencyQuery | null {
   if (q.length > MAX_LENGTH) return null;
   const s = normalize(q);
   return s && !s.startsWith("!") ? currencyQuery(s) : null;
+}
+
+/**
+ * The word or phrase a query asks to define, or null. Like currencies it needs
+ * the server, so callers use it only when nothing above answered.
+ */
+export function definitionCandidate(q: string): string | null {
+  if (q.length > MAX_LENGTH) return null;
+  const s = normalize(q);
+  return s && !s.startsWith("!") ? defineQuery(s) : null;
 }
 
 /** The device's clock, zone and language. The one place that reads them. */

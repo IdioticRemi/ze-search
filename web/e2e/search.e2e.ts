@@ -397,3 +397,53 @@ test("a slow provider shows a loading state, then the results when it answers", 
     await expect(page.getByRole("status")).toHaveText("2 results");
   });
 });
+
+test("defining a word from the search box and on the results page", async ({ page }) => {
+  const box = page.getByRole("combobox", { name: "Search" });
+  const card = page.getByRole("region", { name: "Definition" });
+  await given("the home page", async () => {
+    await page.goto("/");
+  });
+  await when("I type define and a word", async () => {
+    await box.fill("define ephemeral");
+  });
+  await then("its meaning shows without a search, next to the suggestions", async () => {
+    await expect(card).toContainText("lasting a very short time");
+    await expect(page.getByRole("listbox").getByRole("option").first()).toBeVisible();
+    await expect(page).toHaveURL("/");
+  });
+  await when("I pick a synonym", async () => {
+    await card.getByRole("button", { name: "transient" }).click();
+  });
+  await then("that word is defined and the text stays", async () => {
+    await expect(card.getByRole("heading", { name: "transient" })).toBeVisible();
+    await expect(box).toHaveValue("define ephemeral");
+    await expect(page).toHaveURL("/");
+  });
+  await when("I search for an irregular form", async () => {
+    await box.fill("define ran");
+    await page.keyboard.press("Enter");
+  });
+  await then("the card above the results defines the base word", async () => {
+    await expect(card).toContainText("“ran” is a form of run");
+    await expect(card.getByRole("listitem")).toHaveCount(3);
+    await card.getByRole("button", { name: "Show more meanings of run, verb" }).click();
+    await expect(card.getByRole("listitem")).toHaveCount(41);
+    await expect(page.getByRole("link", { name: AXUM })).toBeVisible();
+  });
+  await when("I look up a phrase", async () => {
+    await page.goto("/search?q=meaning+of+kick+the+bucket");
+  });
+  await then("the phrase has its own entry", async () => {
+    await expect(card.getByRole("heading", { name: "kick the bucket" })).toBeVisible();
+  });
+  await when("a search only starts with define", async () => {
+    const lookup = page.waitForResponse((r) => r.url().includes("/api/define"));
+    await page.goto("/search?q=define+function+in+python");
+    expect((await lookup).status()).toBe(200);
+  });
+  await then("there are results and no card", async () => {
+    await expect(page.getByRole("link", { name: AXUM })).toBeVisible();
+    await expect(card).toHaveCount(0);
+  });
+});
