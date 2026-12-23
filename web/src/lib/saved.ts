@@ -383,7 +383,7 @@ export function savedQueryTerms(q: string): string[] {
     .split(/\s+/)
     .map((w) => w.toLowerCase().replace(/^[+#"'“”‘’()[\].,;:?!]+|["'“”‘’()[\].,;:?!]+$/g, ""))
     .map((w) => w.replace(URL_PREFIX, "").replace(/['’]s$|\/+$/, ""))
-    .filter((w) => /[\p{L}\p{N}]/u.test(w) && !FILLER.has(w) && !/n['’]t$/.test(w))
+    .filter((w) => /[\p{L}\p{N}]/u.test(w) && !FILLER.has(w) && !/^\p{L}+n['’]t$/u.test(w))
     .filter((w) => w.length > (CASED.test(w) ? 2 : 1));
   return [...new Set(words)];
 }

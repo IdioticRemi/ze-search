@@ -72,7 +72,7 @@ test("every word must start a word in the item", () => {
   expect(titles(lib, "rust sushi")).toEqual([]);
   expect(titles(lib, "東京")).toEqual(["日本東京ラーメン"]);
   expect(titles(lib, "https")).toEqual([]);
-  const url = "https://www.example.com/guide/";
+  const url = "https://www.example.com/don't/";
   expect(titles(library(item({ title: "Pasted", url })), url)).toEqual(["Pasted"]);
 });
 
