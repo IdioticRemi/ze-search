@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
-import { expect, test, type Stack } from "../fixtures.ts";
+import { expect, paste, test, type Stack } from "../fixtures.ts";
 import { root } from "../paths.ts";
 import {
   ALL_THEMES,
@@ -16,6 +16,12 @@ import {
 } from "./views.ts";
 
 const QUERY = "rust axum";
+const PASTED_ERROR = `Traceback (most recent call last):
+  File "/home/alice/shop/app.py", line 12, in <module>
+    main()
+  File "/home/alice/shop/db.py", line 40, in connect
+    conn = psycopg2.connect(DSN)
+psycopg2.OperationalError: connection to server at "10.1.2.3", port 5432 failed: timeout expired`;
 const FIXED_TIME = new Date("2026-01-15T12:00:00Z");
 
 const label = process.env.ZE_SHOTS_LABEL;
@@ -178,6 +184,21 @@ async function captureNoneView(page: Page, view: ViewName) {
       await expect(page.getByRole("listbox")).toBeVisible();
       break;
     }
+    // Neither waits for the panel, so they also run against a base binary.
+    case "paste-error":
+      await page.goto("/");
+      await page.getByRole("combobox", { name: "Search" }).click();
+      await paste(page, PASTED_ERROR);
+      await page.waitForLoadState("networkidle");
+      break;
+    case "paste-credential":
+      await page.goto("/");
+      await page.getByRole("combobox", { name: "Search" }).fill(`401 with ghp_${"F".repeat(24)}`);
+      await page.route("**/api/search?*", () => {});
+      await page.getByRole("button", { name: "Submit search" }).click();
+      await page.waitForTimeout(300);
+      await page.unroute("**/api/search?*");
+      break;
     // Neither waits for the card itself, so they also run against a base binary.
     case "definition": {
       await page.goto("/search?q=define+run");

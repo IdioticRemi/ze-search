@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { test as base, expect, type BrowserContext } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Page } from "@playwright/test";
 import { devBin, root, serverBin } from "./paths.ts";
 
 export { expect };
@@ -127,6 +127,13 @@ export const given = (title: string, body: () => Promise<void>) =>
   test.step(`Given ${title}`, body);
 export const when = (title: string, body: () => Promise<void>) => test.step(`When ${title}`, body);
 export const then = (title: string, body: () => Promise<void>) => test.step(`Then ${title}`, body);
+
+/** Pastes through the real clipboard into whatever has the focus. */
+export async function paste(page: Page, text: string) {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((t) => navigator.clipboard.writeText(t), text);
+  await page.keyboard.press("ControlOrMeta+V");
+}
 
 const isLoopback = (url: string) => loopback.has(new URL(url).hostname);
 

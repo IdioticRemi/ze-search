@@ -37,6 +37,8 @@ export const VIEW_DEFS = [
   { name: "maps-details", group: "none", core: false },
   { name: "suggestions", group: "none", core: false },
   { name: "history-suggestions", group: "none", core: false },
+  { name: "paste-error", group: "none", core: false },
+  { name: "paste-credential", group: "none", core: false },
   { name: "definition", group: "none", core: false },
   { name: "definition-suggestions", group: "none", core: false },
   { name: "viewer", group: "none", core: false },

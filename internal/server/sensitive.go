@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Mirrors looksSensitiveQuery in web/src/lib/history.ts. Both are tested
+// Mirrors looksSensitiveQuery in web/src/lib/sensitive.ts. Both are tested
 // against testdata/sensitive-queries.json, so add new patterns to all three.
 var (
 	base64URLRunRe = regexp.MustCompile(`[A-Za-z0-9_-]+`)
@@ -14,7 +14,7 @@ var (
 		regexp.MustCompile(`(?i)(?:^|[\s/?&#])(?:k|t)=[A-Za-z0-9_-]{16,}`),
 		regexp.MustCompile(`(?i)/(?:access|claim|invite|recover|setup)#`),
 		// user:password@host
-		regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@`),
+		regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]{0,30}://[^/\s:@]+:[^/\s@]+@`),
 		regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}`),
 		regexp.MustCompile(`(?i)\b(?:password|passwd|passphrase|api[_-]?key|account[_ -]?key|recovery[_ -]?key|invite[_ -]?token|claim[_ -]?token|secret|token|client_secret|auth_token|access_token)\s*[:=]\s*["']?[^\s"']{4,}`),
 		// Well-known key prefixes and JWTs.

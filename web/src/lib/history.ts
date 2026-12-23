@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { AuthSession } from "../gen/api";
 import { hasBang } from "./format";
+import { looksSensitiveQuery } from "./sensitive";
 
 /**
  * Browser-only, per-device, per-profile recent search history.
@@ -106,46 +107,6 @@ export function normalizeHistoryQuery(raw: string): string {
 /** Case- and Unicode-normalization-insensitive key used for deduplication and prefix matching. */
 export function historyMatchKey(raw: string): string {
   return normalizeHistoryQuery(raw).normalize("NFC").toLowerCase();
-}
-
-const STANDALONE_BASE64URL_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
-const EMBEDDED_BASE64URL_TOKEN_RE = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/g;
-const URL_TOKEN_PARAM_RE = /(?:^|[\s/?&#])(?:k|t)=[A-Za-z0-9_-]{16,}/i;
-const AUTH_ROUTE_FRAGMENT_RE = /\/(?:access|claim|invite|recover|setup)#/i;
-const URL_USERINFO_RE = /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i;
-const BEARER_RE = /\bbearer\s+[A-Za-z0-9._~+/=-]{16,}/i;
-const CREDENTIAL_ASSIGN_RE =
-  /\b(?:password|passwd|passphrase|api[_-]?key|account[_ -]?key|recovery[_ -]?key|invite[_ -]?token|claim[_ -]?token|secret|token|client_secret|auth_token|access_token)\s*[:=]\s*["']?[^\s"']{4,}/i;
-const SECRET_PREFIX_RE =
-  /\b(?:sk-[A-Za-z0-9_-]{16,}|(?:pk|sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/;
-
-function looksLikeRandomBase64UrlKey(token: string): boolean {
-  let classes = 0;
-  if (/[a-z]/.test(token)) classes++;
-  if (/[A-Z]/.test(token)) classes++;
-  if (/[0-9]/.test(token)) classes++;
-  if (/[-_]/.test(token)) classes++;
-  return classes >= 2;
-}
-
-/**
- * Obvious credentials, API keys, JWTs, and auth-link tokens: kept out of local
- * history and never sent to autocomplete. Mirrored by internal/server/sensitive.go.
- */
-export function looksSensitiveQuery(raw: string): boolean {
-  const q = normalizeHistoryQuery(raw);
-  if (!q) return false;
-  if (STANDALONE_BASE64URL_KEY_RE.test(q)) return true;
-  for (const m of q.matchAll(EMBEDDED_BASE64URL_TOKEN_RE)) {
-    if (m[1] && looksLikeRandomBase64UrlKey(m[1])) return true;
-  }
-  if (URL_TOKEN_PARAM_RE.test(q)) return true;
-  if (AUTH_ROUTE_FRAGMENT_RE.test(q)) return true;
-  if (URL_USERINFO_RE.test(q)) return true;
-  if (BEARER_RE.test(q)) return true;
-  if (CREDENTIAL_ASSIGN_RE.test(q)) return true;
-  if (SECRET_PREFIX_RE.test(q)) return true;
-  return false;
 }
 
 /** Returns the normalized query if eligible to store in local history, or null otherwise. */

@@ -1,10 +1,10 @@
+import { fitQuery } from "./query-limit";
 import type { Result } from "../gen/api";
 import type { SearchParams } from "./api";
 import type { SearchLanguage } from "./languages";
 
 export const MAX_OMIT_DOMAINS = 8;
 const MAX_OMIT_RAW_LEN = 2048;
-const MAX_QUERY_BYTES = 512;
 
 // Matches internal/favicon.NormalizeHost: lowercase DNS names with >=1 dot and no port.
 const HOST_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/;
@@ -57,8 +57,6 @@ export function removeOmitHost(omit: string | undefined, host: string): string |
   return rest.length ? rest.join(",") : undefined;
 }
 
-const utf8Encoder = new TextEncoder();
-
 /**
  * Normalizes a displayed result title for "Find other coverage": collapses
  * whitespace, trims, preserves punctuation/accents/numbers, and bounds to the
@@ -66,17 +64,7 @@ const utf8Encoder = new TextEncoder();
  */
 export function normalizeCoverageQuery(title: string): string {
   const collapsed = title.replace(/\s+/g, " ").trim();
-  if (!collapsed) return "";
-  if (utf8Encoder.encode(collapsed).length <= MAX_QUERY_BYTES) return collapsed;
-  let out = "";
-  let bytes = 0;
-  for (const ch of collapsed) {
-    const n = utf8Encoder.encode(ch).length;
-    if (bytes + n > MAX_QUERY_BYTES) break;
-    out += ch;
-    bytes += n;
-  }
-  return out.trim();
+  return fitQuery(collapsed).trim();
 }
 
 /**

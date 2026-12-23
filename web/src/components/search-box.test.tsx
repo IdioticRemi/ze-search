@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import type { Bang, Definition } from "../gen/api";
 import { DEFAULT_PREFS, prefsQuery, ratesQuery } from "../lib/queries";
-import { fetchSuggestions, getDefinition, getRates, lookupBang } from "../lib/api";
+import { fetchSuggestions, getDefinition, getRates, lookupBang, searchBangs } from "../lib/api";
 import {
   clearInMemorySearchHistory,
   getHistoryState,
@@ -21,6 +21,7 @@ vi.mock("../lib/api", async (original) => ({
   fetchSuggestions: vi.fn(() => Promise.resolve([])),
   getRates: vi.fn(() => new Promise(() => {})),
   lookupBang: vi.fn(),
+  searchBangs: vi.fn(() => Promise.resolve([])),
   getDefinition: vi.fn(),
 }));
 vi.mock("../lib/instant", async (original) => ({
@@ -421,6 +422,46 @@ test("a pasted credential never reaches autocomplete, and suggestions resume for
   await typeInto(input, "401 unauthorized");
   await act(async () => vi.advanceTimersByTime(300));
   expect(vi.mocked(fetchSuggestions).mock.calls.map((c) => c[0])).toEqual(["401 unauthorized"]);
+});
+
+test("held text never leaves through a debounce or a bang lookup", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: true });
+  vi.mocked(searchBangs).mockClear();
+  vi.mocked(lookupBang).mockClear();
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  const wait = () => act(async () => vi.advanceTimersByTime(300));
+  const error = "Error: boom\n    at load (/home/alice/app.js:1:1)";
+  await act(async () => input.focus());
+
+  // Dropped text and a phone keyboard's clipboard button fire no paste event.
+  await typeInto(input, error);
+  await wait();
+  expect(container.textContent).toContain("Search for just the error?");
+  // The pause that settles the paste must not send it once it is replaced.
+  await typeInto(input, "cats");
+  await wait();
+  expect(container.textContent).not.toContain("Search for just the error?");
+
+  // Bringing it back, as undo does on one line, holds it again.
+  await typeInto(input, error.replace("\n", " "));
+  await wait();
+  await typeInto(input, "/home/alice/app");
+  await wait();
+  await typeInto(input, `!ghp_${"F".repeat(24)}`);
+  await wait();
+  await typeInto(input, `!ghp_${"F".repeat(24)} x`);
+  await wait();
+  expect(vi.mocked(fetchSuggestions).mock.calls.map((c) => c[0])).toEqual(["cats"]);
+  expect(searchBangs).not.toHaveBeenCalled();
+  expect(lookupBang).not.toHaveBeenCalled();
 });
 
 test("merges labeled local history and remote suggestions without duplicates and supports remove/clear", async () => {

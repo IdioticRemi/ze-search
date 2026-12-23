@@ -542,6 +542,12 @@ function SearchSection() {
         checked={prefs.suggestions}
         onChange={(v) => update({ suggestions: v })}
       />
+      <p className="py-3 text-sm text-muted">
+        When you paste an error message, the search box offers a shorter search without file paths,
+        addresses and other private details. It also asks before sending text that looks like a
+        password or key. This only covers the search box here: a search from your browser&apos;s
+        address bar has already been sent by the time this site opens.
+      </p>
       <Switch
         label="Currency conversion"
         description="Your server downloads the European Central Bank's daily reference rates when you convert a currency. No search terms or amounts are sent."
