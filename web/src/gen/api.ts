@@ -280,7 +280,7 @@ export interface Infobox {
   facts?: Fact[];
 }
 /**
- * Fact is one labelled detail in an infobox, e.g. "Population": "10,230,350".
+ * Fact is one labelled detail in an infobox, e.g. "Country": "Egypt".
  */
 export interface Fact {
   label: string;

@@ -53,10 +53,3 @@ test("facts only: compact cards hide them until expanded", async () => {
   await act(async () => container.querySelector("button")!.click());
   expect(count("dt")).toBe(6);
 });
-
-test("a broken photo is removed along with its link", async () => {
-  await show({ ...plain, image, url: "https://en.wikipedia.org/wiki/Cairo" });
-  await act(async () => container.querySelector("img")!.dispatchEvent(new Event("error")));
-  expect([count("img"), count("a")]).toEqual([0, 0]);
-  expect(container.textContent).toContain("Capital of Egypt");
-});

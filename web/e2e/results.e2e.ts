@@ -399,7 +399,7 @@ test("a topic summary shows a photo and key facts, on wide screens and phones", 
 }) => {
   // One copy of the card is hidden at each width, and role queries skip it.
   const card = page.getByRole("complementary", { name: "Cairo" });
-  const photo = card.getByRole("img", { name: "Photo of Cairo" });
+  const photo = card.getByRole("img", { name: "Image of Cairo" });
   const facts = card.getByRole("term");
   const photoRequests: string[] = [];
   page.on("request", (r) => {
@@ -414,7 +414,8 @@ test("a topic summary shows a photo and key facts, on wide screens and phones", 
       .poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth))
       .toBeGreaterThan(0);
     expect(photoRequests).toHaveLength(1);
-    await expect(card.getByRole("link", { name: "Photo of Cairo" })).toHaveAttribute(
+    expect(new URL(photoRequests[0]!).origin).toBe(new URL(page.url()).origin);
+    await expect(card.getByRole("link", { name: "Image of Cairo" })).toHaveAttribute(
       "href",
       "https://en.wikipedia.org/wiki/Cairo",
     );
@@ -444,7 +445,7 @@ test("a topic summary shows a photo and key facts, on wide screens and phones", 
 test("a topic photo never moves the page, and a broken one disappears", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const card = page.getByRole("complementary", { name: "Cairo" });
-  const photo = card.getByRole("img", { name: "Photo of Cairo" });
+  const photo = card.getByRole("img", { name: "Image of Cairo" });
   let answer = () => {};
   const held = new Promise<void>((done) => (answer = done));
   let before: number;
@@ -454,7 +455,7 @@ test("a topic photo never moves the page, and a broken one disappears", async ({
       await route.continue();
     });
     await page.goto("/search?q=zz-infobox");
-    await expect(photo).toBeVisible();
+    await expect(card).toBeVisible();
     before = (await card.boundingBox())!.height;
   });
   await then("the card keeps its height when the photo loads", async () => {
@@ -472,5 +473,6 @@ test("a topic photo never moves the page, and a broken one disappears", async ({
   await then("the card shows without it", async () => {
     await expect(card).toContainText("capital and largest city");
     await expect(photo).toHaveCount(0);
+    await expect(card.getByRole("link", { name: "Image of Cairo" })).toHaveCount(0);
   });
 });

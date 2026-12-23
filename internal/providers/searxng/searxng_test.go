@@ -374,7 +374,7 @@ func TestInfoboxVariants(t *testing.T) {
 	}{
 		"unchanged":       {`"content":"c"`, "", 0},
 		"photo only":      {`"img_src":"https://img.example/p.jpg"`, "https://img.example/p.jpg", 0},
-		"facts only":      {`"img_src":null,"attributes":[{"label":" A ","value":"\ue0001\ue001"}]`, "", 1},
+		"facts only":      {`"img_src":null,"attributes":["odd",{"label":" A ","value":"\ue0001\ue001"}]`, "", 1},
 		"http photo":      {`"img_src":"http://img.example/p.jpg"`, "", 0},
 		"capped":          {`"attributes":[` + strings.Join(many, ",") + `]`, "", maxFacts},
 		"malformed extra": {`"img_src":{"a":1},"attributes":{"a":1}`, "", 0},

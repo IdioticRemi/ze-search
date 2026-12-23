@@ -30,8 +30,8 @@ type rawInfobox struct {
 
 func (ib rawInfobox) toInfobox() *api.Infobox {
 	box := &api.Infobox{Title: ib.Infobox, Content: ib.Content, Facts: infoboxFacts(ib.Attributes)}
-	if isWebURL(ib.ID, false) {
-		box.URL = ib.ID
+	if page := strings.TrimSpace(ib.ID); isWebURL(page, false) {
+		box.URL = page
 	}
 	for _, l := range ib.URLs {
 		box.Links = append(box.Links, api.Link{Title: l.Title, URL: l.URL})
@@ -46,16 +46,20 @@ func (ib rawInfobox) toInfobox() *api.Infobox {
 // infoboxFacts keeps the first maxFacts attributes that have a plain text
 // label and value, without repeats.
 func infoboxFacts(raw json.RawMessage) []api.Fact {
-	var attrs []struct {
-		Label json.RawMessage `json:"label"`
-		Value json.RawMessage `json:"value"`
-	}
+	var attrs []json.RawMessage
 	if json.Unmarshal(raw, &attrs) != nil {
 		return nil
 	}
 	var facts []api.Fact
 	seen := map[api.Fact]bool{}
-	for _, a := range attrs {
+	for _, attr := range attrs {
+		var a struct {
+			Label json.RawMessage `json:"label"`
+			Value json.RawMessage `json:"value"`
+		}
+		if json.Unmarshal(attr, &a) != nil {
+			continue
+		}
 		f := api.Fact{Label: factText(a.Label, maxFactLabel), Value: factText(a.Value, maxFactValue)}
 		key := api.Fact{Label: strings.ToLower(f.Label), Value: strings.ToLower(f.Value)}
 		if f.Label == "" || f.Value == "" || seen[key] {

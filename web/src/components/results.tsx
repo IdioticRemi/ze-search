@@ -383,14 +383,14 @@ export function InfoboxCard({
       aria-label={box.title}
       className={`rounded-xl border border-line bg-surface ${compact ? "px-4 py-3" : "p-5"}`}
     >
-      <div id={contentId}>
+      <div id={compact ? contentId : undefined}>
         <div className={compact && photo ? "flex items-start justify-between gap-3" : undefined}>
           <div className="min-w-0">
             <h2 className="text-lg font-semibold break-words text-fg">{box.title}</h2>
             {!compact && photo}
             {box.content && (
               <p
-                className={`mt-2 text-[0.9rem] leading-relaxed text-fg-soft ${expanded ? "" : compact ? "line-clamp-2" : "line-clamp-[8]"}`}
+                className={`mt-2 text-[0.9rem] leading-relaxed text-fg-soft ${compact ? (expanded || (photo && !hasMore) ? "" : "line-clamp-2") : "line-clamp-[8]"}`}
               >
                 {box.content}
               </p>
@@ -399,7 +399,7 @@ export function InfoboxCard({
           {compact && photo}
         </div>
         {facts.length > 0 && (
-          <dl className="mt-3 text-[0.85rem] leading-5">
+          <dl id={compact ? undefined : contentId} className="mt-3 text-[0.85rem] leading-5">
             {facts.map((f) => (
               <div
                 key={`${f.label}\n${f.value}`}
@@ -457,19 +457,25 @@ function InfoboxPhoto({
   compact: boolean;
   onError: () => void;
 }) {
-  const cls = `block shrink-0 overflow-hidden rounded-lg bg-raised ${compact ? "mt-1 size-16" : "mt-3 aspect-3/2 w-full"}`;
+  const cls = `flex shrink-0 items-center justify-center overflow-hidden rounded-lg bg-raised ${compact ? "mt-1 size-16" : "mt-3 aspect-3/2 w-full"}`;
   const img = (
     <img
       src={src}
-      alt={`Photo of ${title}`}
+      alt={`Image of ${title}`}
       loading="lazy"
       decoding="async"
       onError={onError}
-      className="size-full object-contain"
+      // Transparent logos are often black: the plate keeps them visible in dark themes.
+      className="max-h-full max-w-full bg-white"
     />
   );
   return page ? (
-    <a href={page} {...linkProps(newTab)} className={cls}>
+    <a
+      href={page}
+      {...linkProps(newTab)}
+      aria-label={`Image of ${title}, source page`}
+      className={cls}
+    >
       {img}
     </a>
   ) : (

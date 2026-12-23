@@ -152,7 +152,7 @@ type Infobox struct {
 	Facts []Fact `json:"facts,omitempty"`
 }
 
-// Fact is one labelled detail in an infobox, e.g. "Population": "10,230,350".
+// Fact is one labelled detail in an infobox, e.g. "Country": "Egypt".
 type Fact struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
