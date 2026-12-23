@@ -45,7 +45,8 @@ export function DefinitionCard({
     setFailed(null);
     try {
       const next = await qc.fetchQuery(definitionQuery(word));
-      if (requested.current === word && next.groups.length > 0) setSynonym(next);
+      if (requested.current === word && next.groups.length > 0)
+        setSynonym(next === definition ? null : next);
     } catch {
       if (requested.current === word) setFailed(word);
     }
@@ -63,7 +64,7 @@ export function DefinitionCard({
       aria-label="Definition"
       className={compact ? "" : "rounded-xl border border-line bg-surface px-5 py-4"}
     >
-      {synonym !== null && synonym !== definition && (
+      {synonym !== null && (
         <button
           type="button"
           tabIndex={tabIndex}
