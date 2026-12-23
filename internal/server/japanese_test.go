@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/fetch"
@@ -83,7 +84,8 @@ func TestJapaneseAPI(t *testing.T) {
 	if s := settings("PUT", `{"enabled":true}`); !s.Enabled {
 		t.Errorf("not turned on: %+v", s)
 	}
-	for settings("GET", "").Updating {
+	for deadline := time.Now().Add(10 * time.Second); settings("GET", "").Updating && time.Now().Before(deadline); {
+		<-time.After(5 * time.Millisecond)
 	}
 	if s := settings("GET", ""); !s.Installed || s.Problem != "" {
 		t.Fatalf("not installed: %+v", s)

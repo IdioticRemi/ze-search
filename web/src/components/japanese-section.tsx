@@ -44,6 +44,8 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
     void qc.invalidateQueries({ queryKey: ["japanese"] });
   }, [qc, installed]);
 
+  const busy = save.isPending || !!data?.updating;
+
   return (
     <Section
       id="japanese"
@@ -67,7 +69,7 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
             label="Look up Japanese words"
             checked={save.isPending ? save.variables.enabled : data.enabled}
             disabled={save.isPending}
-            description="Downloads a dictionary of about 12 MB from GitHub, which takes 17 MB of disk space, and updates it about once a month. GitHub sees this server's address. The words you look up never leave this server. Turning this off deletes the dictionary."
+            description="Downloads a dictionary of about 12 MB from GitHub, which takes 17 MB of disk space, and updates it about once a month. GitHub sees this server's address. The lookup itself stays on this server, but the search still goes to your search providers. Turning this off deletes the dictionary."
             onChange={(enabled) => save.mutate({ enabled })}
           />
           {data.enabled && (
@@ -75,14 +77,15 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
               <div role="status" className="min-w-0 flex-1 basis-60">
                 <State status={data} />
               </div>
-              {!data.updating && (
+              {(data.installed || !data.updating) && (
+                // Not disabled while busy: that would drop the keyboard focus.
                 <button
                   type="button"
-                  disabled={save.isPending}
-                  onClick={() => save.mutate({ enabled: true })}
-                  className="inline-flex h-9 items-center rounded-lg border border-line-strong px-3 font-medium text-fg hover:bg-raised disabled:opacity-50 pointer-coarse:min-h-11"
+                  aria-disabled={busy}
+                  onClick={() => !busy && save.mutate({ enabled: true })}
+                  className="inline-flex h-9 items-center rounded-lg border border-line-strong px-3 font-medium text-fg hover:bg-raised aria-disabled:opacity-50 pointer-coarse:min-h-11"
                 >
-                  {data.problem ? "Try again" : "Check for updates"}
+                  {data.problem && !data.updating ? "Try again" : "Check for updates"}
                 </button>
               )}
             </div>

@@ -48,6 +48,9 @@ var usage = map[string]string{
 // JMdict lists several and its data can't tell which one a learner needs. The
 // entry itself still comes from JMdict; a missing one is skipped.
 var preferred = map[string]string{
+	"thanks":              "ありがとう",
+	"goodnight":           "おやすみなさい",
+	"i love you":          "大好き",
 	"hi":                  "こんにちは",
 	"please":              "お願いします",
 	"yes":                 "はい",

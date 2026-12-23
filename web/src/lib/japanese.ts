@@ -2,8 +2,11 @@ import { queryOptions } from "@tanstack/react-query";
 import { lookupJapanese } from "./api";
 
 const SCRIPT = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
+// Each position can match in one way only, so long input can't backtrack: this
+// runs while rendering.
 const ROMAJI =
-  /^(?=.{5})(?:(?:[kgsztdbpc](?=[kgsztdbpc]))?(?:[kgnhbpmrzjst]y|sh|ch|ts|[kgsztdnhbpmrywjfv])?[aiueoāīūēōâîûêô]|n'?|m(?=[bp]))+$/i;
+  /^(?=.{5})(?:(?:([kgsztdbpcfhjv])(?=\1)|t(?=ch))?(?:[kgnhbpmrzjstc]y|dz|sh|ch|ts|[kgsztdnhbpmrywjfv])?[aiueoāīūēōâîûêô]|n(?![aiueoāīūēōâîûêôy])'?|m(?=[bp]))+$/i;
+const QUOTES = /^["'“”‘’「」『』]+|["'“”‘’「」『』]+$/g;
 
 /**
  * Whether a query is worth asking the server about, to spare every other
@@ -11,18 +14,25 @@ const ROMAJI =
  * this only has to let through everything that they accept.
  */
 export function mayAskForJapanese(q: string): boolean {
-  const s = q.trim().replace(/[\s?!.？！。]+$/, "");
-  if (!s || s.startsWith("!") || q.length > 400) return false;
+  if (q.length > 400) return false;
+  const s = q
+    .normalize("NFC")
+    .trim()
+    .replace(/[\s?!.？！。]+$/, "");
+  if (!s || s.startsWith("!")) return false;
   const words = /\s/.test(s);
   if (words) return /\b(?:japanese|english)\b/i.test(s);
-  return SCRIPT.test(s) || ROMAJI.test(s.replace(/^["'“‘]|["'”’]$/g, ""));
+  return SCRIPT.test(s) || ROMAJI.test(s.replace(QUOTES, ""));
 }
 
-/** Answered from the server's local dictionary. Failures aren't kept. */
+/**
+ * Answered from the server's local dictionary. Failures aren't kept, and
+ * neither is finding nothing: the dictionary may still be downloading.
+ */
 export const japaneseQuery = (text: string) =>
   queryOptions({
     queryKey: ["japanese", text],
     queryFn: ({ signal }) => lookupJapanese(text, signal),
-    staleTime: 10 * 60_000,
+    staleTime: (query) => (query.state.data?.entries.length ? 10 * 60_000 : 0),
     retry: false,
   });

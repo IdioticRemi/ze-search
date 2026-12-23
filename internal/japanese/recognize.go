@@ -34,6 +34,9 @@ const (
 type Request struct {
 	Kind Kind
 	Text string
+	// Whole is set when words that usually introduce Text were left out of it
+	// but could belong to it, as in "what's up in japanese".
+	Whole string
 }
 
 const say = `(?:(?:how (?:do|would|can) (?:you|i|we) (?:say|write)|how to (?:say|write)|what is the word for|what is|what's|translate|say)\s+)?`
@@ -48,7 +51,8 @@ var (
 		regexp.MustCompile(`(?i)^` + say + `(.+?)\s+in english$`),
 		regexp.MustCompile(`(?i)^translate\s+(.+?)\s+(?:in)?to english$`),
 	}
-	latinWord = regexp.MustCompile(`^[a-zāīūēōâîûêô']+$`)
+	inJapanese = regexp.MustCompile(`(?i)^(.+?)\s+in japanese$`)
+	latinText  = regexp.MustCompile(`^[a-zāīūēōâîûêô' ]+$`)
 )
 
 // Recognize decides from its shape whether a query asks for a Japanese word.
@@ -71,20 +75,24 @@ func Recognize(q string) Request {
 		return ""
 	}
 	if text := match(toJapanese); text != "" {
-		return Request{ToJapanese, text}
+		whole := ""
+		if m := inJapanese.FindStringSubmatch(q); m != nil && unquote(m[1]) != text {
+			whole = unquote(m[1])
+		}
+		return Request{Kind: ToJapanese, Text: text, Whole: whole}
 	}
 	if text := match(toEnglish); text != "" {
 		// "books in english" is a search, whatever the dictionary has.
 		if HasJapanese(text) || isRomaji(text) {
-			return Request{ToEnglish, text}
+			return Request{Kind: ToEnglish, Text: text}
 		}
 		return Request{}
 	}
 	switch text := unquote(q); {
 	case isJapaneseWord(text):
-		return Request{Word, text}
+		return Request{Kind: Word, Text: text}
 	case isRomajiWord(text):
-		return Request{RomajiWord, text}
+		return Request{Kind: RomajiWord, Text: text}
 	}
 	return Request{}
 }
@@ -103,10 +111,10 @@ func isJapaneseWord(s string) bool {
 
 func isRomaji(s string) bool {
 	s = strings.ToLower(s)
-	return latinWord.MatchString(s) && len(romajiReadings(s)) > 0
+	return latinText.MatchString(s) && len(romajiReadings(s)) > 0
 }
 
 // isRomajiWord needs five letters: shorter ones are too often English.
 func isRomajiWord(s string) bool {
-	return utf8.RuneCountInString(s) >= 5 && isRomaji(s)
+	return !strings.Contains(s, " ") && utf8.RuneCountInString(s) >= 5 && isRomaji(s)
 }

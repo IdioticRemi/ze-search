@@ -88,11 +88,33 @@ func (b *budget) Read(p []byte) (int, error) {
 // streamed; only the keys are held in memory, packed into one buffer. Nothing
 // from the archive is unpacked to disk and its file names are not used.
 func build(ctx context.Context, archive io.Reader, out io.Writer, version string, minWords int) error {
-	gz, err := gzip.NewReader(archive)
+	err := buildIndex(ctx, archive, out, version, minWords)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+// contextReader ends reading, however much there is, when ctx does.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+func buildIndex(ctx context.Context, archive io.Reader, out io.Writer, version string, minWords int) error {
+	gz, err := gzip.NewReader(contextReader{ctx, archive})
 	if err != nil {
 		return fmt.Errorf("%w: %v", errInvalid, err)
 	}
-	files := tar.NewReader(io.LimitReader(gz, maxUnpacked))
+	unpacked := &io.LimitedReader{R: contextReader{ctx, gz}, N: maxUnpacked}
+	files := tar.NewReader(unpacked)
 	for {
 		h, err := files.Next()
 		if err != nil {
@@ -105,16 +127,20 @@ func build(ctx context.Context, archive io.Reader, out io.Writer, version string
 	w := newIndexWriter(out)
 	w.foot.Version = version
 	in := &budget{r: files, left: maxWordJSON}
-	if err := readDictionary(ctx, in, w); err != nil {
+	if err := readDictionary(in, w); err != nil {
 		return err
+	}
+	// gzip's own checksum comes last.
+	if _, err := io.Copy(io.Discard, unpacked); err != nil || unpacked.N == 0 {
+		return fmt.Errorf("%w: incomplete or oversized archive: %v", errInvalid, err)
 	}
 	if w.foot.Words < minWords {
 		return fmt.Errorf("%w: only %d words", errInvalid, w.foot.Words)
 	}
-	return w.finish()
+	return w.finish(ctx)
 }
 
-func readDictionary(ctx context.Context, in *budget, w *indexWriter) error {
+func readDictionary(in *budget, w *indexWriter) error {
 	invalid := func(err error) error { return fmt.Errorf("%w: %v", errInvalid, err) }
 	dec := json.NewDecoder(in)
 	expect := func(d json.Delim) error {
@@ -144,9 +170,6 @@ func readDictionary(ctx context.Context, in *budget, w *indexWriter) error {
 				return err
 			}
 			for dec.More() {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
 				in.left = maxWordJSON
 				var s source
 				if err := dec.Decode(&s); err != nil {
@@ -195,6 +218,9 @@ func newIndexWriter(out io.Writer) *indexWriter {
 }
 
 func (w *indexWriter) deflate(raw []byte) (int64, error) {
+	if len(raw) > maxBlock {
+		return 0, fmt.Errorf("%w: entries too large", errInvalid) // readers would refuse it
+	}
 	var buf bytes.Buffer
 	fw, err := flate.NewWriter(&buf, flate.BestCompression)
 	if err != nil {
@@ -214,7 +240,7 @@ func (w *indexWriter) key(kind, text string, cost int) error {
 	if text == "" || len(kind)+len(text) > maxKeyBytes {
 		return nil
 	}
-	if len(w.keys)+maxKeyBytes > math.MaxUint32 {
+	if uint64(len(w.keys))+maxKeyBytes > math.MaxUint32 {
 		return fmt.Errorf("%w: too many keys", errInvalid)
 	}
 	w.refs = append(w.refs, keyRef{at: uint32(len(w.keys)), size: uint8(len(kind) + len(text)), word: uint32(w.foot.Words), cost: uint16(cost)})
@@ -249,7 +275,7 @@ func (w *indexWriter) flushWords() error {
 	return err
 }
 
-func (w *indexWriter) finish() error {
+func (w *indexWriter) finish(ctx context.Context) error {
 	if len(w.block) > 0 {
 		if err := w.flushWords(); err != nil {
 			return err
@@ -291,6 +317,9 @@ func (w *indexWriter) finish() error {
 		}
 		previous = key
 		if keys++; keys == blockKeys {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := flush(); err != nil {
 				return err
 			}
@@ -406,6 +435,17 @@ func (w word) eachKey(add func(kind, text string, cost int) error) error {
 		}
 		if err := add(keyJapanese, foldJapanese(f.Text), cost); err != nil {
 			return err
+		}
+		// Shown romaji has to work as input. Most reads back as its kana; づ, を
+		// and パーティー share a spelling with other kana and need their own key.
+		if f.Hidden || f.Odd {
+			continue
+		}
+		romaji := w.romaji(f)
+		if !slices.Contains(romajiReadings(romaji), foldJapanese(f.Text)) {
+			if err := add(keyRomaji, foldRomaji(romaji), cost); err != nil {
+				return err
+			}
 		}
 	}
 

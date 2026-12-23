@@ -76,6 +76,13 @@ func TestAnswer(t *testing.T) {
 		{"shimbun", "新聞 しんぶん shinbun"},
 		{"kōhī in japanese", "珈琲 コーヒー koohii"},
 		{"neko in english", "猫 ねこ neko"},
+		{"tsuzuku", "続く つづく tsuzuku"},
+		{"kiotsukete", "気を付けて きをつけて kiotsukete"},
+		{"paatii", "パーティー paatii"},
+		{"soredewa", "それでは soredewa"},
+		{"dewa in english", "では dewa"},
+		{"ohayou gozaimasu in english", "お早うございます おはようございます ohayougozaimasu"},
+		{"dewamata", "ではまた dewamata"},
 		// English and set phrases.
 		{"cat in japanese", "猫 ねこ neko, 猫 ねこま nekoma"},
 		{"to eat in Japanese?", "食べる たべる taberu"},
@@ -85,6 +92,9 @@ func TestAnswer(t *testing.T) {
 		{"nice to meet you in japanese", "初めまして はじめまして hajimemashite"},
 		{"translate see you tomorrow to japanese", "また明日 またあした mataashita"},
 		{"japanese word for “thank you”", "有難う ありがとう arigatou, 頂きます いただきます itadakimasu, 乙 おつ otsu"},
+		{"what's up in japanese", "最近どう さいきんどう saikindou"},
+		{"meanwhile in japanese", "この間 このかん konokan"},
+		{"カラオケ", "カラオケ karaoke"}, // not a reading of 空オケ,
 		{"猫 in english", "猫 ねこ neko, 猫 ねこま nekoma"},
 		// Not in the dictionary, or not a request.
 		{"未知語", ""},
@@ -130,6 +140,18 @@ func TestEntryDetails(t *testing.T) {
 	if station := first("stop"); station.Kanji != "停留所" || !strings.Contains(station.Senses[0].Meanings[0], "stop") {
 		t.Errorf("stop = %+v", station)
 	}
+	// What is shown can be typed back in.
+	for n := range ix.foot.Words {
+		w, err := ix.word(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := w.entry(keyJapanese + foldJapanese(w.Kana[0].Text))
+		found, err := ix.lookupRomaji(shown.Romaji, anyWord)
+		if err != nil || !slices.ContainsFunc(found, func(e api.JapaneseEntry) bool { return e.Kana == shown.Kana }) {
+			t.Errorf("%s doesn't find %s: %s, %v", shown.Romaji, shown.Kana, summary(found), err)
+		}
+	}
 	for _, q := range []string{"生", "橋", "水", "駅"} {
 		if n := len(first(q).Senses); n == 0 || n > maxSenses {
 			t.Errorf("%s has %d meanings", q, n)
@@ -142,20 +164,20 @@ func TestRecognize(t *testing.T) {
 		query string
 		want  Request
 	}{
-		{"猫", Request{Word, "猫"}},
-		{" 猫？ ", Request{Word, "猫"}},
-		{"Tシャツ", Request{Word, "Tシャツ"}},
-		{"人々", Request{Word, "人々"}},
-		{"arigatou", Request{RomajiWord, "arigatou"}},
-		{"good morning in japanese", Request{ToJapanese, "good morning"}},
-		{"Good Morning In Japanese?", Request{ToJapanese, "Good Morning"}},
-		{"what is cat in japanese", Request{ToJapanese, "cat"}},
-		{"how to say thank you in japanese", Request{ToJapanese, "thank you"}},
-		{"translate \"good night\" into japanese", Request{ToJapanese, "good night"}},
-		{"japanese for cat", Request{ToJapanese, "cat"}},
+		{"猫", Request{Kind: Word, Text: "猫"}},
+		{" 猫？ ", Request{Kind: Word, Text: "猫"}},
+		{"Tシャツ", Request{Kind: Word, Text: "Tシャツ"}},
+		{"人々", Request{Kind: Word, Text: "人々"}},
+		{"arigatou", Request{Kind: RomajiWord, Text: "arigatou"}},
+		{"good morning in japanese", Request{Kind: ToJapanese, Text: "good morning"}},
+		{"Good Morning In Japanese?", Request{Kind: ToJapanese, Text: "Good Morning"}},
+		{"what is cat in japanese", Request{Kind: ToJapanese, Text: "cat", Whole: "what is cat"}},
+		{"how to say thank you in japanese", Request{Kind: ToJapanese, Text: "thank you", Whole: "how to say thank you"}},
+		{"translate \"good night\" into japanese", Request{Kind: ToJapanese, Text: "good night"}},
+		{"japanese for cat", Request{Kind: ToJapanese, Text: "cat"}},
 		// Shaped like a request; only the dictionary can tell.
-		{"best books in japanese", Request{ToJapanese, "best books"}},
-		{"translate 猫 to english", Request{ToEnglish, "猫"}},
+		{"best books in japanese", Request{Kind: ToJapanese, Text: "best books"}},
+		{"translate 猫 to english", Request{Kind: ToEnglish, Text: "猫"}},
 
 		{"in japanese", Request{}},
 		{"japanese food", Request{}},
@@ -211,15 +233,19 @@ func TestRomaji(t *testing.T) {
 func TestBuildRejectsBadArchives(t *testing.T) {
 	good := string(sample(t))
 	huge := strings.Replace(good, `"text":"`, `"text":"`+strings.Repeat("x", 3*maxWordJSON), 1)
+	// Each entry is within its limit, all together aren't.
+	large := `{"kana":[{"text":"ねこ","appliesToKanji":["*"]}],"sense":[{"appliesToKanji":["*"],"appliesToKana":["*"],"gloss":[{"lang":"eng","text":"` + strings.Repeat("x", maxBlock/blockWords) + `"}]}]}`
 	for name, archive := range map[string][]byte{
 		"empty":              nil,
 		"not an archive":     []byte("<html>rate limited</html>"),
+		"no gzip trailer":    japanesetest.Archive("x.json", []byte(good))[:len(japanesetest.Archive("x.json", []byte(good)))-8],
 		"truncated":          japanesetest.Archive("x.json", []byte(good))[:4000],
 		"no JSON":            japanesetest.Archive("x.txt", []byte(good)),
 		"cut off JSON":       japanesetest.Archive("x.json", []byte(good[:len(good)/2])),
 		"unclosed JSON":      japanesetest.Archive("x.json", []byte(strings.TrimRight(good, "}\n"))),
 		"another document":   japanesetest.Archive("x.json", []byte(`[1, 2]`)),
 		"no words":           japanesetest.Archive("x.json", []byte(`{"words":[]}`)),
+		"a block too large":  japanesetest.Archive("x.json", []byte(`{"words":[`+strings.Repeat(large+",", blockWords-1)+large+`]}`)),
 		"an entry too large": japanesetest.Archive("x.json", []byte(huge)),
 	} {
 		var out bytes.Buffer
@@ -260,20 +286,5 @@ func TestBuildKeepsEnglishOnly(t *testing.T) {
 	cat, _ := ix.lookupText("ねこ")
 	if ix.foot.Words != 1 || len(cat) != 1 || !slices.Equal(cat[0].Senses[0].Meanings, []string{"cat"}) {
 		t.Errorf("%d words, cat = %+v", ix.foot.Words, cat)
-	}
-}
-
-func BenchmarkAnswer(b *testing.B) {
-	ix := sampleIndex(b)
-	for _, q := range []string{"猫", "good morning in japanese", "unknown words in japanese"} {
-		b.Run(q, func(b *testing.B) {
-			r := Recognize(q)
-			b.ReportAllocs()
-			for b.Loop() {
-				if _, err := ix.answer(r); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
 	}
 }

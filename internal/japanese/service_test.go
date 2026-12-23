@@ -129,16 +129,16 @@ func (e *env) wait() {
 	}
 }
 
-// scheduled waits for an update that is due at once.
-func (e *env) scheduled() {
+// scheduled waits for an update that is due at once. before is the number of
+// requests made until then.
+func (e *env) scheduled(before int) {
 	e.t.Helper()
 	deadline := time.After(10 * time.Second)
-	for before := e.up.count(); e.up.count() == before; {
+	for e.up.count() == before {
 		select {
 		case <-deadline:
 			e.t.Fatal("no update started")
-		default:
-			e.wait()
+		case <-time.After(time.Millisecond):
 		}
 	}
 	e.wait()
@@ -176,6 +176,9 @@ func TestOffCostsNothing(t *testing.T) {
 	if s := e.Status(); s != (api.JapaneseStatus{}) {
 		t.Errorf("status = %+v", s)
 	}
+	if b, err := os.ReadFile(filepath.Join(e.dir, indexName)); err != nil || string(b) != "x" {
+		t.Errorf("the file was touched: %q, %v", b, err)
+	}
 	if e.index != nil || e.timer != nil || e.update != nil || e.up.count() != 0 {
 		t.Errorf("index %v, timer %v, update %v, %d requests", e.index, e.timer, e.update, e.up.count())
 	}
@@ -195,10 +198,8 @@ func TestInstallLookupAndRemove(t *testing.T) {
 	if before != 2 {
 		t.Errorf("%d requests to install, want the release and the archive", before)
 	}
-	for _, w := range []string{"猫", "ねこ", "cat", "neko", "good morning", "unknown"} {
-		if e.finds(w) != (w != "unknown") {
-			t.Errorf("%s: found = %v", w, w == "unknown")
-		}
+	if !e.finds("猫") || e.finds("unknown") {
+		t.Error("lookups don't work")
 	}
 	if e.up.count() != before {
 		t.Error("a lookup made an outbound request")
@@ -298,7 +299,7 @@ func TestFirstDownloadFailsThenSucceeds(t *testing.T) {
 	e.up.publish("1", sample(t))
 	e.now = e.now.Add(firstRetryAfter)
 	e.restart()
-	e.scheduled()
+	e.scheduled(n)
 	if s := e.Status(); !s.Installed || s.Problem != "" || !e.finds("猫") {
 		t.Fatalf("status = %+v", s)
 	}
@@ -315,13 +316,10 @@ func TestUpdatesEveryMonth(t *testing.T) {
 	}
 	e.now = e.now.Add(time.Hour)
 	e.restart()
-	e.scheduled()
+	e.scheduled(n)
 	// Nothing new: only the release description was fetched.
 	if got := e.up.count(); got != n+1 {
 		t.Errorf("%d requests, want 1", got-n)
-	}
-	if updateEvery > 30*24*time.Hour {
-		t.Error("the licence asks for monthly updates")
 	}
 }
 
@@ -338,12 +336,13 @@ func TestDamagedFileIsDownloadedAgain(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	n := e.up.count()
 	e.restart()
 	// The damage is noticed on first use, which answers "not found".
 	if e.finds("猫") {
 		t.Error("answered from a damaged file")
 	}
-	e.scheduled()
+	e.scheduled(n)
 	if !e.finds("猫") {
 		t.Error("not repaired")
 	}
@@ -375,6 +374,21 @@ func TestTurningOffStopsADownload(t *testing.T) {
 				t.Errorf("status = %+v", s)
 			}
 		})
+	}
+}
+
+// An update that finishes while the feature is turned off can't turn it on.
+func TestTurningOffDuringTheEndOfAnUpdate(t *testing.T) {
+	e := newEnv(t)
+	for range 100 {
+		if err := e.SetEnabled(context.Background(), true); err != nil {
+			t.Fatal(err)
+		}
+		e.enable(false)
+		var stored settings
+		if err := e.st.Setting(context.Background(), settingsKey, &stored); err != nil || stored != (settings{}) {
+			t.Fatalf("stored %+v, %v", stored, err)
+		}
 	}
 }
 

@@ -130,8 +130,9 @@ func (s *Service) Start() {
 func (s *Service) Close() {
 	s.mu.Lock()
 	s.closed = true
+	stopped := s.cancelUpdate()
 	s.mu.Unlock()
-	s.stopUpdate()
+	<-stopped
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closeIndex()
@@ -215,16 +216,19 @@ func (s *Service) path(name string) string { return filepath.Join(s.o.Dir, name)
 // Status describes the download for installation management.
 func (s *Service) Status() api.JapaneseStatus {
 	var out api.JapaneseStatus
-	if index, release, err := s.acquire(); index != nil {
+	index, release, err := s.acquire()
+	if index != nil {
 		out.Installed = true
 		out.Date, out.Words, out.SizeBytes = index.foot.Date, index.foot.Words, index.size
-		release()
-	} else if err != nil {
-		slog.Warn("open the Japanese dictionary failed", "err", err)
-		out.Problem = api.JapaneseProblemStorage
+	} else {
+		if err != nil {
+			slog.Warn("open the Japanese dictionary failed", "err", err)
+			out.Problem = api.JapaneseProblemStorage
+		}
+		s.mu.RLock()
+		release = s.mu.RUnlock
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	defer release()
 	out.Enabled = s.settings.Enabled
 	out.Updating = s.update != nil
 	if s.settings.Problem != "" {
@@ -252,13 +256,17 @@ func (s *Service) SetEnabled(ctx context.Context, on bool) error {
 		s.startUpdate()
 		return nil
 	}
+	// One lock for the stored setting, the one in memory and the running update,
+	// or an update that is just finishing would store "on" again.
+	s.mu.Lock()
 	if err := s.o.Store.SetSetting(ctx, settingsKey, settings{}); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	s.mu.Lock()
 	s.settings = settings{}
+	stopped := s.cancelUpdate()
 	s.mu.Unlock()
-	s.stopUpdate()
+	<-stopped
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closeIndex()
@@ -293,7 +301,8 @@ func (s *Service) schedule() {
 	}
 	var d time.Duration
 	switch {
-	case !s.settings.FailedAt.IsZero() && installed:
+	// A bad release stays bad for a while: don't download it every hour.
+	case !s.settings.FailedAt.IsZero() && (installed || s.settings.Problem == api.JapaneseProblemInvalid):
 		d = wait(s.settings.FailedAt, retryAfter)
 	case !s.settings.FailedAt.IsZero():
 		d = wait(s.settings.FailedAt, firstRetryAfter)
@@ -338,19 +347,20 @@ func (s *Service) startUpdate() {
 	}()
 }
 
-// stopUpdate cancels a running update and the timer, and waits.
-func (s *Service) stopUpdate() {
-	s.mu.Lock()
+// cancelUpdate stops the timer and a running update, which has ended once the
+// returned channel is closed. Called with mu held; wait without it.
+func (s *Service) cancelUpdate() <-chan struct{} {
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
 	}
-	u := s.update
-	s.mu.Unlock()
-	if u != nil {
-		u.cancel()
-		<-u.done
+	if s.update == nil {
+		done := make(chan struct{})
+		close(done)
+		return done
 	}
+	s.update.cancel()
+	return s.update.done
 }
 
 // record stores the outcome of an update. Called with mu held.

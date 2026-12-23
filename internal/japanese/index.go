@@ -37,10 +37,11 @@ const (
 	maxBlock = 8 << 20
 )
 
-// Keys start with what they are, so both kinds share one sorted list.
+// Keys start with what they are, so all kinds share one sorted list.
 const (
 	keyJapanese = "j"
 	keyEnglish  = "e"
+	keyRomaji   = "r" // only for romaji that doesn't read back as its kana
 )
 
 var errCorrupt = errors.New("japanese: corrupt index")
@@ -158,9 +159,12 @@ func readIndex(f *os.File) (*Index, error) {
 func (ix *Index) Close() error { return ix.file.Close() }
 
 func (ix *Index) inflate(at, size int64) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(flate.NewReader(io.NewSectionReader(ix.file, at, size)), maxBlock))
+	raw, err := io.ReadAll(io.LimitReader(flate.NewReader(io.NewSectionReader(ix.file, at, size)), maxBlock+1))
 	if err != nil {
 		return nil, errors.Join(errCorrupt, err)
+	}
+	if len(raw) > maxBlock {
+		return nil, errCorrupt
 	}
 	return raw, nil
 }
@@ -293,12 +297,33 @@ func (ix *Index) lookupText(text string) ([]api.JapaneseEntry, error) {
 }
 
 func (ix *Index) lookupRomaji(text string, wanted func(word) bool) ([]api.JapaneseEntry, error) {
+	var out []api.JapaneseEntry
 	for _, kana := range romajiReadings(text) {
-		if out, err := ix.lookupIf(keyJapanese+foldJapanese(kana), wanted); err != nil || len(out) > 0 {
-			return out, err
+		found, err := ix.lookupIf(keyJapanese+foldJapanese(kana), wanted)
+		if err != nil {
+			return nil, err
+		}
+		if len(found) > 0 {
+			out = found
+			break
 		}
 	}
-	return nil, nil
+	for _, long := range longVowels {
+		found, err := ix.lookupIf(keyRomaji+foldRomaji(long.Replace(normalRomaji(text))), wanted)
+		if err != nil {
+			return nil, err
+		}
+		if len(found) > 0 {
+			// A word can be under both keys: こんにちは and the misspelt こんにちわ.
+			for _, e := range found {
+				if !slices.ContainsFunc(out, func(o api.JapaneseEntry) bool { return o.Kanji == e.Kanji && o.Kana == e.Kana }) {
+					out = append(out, e)
+				}
+			}
+			break
+		}
+	}
+	return out[:min(len(out), maxEntries)], nil
 }
 
 // foldEnglish maps a gloss or a typed phrase to its key: no case, accents,
@@ -326,6 +351,11 @@ func (ix *Index) answer(r Request) ([]api.JapaneseEntry, error) {
 	case Word:
 		return ix.lookupText(r.Text)
 	case ToJapanese:
+		if r.Whole != "" { // "what's up" is a phrase; "what's cat" is a question
+			if out, err := ix.lookupText(r.Whole); err != nil || len(out) > 0 {
+				return out, err
+			}
+		}
 		out, err := ix.lookupText(r.Text)
 		if err != nil || len(out) > 0 || HasJapanese(r.Text) {
 			return out, err
@@ -356,17 +386,35 @@ const (
 
 func applies(list []string, text string) bool { return list == nil || slices.Contains(list, text) }
 
-// entry renders a word for the form that was looked up.
+// entry renders a word for the form or the meaning that was looked up.
 func (w word) entry(key string) api.JapaneseEntry {
 	kind, folded := key[:1], key[1:]
-	matches := func(f form) bool { return kind == keyJapanese && !f.Hidden && foldJapanese(f.Text) == folded }
+	isAsked := func(s sense) bool {
+		return kind == keyEnglish && slices.ContainsFunc(s.Gloss, func(g string) bool { return slices.Contains(glossKeys(g), folded) })
+	}
+	// Some meanings belong to some forms only: この間 is "meanwhile" as このかん
+	// and "the other day" as このあいだ.
+	var asked sense
+	if i := slices.IndexFunc(w.Senses, isAsked); i >= 0 {
+		asked = w.Senses[i]
+	}
+	none := func(form) bool { return false }
+	writes := func(f form) bool { return kind == keyJapanese && foldJapanese(f.Text) == folded }
 	// A misspelt reading leads to the right one: こんにちわ to こんにちは.
-	reads := func(f form) bool { return !f.Odd && matches(f) }
+	reads := func(f form) bool {
+		return !f.Odd && (writes(f) || kind == keyRomaji && foldRomaji(w.romaji(f)) == folded)
+	}
+	means := func(f form) bool { return applies(asked.ForKana, f.Text) }
 
-	kana := pick(w.Kana, reads, func(form) bool { return true })
-	kanji := pick(w.Kanji, matches, func(f form) bool { return !reads(kana) || applies(kana.For, f.Text) })
-	if !reads(kana) || !applies(kana.For, kanji.Text) {
-		kana = pick(w.Kana, func(form) bool { return false }, func(f form) bool { return applies(f.For, kanji.Text) })
+	kana := pick(w.Kana, reads, means)
+	kanji := pick(w.Kanji, writes, func(f form) bool {
+		return applies(asked.ForKanji, f.Text) && (!reads(kana) || applies(kana.For, f.Text))
+	})
+	if !reads(kana) {
+		kana = pick(w.Kana, none, func(f form) bool { return means(f) && (kanji.Text == "" || applies(f.For, kanji.Text)) })
+		if kana.Text == "" { // a reading that isn't used for the kanji
+			kanji, kana = form{}, pick(w.Kana, none, means)
+		}
 	}
 	if kana.Text == "" {
 		kana = w.Kana[0]
@@ -382,24 +430,21 @@ func (w word) entry(key string) api.JapaneseEntry {
 		out.OtherReadings = append(out.OtherReadings, f.Text)
 	}
 
-	var senses, asked []sense
+	var senses, first []sense
 	for _, s := range w.Senses {
 		switch {
 		case kanji.Text != "" && !applies(s.ForKanji, kanji.Text), !applies(s.ForKana, kana.Text):
-		case kind == keyEnglish && slices.ContainsFunc(s.Gloss, func(g string) bool { return slices.Contains(glossKeys(g), folded) }):
-			asked = append(asked, s) // the meaning that was asked for comes first
+		case isAsked(s):
+			first = append(first, s)
 		default:
 			senses = append(senses, s)
 		}
 	}
-	senses = append(asked, senses...)
+	senses = append(first, senses...)
 	if len(senses) == 0 {
 		senses = w.Senses
 	}
-	out.Romaji = Romaji(kana.Text)
-	if topicMarker(kana.Text, senses) {
-		out.Romaji = strings.TrimSuffix(out.Romaji, "ha") + "wa"
-	}
+	out.Romaji = w.romaji(kana)
 	out.UsuallyKana = kanji.Text != "" && len(senses) > 0 && slices.Contains(senses[0].Usage, "uk")
 	for _, s := range senses[:min(len(senses), maxSenses)] {
 		out.Senses = append(out.Senses, api.JapaneseSense{
@@ -415,15 +460,12 @@ func (w word) entry(key string) api.JapaneseEntry {
 func pick(forms []form, matches, allowed func(form) bool) form {
 	best, bestCost := form{}, 1<<30
 	for i, f := range forms {
-		if !allowed(f) {
+		if f.Hidden || !allowed(f) {
 			continue
 		}
 		cost := i
 		if !matches(f) {
 			cost += 1000
-		}
-		if f.Hidden {
-			cost += 500
 		}
 		if f.Odd {
 			cost += 200
@@ -452,13 +494,28 @@ func labels(tags []string, label func(string) string) []string {
 	return out
 }
 
-// topicMarker reports whether the final は is the particle, pronounced "wa",
-// as in こんにちは and では. Laughter (ははは) and nouns (は, 葉) keep "ha".
-func topicMarker(kana string, senses []sense) bool {
-	if !strings.HasSuffix(kana, "は") || strings.HasSuffix(kana, "はは") || len(senses) == 0 {
-		return false
-	}
-	return slices.ContainsFunc(senses[0].Pos, func(t string) bool {
+// romaji spells a reading of this word. In greetings, phrases and the like the
+// particle は is pronounced "wa": こんにちは, ではまた, とはいえ. Laughter (ははは),
+// nouns (葉) and 手に入る (てにはいる) keep "ha".
+func (w word) romaji(f form) string {
+	phrase := slices.ContainsFunc(w.Senses[0].Pos, func(t string) bool {
 		return t == "prt" || t == "conj" || t == "int" || t == "exp"
 	})
+	if !phrase || !strings.Contains(f.Text, "は") {
+		return Romaji(f.Text)
+	}
+	rs := []rune(f.Text)
+	for i, r := range rs {
+		if r != 'は' {
+			continue
+		}
+		last := i == len(rs)-1 && (i == 0 || rs[i-1] != 'は')
+		// Within a phrase, only after these and where kanji forms have it too.
+		inside := i > 0 && i < len(rs)-1 && strings.ContainsRune("でとにて", rs[i-1]) &&
+			(len(w.Kanji) == 0 || strings.Contains(w.Kanji[0].Text, string(rs[i-1:i+1])))
+		if last || inside {
+			rs[i] = 'わ'
+		}
+	}
+	return Romaji(string(rs))
 }

@@ -211,9 +211,23 @@ var longVowels = []*strings.Replacer{
 	strings.NewReplacer("ā", "aa", "ī", "ii", "ū", "uu", "ē", "ei", "ō", "oo", "â", "aa", "î", "ii", "û", "uu", "ê", "ee", "ô", "oo"),
 }
 
+func normalRomaji(s string) string {
+	return strings.ToLower(norm.NFC.String(strings.TrimSpace(s)))
+}
+
+// foldRomaji is the key of a romaji spelling.
+func foldRomaji(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == ' ' || r == '-' || r == '\'' {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // romajiReadings lists the hiragana s could stand for, likeliest first.
 func romajiReadings(s string) []string {
-	s = strings.ToLower(norm.NFC.String(strings.TrimSpace(s)))
+	s = normalRomaji(s)
 	var out []string
 	add := func(k string) {
 		for _, o := range out {

@@ -20,6 +20,22 @@ export function JMdictCredit() {
   );
 }
 
+const JAPANESE =
+  /([\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}][\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー々]*)/u;
+
+/** English that quotes Japanese words, which need their own language and font. */
+function Mixed({ text }: { text: string }) {
+  return text.split(JAPANESE).map((part, i) =>
+    i % 2 ? (
+      <span key={i} lang="ja">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 /** Dictionary entries, of which there must be at least one. Set key to the query. */
 export function JapaneseCard({ entries }: { entries: JapaneseEntry[] }) {
   const [all, setAll] = useState(false);
@@ -87,9 +103,11 @@ function Entry({ entry: e }: { entry: JapaneseEntry }) {
               {pos !== "" && pos !== e.senses[i - 1]?.partsOfSpeech.join(", ") && (
                 <span className="block text-sm text-muted italic">{pos}</span>
               )}
-              {s.meanings.join("; ")}
+              <Mixed text={s.meanings.join("; ")} />
               {s.notes.length > 0 && (
-                <span className="block text-sm text-fg-soft">{s.notes.join(" · ")}</span>
+                <span className="block text-sm text-fg-soft">
+                  <Mixed text={s.notes.join(" · ")} />
+                </span>
               )}
             </li>
           );
