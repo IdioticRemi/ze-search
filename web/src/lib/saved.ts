@@ -366,6 +366,9 @@ export function savedTitle(it: SavedItem): string {
 const OPERATORS =
   /(^|\s)(?:-?(?:site|inurl|allinurl|intitle|allintitle|intext|allintext|filetype|ext|lang|before|after|related|cache):(?:"[^"]*"|\S*)|-"[^"]*"|-\S+)/gi;
 
+// Left out on both sides, or "https" would match every item.
+const URL_PREFIX = /^https?:\/\/(www\.)?|^www\./i;
+
 // Words a question adds around its subject; the item rarely repeats them.
 const FILLER = new Set(
   "and are can did does for from has how into not the was what when where which who why will with you your".split(
@@ -379,8 +382,8 @@ export function savedQueryTerms(q: string): string[] {
     .replace(OPERATORS, " ")
     .split(/\s+/)
     .map((w) => w.toLowerCase().replace(/^[+#"'“”‘’()[\].,;:?!]+|["'“”‘’()[\].,;:?!]+$/g, ""))
-    .map((w) => w.replace(/['’]s$/, ""))
-    .filter((w) => /[\p{L}\p{N}]/u.test(w) && !FILLER.has(w))
+    .map((w) => w.replace(URL_PREFIX, "").replace(/['’]s$|\/+$/, ""))
+    .filter((w) => /[\p{L}\p{N}]/u.test(w) && !FILLER.has(w) && !/n['’]t$/.test(w))
     .filter((w) => w.length > (CASED.test(w) ? 2 : 1));
   return [...new Set(words)];
 }
@@ -391,9 +394,12 @@ const TRACKING = /^(?:utm_.*|(?:fb|g|d|y)clid|msclkid|mc_[ce]id|igshid|ref_src)$
 function pageKey(raw: string): string {
   try {
     const u = new URL(raw);
-    for (const k of [...u.searchParams.keys()]) if (TRACKING.test(k)) u.searchParams.delete(k);
-    u.searchParams.sort();
-    return `${u.host.replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "")}?${u.searchParams}`;
+    const host = u.hostname.replace(/\.$/, "").replace(/^www\./, "");
+    const query = [...u.searchParams]
+      .filter(([k]) => !TRACKING.test(k))
+      .map((pair) => new URLSearchParams([pair]).toString())
+      .sort();
+    return `${host}:${u.port}${u.pathname.replace(/\/+$/, "")}?${query.join("&")}`;
   } catch {
     return raw;
   }
@@ -423,12 +429,12 @@ export function findSavedMatches(
     .filter(
       (it) =>
         // Its save toggle already shows it is saved; only a note adds something.
-        (it.notes.trim() || !visible.has(pageKey(it.image?.originalUrl ?? it.url))) &&
+        (it.notes.trim() ||
+          !visible.has(pageKey((it.kind === "image" && it.image?.originalUrl) || it.url))) &&
         !omitted.some((h) => it.host === h || it.host.endsWith(`.${h}`)) &&
         matchesSavedQuery(
           savedSearchText(
-            // Otherwise "https" would match everything.
-            { ...it, url: it.url.replace(/^https?:\/\/(www\.)?/i, "") },
+            { ...it, url: it.url.replace(URL_PREFIX, "") },
             it.collectionIds.map((id) => names.get(id) ?? ""),
           ),
           query,

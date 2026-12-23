@@ -55,7 +55,7 @@ test("search words drop operators, punctuation and very short words", () => {
     ["rust", "axum"],
   );
   expect(savedQueryTerms("c++ AND std::vec")).toEqual(["c++", "std::vec"]);
-  expect(savedQueryTerms("How does the axum router work?")).toEqual(["axum", "router", "work"]);
+  expect(savedQueryTerms("How doesn't the axum router work?")).toEqual(["axum", "router", "work"]);
   expect(savedQueryTerms("What's salt & pepper - 24 / 7")).toEqual(["salt", "pepper"]);
   expect(savedQueryTerms('rust -intitle:"intro guide"')).toEqual(["rust"]);
   expect(savedQueryTerms("東京 ramen")).toEqual(["東京", "ramen"]);
@@ -72,6 +72,8 @@ test("every word must start a word in the item", () => {
   expect(titles(lib, "rust sushi")).toEqual([]);
   expect(titles(lib, "東京")).toEqual(["日本東京ラーメン"]);
   expect(titles(lib, "https")).toEqual([]);
+  const url = "https://www.example.com/guide/";
+  expect(titles(library(item({ title: "Pasted", url })), url)).toEqual(["Pasted"]);
 });
 
 test("title, tag and note matches rank above snippet matches, three at most", () => {
@@ -85,8 +87,12 @@ test("title, tag and note matches rank above snippet matches, three at most", ()
 });
 
 test("visible results repeat only with a note, and omitted sites stay out", () => {
-  const plain = item({ title: "axum plain", url: "https://www.docs.rs/axum/", host: "docs.rs" });
-  const results = [result("https://docs.rs/axum?utm_source=x")];
+  const plain = item({
+    title: "axum plain",
+    url: "https://www.docs.rs/axum/?t=a&t=b",
+    host: "docs.rs",
+  });
+  const results = [result("https://docs.rs/axum?t=b&utm_source=x&t=a")];
   expect(titles(library(plain), "axum", results)).toEqual([]);
   expect(titles(library({ ...plain, notes: "Read me" }), "axum", results)).toEqual(["axum plain"]);
   expect(titles(library(plain), "axum", [], ["docs.rs"])).toEqual([]);

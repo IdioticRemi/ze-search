@@ -198,7 +198,9 @@ test("a saved item shown in one profile's results never appears for another prof
     await search(page, "rust axum");
     await expect(docsRs(page)).toBeVisible();
     await search(page, "axum");
-    await expect(docsRs(page)).toBeVisible();
+    await expect(page.getByRole("heading", { name: 'Search results for "axum"' })).toBeAttached();
+    // Hidden while the previous results are still on screen.
+    await expect(page.getByRole("button", { name: "Watch", exact: true })).toBeVisible();
   });
   await then("the owner's item isn't there", async () => {
     await expect(block).toHaveCount(0);

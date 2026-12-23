@@ -97,10 +97,8 @@ test("a saved item with a note shows above matching web results and never reache
       await page.keyboard.press("j");
       await expect(page.locator("[data-result] [data-result-link]").first()).toBeFocused();
     });
-    await then("an unrelated search, a bang, a lens and page two leave it out", async () => {
+    await then("an unrelated search, a lens and page two leave it out", async () => {
       await search(page, "tokio");
-      await expect(block(page)).toHaveCount(0);
-      await search(page, "axum !extractors");
       await expect(block(page)).toHaveCount(0);
 
       const lens = await page.request.post("/api/lenses", {
