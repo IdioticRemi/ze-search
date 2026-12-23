@@ -17,7 +17,6 @@ export default defineConfig({
       "pnpm-lock.yaml",
       "tygo.yaml",
       "t3.json",
-      ".projections-bookmarks.json",
     ],
   },
   staged: {

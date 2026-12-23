@@ -693,7 +693,7 @@ func TestNoTrackedPlansArchivesOrOrphanDocs(t *testing.T) {
 }
 
 // Invariant: running `vp fmt` from the repository root must never reformat
-// generated TS bindings, Go testdata fixtures, projections, or markdown docs.
+// generated TS bindings, Go testdata fixtures, or markdown docs.
 func TestRootViteFmtProtectsNonWebFiles(t *testing.T) {
 	root := repoRoot(t)
 	cfg := readFile(t, filepath.Join(root, "vite.config.ts"))
