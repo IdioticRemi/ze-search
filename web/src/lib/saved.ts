@@ -1,6 +1,6 @@
-import { queryOptions, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
-import type { Result, SavedInput, SavedItem, SavedKind, SavedRef } from "../gen/api";
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { Result, SavedInput, SavedItem, SavedKind, SavedLibrary, SavedRef } from "../gen/api";
 import {
   ApiError,
   createSaved,
@@ -12,6 +12,7 @@ import {
   updateSaved,
 } from "./api";
 import { onAuthReset, useProfileMutation } from "./auth";
+import { useSavedInResults } from "./device";
 
 /** The address a result is saved under: the original image for images. */
 export function savedKeyFor(r: Result): string {
@@ -325,10 +326,28 @@ export function savedSearchText(it: SavedItem, collectionNames: string[]): strin
     .toLowerCase();
 }
 
-/** Every whitespace-separated term must appear somewhere in the item. */
-export function matchesSavedQuery(text: string, q: string): boolean {
-  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-  return terms.every((t) => text.includes(t.replace(/^#/, "")));
+/**
+ * Every whitespace-separated term must appear somewhere in the item. With
+ * `wordStart`, "rust" finds "rustls" but not "trust".
+ */
+export function matchesSavedQuery(text: string, q: string, wordStart = false): boolean {
+  const terms = q
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((t) => t.replace(/^#/, ""));
+  return terms.every((t) => (wordStart ? startsWord(text, t) : text.includes(t)));
+}
+
+// Scripts without letter case (Chinese, Japanese, ...) don't space their words,
+// so any position there counts as a word start, and two characters is a word.
+const CASED = /^[\p{Lu}\p{Ll}\p{N}]/u;
+
+function startsWord(text: string, term: string): boolean {
+  for (let i = text.indexOf(term); i !== -1; i = text.indexOf(term, i + 1)) {
+    if (i === 0 || !CASED.test(text[i - 1]) || !CASED.test(term)) return true;
+  }
+  return false;
 }
 
 export function savedTitle(it: SavedItem): string {
@@ -340,4 +359,139 @@ export function savedTitle(it: SavedItem): string {
   } catch {
     return it.url;
   }
+}
+
+// ---- matches on the results page ----
+
+const OPERATORS =
+  /(^|\s)(?:-?(?:site|inurl|allinurl|intitle|allintitle|intext|allintext|filetype|ext|lang|before|after|related|cache):(?:"[^"]*"|\S*)|-"[^"]*"|-\S+)/gi;
+
+// Left out on both sides, or "https" would match every item.
+const URL_PREFIX = /^https?:\/\/(www\.)?|^www\./i;
+
+// Words a question adds around its subject; the item rarely repeats them.
+const FILLER = new Set(
+  "and are can did does for from has how into not the was what when where which who why will with you your".split(
+    " ",
+  ),
+);
+
+/** The words of a web search worth looking up in the library, without operators. */
+export function savedQueryTerms(q: string): string[] {
+  const words = q
+    .replace(OPERATORS, " ")
+    .split(/\s+/)
+    .map((w) => w.toLowerCase().replace(/^[+#"'“”‘’()[\].,;:?!]+|["'“”‘’()[\].,;:?!]+$/g, ""))
+    .map((w) => w.replace(URL_PREFIX, "").replace(/['’]s$|\/+$/, ""))
+    .filter((w) => /[\p{L}\p{N}]/u.test(w) && !FILLER.has(w) && !/^\p{L}+n['’]t$/u.test(w))
+    .filter((w) => w.length > (CASED.test(w) ? 2 : 1));
+  return [...new Set(words)];
+}
+
+const TRACKING = /^(?:utm_.*|(?:fb|g|d|y)clid|msclkid|mc_[ce]id|igshid|ref_src)$/i;
+
+/** Mirrors the server's saved identity (urlnorm.Parse), to spot a page already in the results. */
+function pageKey(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.replace(/\.$/, "").replace(/^www\./, "");
+    const query = [...u.searchParams]
+      .filter(([k]) => !TRACKING.test(k))
+      .map((pair) => new URLSearchParams([pair]).toString())
+      .sort();
+    return `${host}:${u.port}${u.pathname.replace(/\/+$/, "")}?${query.join("&")}`;
+  } catch {
+    return raw;
+  }
+}
+
+export const MAX_SAVED_MATCHES = 3;
+export type SavedMatches = {
+  items: SavedItem[];
+  /** Finds these items, and any others that match, in the Saved route. */
+  q: string;
+};
+
+/** The saved items to show beside `results`, best first, or null for none. */
+export function findSavedMatches(
+  lib: SavedLibrary,
+  q: string,
+  results: Result[],
+  omittedHosts: string[] = [],
+): SavedMatches | null {
+  const terms = savedQueryTerms(q);
+  if (terms.length === 0) return null;
+  const query = terms.join(" ");
+  const names = new Map(lib.collections.map((c) => [c.id, c.name]));
+  const visible = new Set(results.map((r) => pageKey(savedKeyFor(r))));
+  const omitted = omittedHosts.map((h) => h.replace(/^www\./, ""));
+  const items = lib.items
+    .filter(
+      (it) =>
+        // Its save toggle already shows it is saved; only a note adds something.
+        (it.notes.trim() ||
+          !visible.has(pageKey((it.kind === "image" && it.image?.originalUrl) || it.url))) &&
+        !omitted.some((h) => it.host === h || it.host.endsWith(`.${h}`)) &&
+        matchesSavedQuery(
+          savedSearchText(
+            { ...it, url: it.url.replace(URL_PREFIX, "") },
+            it.collectionIds.map((id) => names.get(id) ?? ""),
+          ),
+          query,
+          true,
+        ),
+    )
+    .map((it) => {
+      const own = [it.title, it.notes, ...it.tags].join("\n").toLowerCase();
+      return { it, score: terms.filter((t) => matchesSavedQuery(own, t, true)).length };
+    })
+    .sort((a, b) => b.score - a.score) // stable: newest first within a score
+    .slice(0, MAX_SAVED_MATCHES)
+    .map(({ it }) => it);
+  return items.length ? { items, q: query } : null;
+}
+
+/**
+ * Library matches for the results on screen. They are decided once, when a
+ * search's results first render, so a library or switch that changes later
+ * (even in another tab) never moves results under the pointer.
+ */
+export function useSavedMatches({
+  searchKey,
+  q,
+  eligible,
+  results,
+  placeholder,
+  omittedHosts,
+}: {
+  searchKey: string;
+  q: string;
+  eligible: boolean;
+  /** This search's own results, once they render. */
+  results: Result[] | undefined;
+  /** The previous search's results are still on screen, so its matches stay too. */
+  placeholder: boolean;
+  omittedHosts: string[];
+}): SavedMatches | null {
+  const qc = useQueryClient();
+  const enabled = useSavedInResults() && eligible;
+  const library = useQuery({ ...savedLibraryQuery, enabled });
+  // The observer outlives a search, so each one retries a failed or stale library.
+  useEffect(() => {
+    if (enabled) void qc.prefetchQuery(savedLibraryQuery);
+  }, [qc, enabled, searchKey]);
+  const [shown, setShown] = useState<{ key: string | null; matches: SavedMatches | null }>({
+    key: null,
+    matches: null,
+  });
+  if (results && shown.key !== searchKey) {
+    const lib = enabled && !library.isError ? library.data : undefined;
+    setShown({
+      key: searchKey,
+      matches: lib ? findSavedMatches(lib, q, results, omittedHosts) : null,
+    });
+  } else if (!results && !placeholder && shown.key !== null) {
+    setShown({ key: null, matches: null });
+  }
+  return shown.matches;
 }

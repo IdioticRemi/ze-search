@@ -78,6 +78,10 @@ export const useTheme = () => useSyncExternalStore(subscribe, getTheme);
 export const useAccent = () => useSyncExternalStore(subscribe, getAccent);
 export const useDensity = () => useSyncExternalStore(subscribe, getDensity);
 
+const getSavedInResults = () => read("ze.saved.results", ["on", "off"], "on") === "on";
+export const setSavedInResults = (on: boolean) => write("ze.saved.results", on ? "on" : "off");
+export const useSavedInResults = () => useSyncExternalStore(subscribe, getSavedInResults);
+
 let hiddenSnapshot = "[]";
 let hiddenValue: VerticalId[] = [];
 export function getHiddenTabs(): VerticalId[] {

@@ -67,6 +67,7 @@ export const VIEW_DEFS = [
   // Saved library (seeded by saving results through the UI).
   { name: "saved-empty", group: "none", core: false },
   { name: "results-saved", group: "none-saved", core: false },
+  { name: "results-library", group: "none-saved", core: false },
   { name: "saved-library", group: "none-saved", core: false },
   { name: "saved-places", group: "none-saved", core: false },
   // Alerts: opt-in dialog, empty inbox, and a seeded inbox with watches.

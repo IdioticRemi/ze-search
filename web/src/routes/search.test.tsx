@@ -36,6 +36,7 @@ import {
 import { VerticalTabs } from "../components/vertical-tabs";
 import { SearchPage } from "./search";
 import { setTabHidden } from "../lib/device";
+import { savedLibraryQuery } from "../lib/saved";
 import { verticalsQuery } from "../lib/available-verticals";
 
 const mocks = vi.hoisted(() => ({
@@ -3460,4 +3461,42 @@ test("multi-provider source disclosure, quiet attribution footer, and SearXNG en
     });
   });
   expect(container.textContent).not.toContain("Results include");
+});
+
+test.each([
+  { params: { q: "axum extractors" }, shown: true },
+  { params: { q: "axum !extractors" }, shown: false },
+])("saved matches are for plain web searches ($params.q: $shown)", async ({ params, shown }) => {
+  mocks.params = params;
+  const now = new Date().toISOString();
+  qc.setQueryData(savedLibraryQuery.queryKey, {
+    items: [
+      {
+        id: 1,
+        kind: "web",
+        url: "https://blog.example/1",
+        host: "blog.example",
+        title: "Axum extractors",
+        notes: "",
+        tags: [],
+        collectionIds: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    collections: [],
+  });
+  qc.setQueryData(searchQuery(params).queryKey, {
+    query: params.q,
+    results: [],
+    answers: [],
+    corrections: [],
+    suggestions: [],
+    degraded: [],
+    hidden: 0,
+    tookMs: 0,
+  });
+  await render();
+  expectResults();
+  expect(container.textContent?.includes("From your library")).toBe(shown);
 });

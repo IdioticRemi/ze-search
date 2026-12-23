@@ -161,6 +161,55 @@ test("switching to another profile in a second tab stops the first tab's search,
   });
 });
 
+test("a saved item shown in one profile's results never appears for another profile", async ({
+  page,
+  newContext,
+  context,
+  stack,
+}) => {
+  const block = page.getByRole("region", { name: "From your library" });
+  await given("the owner's results show their annotated item", async () => {
+    await claimOwner(page, stack);
+    await page.goto("/");
+    await search(page, "rust axum");
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().endsWith("/api/saved") && r.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: "Save axum - Rust - Docs.rs", exact: true }).click(),
+    ]);
+    await page.getByRole("link", { name: "Saved", exact: true }).click();
+    await page.getByRole("button", { name: "Edit axum - Rust - Docs.rs" }).click();
+    await page.getByRole("textbox", { name: "Notes" }).fill("Owner's private note");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    // The open editor also contains the note, so wait until it has been saved.
+    await expect(page.getByRole("textbox", { name: "Notes" })).toHaveCount(0);
+    await expect(page.getByText("Owner's private note")).toBeVisible();
+    await page.goBack();
+    await expect(block).toContainText("Owner's private note");
+  });
+  const b = await inviteSecondProfile(newContext, stack);
+  await b.context.close();
+  await when("a second tab switches profile and this one, never reloaded, searches", async () => {
+    const tab2 = await context.newPage();
+    await tab2.goto(`/access#k=${b.key}`);
+    await tab2.getByRole("button", { name: "Switch profile" }).click();
+    await expect(searchBox(tab2)).toBeVisible();
+    await page.bringToFront();
+    await page.getByRole("link", { name: "Back to home" }).click();
+    await search(page, "rust axum");
+    await expect(docsRs(page)).toBeVisible();
+    await search(page, "axum");
+    await expect(page.getByRole("heading", { name: 'Search results for "axum"' })).toBeAttached();
+    // Hidden while the previous results are still on screen.
+    await expect(page.getByRole("button", { name: "Watch", exact: true })).toBeVisible();
+  });
+  await then("the owner's item isn't there", async () => {
+    await expect(block).toHaveCount(0);
+    await expect(page.getByText("Owner's private note")).toHaveCount(0);
+  });
+});
+
 test("installation management has its own key and refuses a profile key", async ({
   page,
   newContext,
