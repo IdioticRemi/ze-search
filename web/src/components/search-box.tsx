@@ -36,6 +36,8 @@ import { Favicon } from "./favicon";
 export type SearchBoxHandle = {
   /** Activates a bang (shown as a chip) and focuses the field. */
   insertBang: (trigger: string) => void;
+  /** Drops any bang, keeps the query and focuses the field. */
+  clearBang: () => void;
   /** Focuses and selects the search input so the user can edit the query. */
   focus: () => void;
 };
@@ -72,6 +74,7 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /** The bang being typed at the end of the input ("rust !y" → "y"), if any. */
 const bangToken = (s: string) => /(?:^|\s)!([^\s!]*)$/.exec(s)?.[1];
+const withoutBang = (s: string) => s.replace(/(^|\s)![^\s!]*/g, " ").trim();
 /** A completed leading bang ("!yt cats" → "yt"), confirmed once a space follows. */
 const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
 
@@ -287,7 +290,7 @@ export function SearchBox({
 
   const resolveBang = (trigger: string) => qc.fetchQuery(bangLookupQuery(trigger));
 
-  function activateChip(bang: Bang, rest: string) {
+  function activateChip(bang: Bang | null, rest: string) {
     setChip(bang);
     setValue(rest);
     setTyped(rest);
@@ -340,8 +343,9 @@ export function SearchBox({
   }
 
   useImperativeHandle(ref, () => ({
+    clearBang: () => activateChip(null, withoutBang(typed)),
     insertBang: (trigger) => {
-      const rest = typed.replace(/(^|\s)![^\s!]*/g, " ").trim();
+      const rest = withoutBang(typed);
       void resolveBang(trigger).then((bang) => {
         if (bang) activateChip(bang, rest);
         else update(`!${trigger} ${rest}`);

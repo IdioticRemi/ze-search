@@ -67,8 +67,12 @@ export function ShortcutsSection() {
     );
   }
 
-  const add = (s: Shortcut, onSaved?: () => void) =>
+  const full = shortcuts.length >= MAX_SHORTCUTS;
+  function add(s: Shortcut, onSaved?: () => void) {
+    // The last one that fits hides the form, and with it the focused control.
+    if (shortcuts.length === MAX_SHORTCUTS - 1) document.getElementById("shortcuts")?.focus();
     update([...shortcuts, s], `${s.label} added`, onSaved);
+  }
 
   return (
     <Section
@@ -135,32 +139,32 @@ export function ShortcutsSection() {
               ))}
             </ul>
           )}
-          {shortcuts.length >= MAX_SHORTCUTS ? (
+          {rejected && (
+            <p role="alert" className="py-3 text-sm text-danger">
+              Not saved: {rejected}.
+            </p>
+          )}
+          {full && (
             <p className="py-4 text-sm text-muted">
               That's the maximum of {MAX_SHORTCUTS} shortcuts. Remove one to add another.
             </p>
-          ) : (
-            <div className="pb-4">
-              <Segmented<Kind>
-                label="Add a shortcut"
-                value={kind}
-                onChange={setKind}
-                options={[
-                  { value: "bang", label: "Bang" },
-                  { value: "lens", label: "Lens" },
-                  { value: "link", label: "Link" },
-                ]}
-              />
-              {kind === "bang" && <AddBang favicons={prefs.favicons} onAdd={add} />}
-              {kind === "lens" && <AddLens onAdd={add} />}
-              {kind === "link" && <AddLink onAdd={add} />}
-              {rejected && (
-                <p role="alert" className="mt-2 text-sm text-danger">
-                  Not saved: {rejected}.
-                </p>
-              )}
-            </div>
           )}
+          {/* Stays mounted when full, so a refused link keeps its draft. */}
+          <div hidden={full} className="pb-4">
+            <Segmented<Kind>
+              label="Add a shortcut"
+              value={kind}
+              onChange={setKind}
+              options={[
+                { value: "bang", label: "Bang" },
+                { value: "lens", label: "Lens" },
+                { value: "link", label: "Link" },
+              ]}
+            />
+            {kind === "bang" && <AddBang favicons={prefs.favicons} onAdd={add} />}
+            {kind === "lens" && <AddLens onAdd={add} />}
+            {kind === "link" && <AddLink onAdd={add} />}
+          </div>
         </>
       )}
     </Section>
@@ -323,6 +327,7 @@ function AddLink({ onAdd }: AddProps) {
       />
       <input
         type="url"
+        maxLength={2048}
         aria-label="Link address"
         required
         value={url}

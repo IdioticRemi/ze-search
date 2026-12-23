@@ -196,6 +196,12 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           : "smooth",
       });
   }, [active]);
+  // Links such as /settings#shortcuts scroll there; keyboard focus must follow.
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (sections.some((s) => s.id === id))
+      document.getElementById(id)?.focus({ preventScroll: true });
+  }, [sections]);
   useEffect(() => {
     document.title = "Settings – ze-search";
     let frame = 0;

@@ -89,7 +89,7 @@ function SearchWithShortcuts({ historyOwner }: { historyOwner: HistoryOwner | nu
         }}
         onLens={(shortcut) => {
           setLens(shortcut.lensId === lens?.lensId ? null : shortcut);
-          box.current?.focus();
+          box.current?.clearBang();
         }}
       />
     </>

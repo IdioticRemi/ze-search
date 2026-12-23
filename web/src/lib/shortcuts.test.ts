@@ -12,6 +12,7 @@ test.each([
   ["http://jellyfin.home.arpa", null],
   ["http://nas.local./", null],
   ["ftp://example.com", null],
+  ["https://me:pw@example.com/", null],
   ["not a url", null],
 ])("icon host for %s is %s", (url, host) => {
   expect(iconHost(url)).toBe(host);

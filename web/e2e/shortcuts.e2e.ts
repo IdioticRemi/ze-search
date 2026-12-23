@@ -47,8 +47,9 @@ test("I choose, rename, reorder and use a bang, a lens and a link", async ({ pag
   await when(
     "I open the editor from the home page and remove all but one by keyboard",
     async () => {
-      await page.getByRole("link", { name: "Edit shortcuts" }).click();
+      await page.getByRole("link", { name: "Edit shortcuts" }).press("Enter");
       await expect(editor(page)).toBeInViewport();
+      await expect(editor(page)).toBeFocused();
       await editor(page).getByRole("button", { name: "Remove YouTube" }).focus();
       for (const next of ["GitHub", "Reddit", "Wikipedia"]) {
         await page.keyboard.press("Enter");
@@ -99,12 +100,13 @@ test("I choose, rename, reorder and use a bang, a lens and a link", async ({ pag
   await then("the bang becomes a chip and the lens searches its sites", async () => {
     await row(page).getByRole("button", { name: "C plus plus" }).click();
     await expect(page.getByRole("button", { name: /Bang active/ })).toBeVisible();
-    await page.getByRole("button", { name: "Clear search" }).click();
-    await row(page).getByRole("button", { name: "Rust docs" }).click();
-    await expect(page.getByRole("combobox", { name: "Search in Rust docs" })).toBeFocused();
     await page.keyboard.type("axum");
+    await row(page).getByRole("button", { name: "Rust docs" }).click();
+    await expect(page.getByRole("button", { name: /Bang active/ })).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Search in Rust docs" })).toBeFocused();
+    await page.keyboard.type(" router");
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/q=axum&lens=\d+/);
+    await expect(page).toHaveURL(/q=axum\+router&lens=\d+/);
     await expect(page.getByRole("combobox", { name: "Lens" })).toHaveText("Rust docs");
   });
   await then("the link opens its page", async () => {
@@ -115,20 +117,29 @@ test("I choose, rename, reorder and use a bang, a lens and a link", async ({ pag
 });
 
 test("an emptied list stays empty and a refused link explains why", async ({ page }) => {
-  await given("the editor", () => page.goto("/settings#shortcuts").then(() => undefined));
+  await given("one free place in the editor", async () => {
+    await page.goto("/settings#shortcuts");
+    for (const [i, name] of ["Google", "YouTube", "DuckDuckGo"].entries()) {
+      await editor(page)
+        .getByRole("button", { name: new RegExp(`^Add ${name} `) })
+        .click();
+      await expect.poll(() => names(page)).toHaveLength(5 + i);
+    }
+  });
   await when("I add a link with a password in it", () =>
     addLink(page, "Router", "http://admin:pw@192.168.1.1/"),
   );
   await then("it is refused and my typing is kept", async () => {
     await expect(editor(page).getByRole("alert")).toContainText("username and password");
     await expect(editor(page).getByLabel("Link name")).toHaveValue("Router");
-    expect(await names(page)).toEqual(["Wikipedia", "YouTube", "GitHub", "Reddit"]);
+    expect(await names(page)).toHaveLength(7);
   });
   await when("I remove every shortcut", async () => {
-    for (const name of ["Reddit", "GitHub", "YouTube", "Wikipedia"])
-      await editor(page)
-        .getByRole("button", { name: `Remove ${name}` })
-        .click();
+    const remove = editor(page).getByRole("button", { name: /^Remove / });
+    for (let left = 6; left >= 0; left--) {
+      await remove.first().click();
+      await expect(remove).toHaveCount(left);
+    }
     await expect(editor(page).getByText("No shortcuts.")).toBeVisible();
     await saved(page);
   });

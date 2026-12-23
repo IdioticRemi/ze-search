@@ -40,13 +40,15 @@ const PRIVATE_SUFFIX =
 
 /**
  * Host to request a site icon for, or null when the icon fetcher could never
- * reach it: IP addresses, single-label names and private-use domains.
+ * reach it (IP addresses, single-label names and private-use domains) or the
+ * server refuses the link (credentials), which the editor shows until it does.
  */
 export function iconHost(url: string): string | null {
   if (!URL.canParse(url)) return null;
-  const { protocol, hostname } = new URL(url);
+  const { protocol, hostname, username, password } = new URL(url);
   const host = hostname.replace(/\.$/, "");
   if (protocol !== "http:" && protocol !== "https:") return null;
+  if (username || password) return null;
   if (!host.includes(".") || /^[\d.]+$/.test(host) || PRIVATE_SUFFIX.test(host)) return null;
   return host;
 }

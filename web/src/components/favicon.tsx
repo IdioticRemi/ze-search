@@ -40,14 +40,15 @@ export function Favicon({
     .charAt(0)
     .toUpperCase();
   const h = hue(host);
+  const loaded = enabled && state === "ok";
 
   return (
     <span
       aria-hidden
-      className={`relative grid shrink-0 ${size === "sm" ? "size-5" : "size-[1.375rem]"} place-items-center overflow-hidden rounded-md border border-line text-[0.68rem] font-semibold ${state === "ok" ? "bg-raised dark:border-transparent dark:bg-[oklch(0.92_0.005_260)]" : "bg-raised"}`}
+      className={`relative grid shrink-0 ${size === "sm" ? "size-5" : "size-[1.375rem]"} place-items-center overflow-hidden rounded-md border border-line text-[0.68rem] font-semibold ${loaded ? "bg-raised dark:border-transparent dark:bg-[oklch(0.92_0.005_260)]" : "bg-raised"}`}
       style={{ color: `oklch(0.55 0.09 ${h})` }}
     >
-      {state !== "ok" && letter}
+      {!loaded && letter}
       {enabled && state !== "failed" && (
         <img
           src={faviconURL(host, cachedOnly)}

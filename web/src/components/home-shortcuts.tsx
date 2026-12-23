@@ -44,6 +44,7 @@ export function HomeShortcuts({
               {label}
               {/* Cached only: opening the home page must not contact linked sites. */}
               <Favicon
+                key={host}
                 host={host ?? s.label}
                 enabled={!!host && !!prefs?.favicons}
                 size="sm"
@@ -79,7 +80,7 @@ export function HomeShortcuts({
             className={`${item} ${idle}`}
           >
             {label}
-            <span className="shrink-0 font-mono text-[0.8rem] text-muted group-hover:text-link">
+            <span className="max-w-1/2 shrink-0 truncate font-mono text-[0.8rem] text-muted group-hover:text-link">
               !{s.trigger}
             </span>
           </button>

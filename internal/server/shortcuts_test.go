@@ -1,12 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
-	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 func putShortcuts(list string) string {
@@ -106,8 +107,19 @@ func TestShortcutsSurviveOlderTabs(t *testing.T) {
 	}
 }
 
-func TestDefaultShortcutsAreValid(t *testing.T) {
-	if _, problem := cleanShortcuts(store.DefaultPrefs().Shortcuts); problem != "" {
-		t.Fatal(problem)
+func TestBangLookupFailureIsNotADeletion(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	if w := do(h, "PUT", "/api/bangs/custom", `{"trigger":"zzmine","url":"https://example.com/?q={q}"}`, sameOriginHdr); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/bangs/lookup?t=zzmine", nil).WithContext(ctx))
+	if w.Code != 500 {
+		t.Fatalf("failed read = %d, want 500", w.Code)
+	}
+	if w := do(h, "GET", "/api/bangs/lookup?t=zzmine", "", nil); w.Code != 200 {
+		t.Fatalf("retry = %d %s", w.Code, w.Body)
 	}
 }

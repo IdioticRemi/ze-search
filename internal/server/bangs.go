@@ -96,7 +96,13 @@ func (s *Server) handleDeleteCustomBang(w http.ResponseWriter, r *http.Request) 
 // GET /api/bangs/lookup?t=yt — exact trigger resolution (used to show the
 // active-bang chip in the search box). 404 when unknown.
 func (s *Server) handleLookupBang(w http.ResponseWriter, r *http.Request) {
-	b, ok := s.bangs.Lookup(r.URL.Query().Get("t"), s.userBangs(r))
+	// Clients cache a 404 as "deleted", so a failed read must not look like one.
+	user, err := s.store.Bangs(r.Context(), s.userID(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not load bangs")
+		return
+	}
+	b, ok := s.bangs.Lookup(r.URL.Query().Get("t"), user)
 	if !ok {
 		writeError(w, http.StatusNotFound, "unknown_bang", "no such bang")
 		return
