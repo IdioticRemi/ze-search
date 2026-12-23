@@ -37,11 +37,12 @@ Understand what remains outside server-side storage encryption:
 
 #### Pages your server downloads for Peek
 
-**Peek** (Settings → Search → **Peek at results**) shows a Web or News result's text without opening the site. It is on by default in `ZE_AUTH=none` mode and off by default for every profile in `ZE_AUTH=key` mode.
+**Peek** (Settings → Search → **Peek at results**) shows a Web or News result's text without opening the site. It is on by default in `ZE_AUTH=none` mode and off by default for new and existing profiles in `ZE_AUTH=key` mode. An owner converted from `none` to `key` mode keeps their setting, so Peek stays on for them unless they turned it off.
 
-- One press makes one `GET` from your server to that result's site (`https` on port 443, public addresses only, at most 2 redirects, 1.5 MiB and 4 seconds). Nothing is downloaded on hover, focus or `j`/`k`, and nothing is retried automatically. The site sees the server's IP address and the ze-search user agent, never the visitor's cookies or browser.
+- One press downloads that result's page at most once (`https` on port 443, public addresses only, at most 2 redirects, 1.5 MiB and 4 seconds). Peeking again while the text is cached downloads nothing. Nothing is downloaded on hover, focus or `j`/`k`, and nothing is retried automatically. The site sees the server's IP address and the ze-search user agent, never the visitor's cookies or browser.
 - The server only accepts addresses it signed for the same profile when it returned search results, so Peek can't be used as an open proxy. The signing key is regenerated on restart; result pages left open across a restart need a reload before peeking.
-- Each profile reads one page at a time, and the server reads at most two at once.
+- The server reads at most two pages at once, and in `ZE_AUTH=key` mode one per profile.
+- Peek doesn't work around paywalls or consent walls: it sends no cookies or special headers, and it doesn't show an article whose publisher marks it as restricted.
 - Page text is cached in memory for up to 30 minutes, separately per profile. Addresses and page text are never written to SQLite or logs.
 
 #### What remains visible in SQLite metadata

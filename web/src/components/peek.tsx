@@ -180,10 +180,11 @@ function PeekContent({
           </a>
         </div>
       </div>
+      {/* Outside the busy region, which may hold its announcements back. */}
+      <p role="status" className="sr-only">
+        {status.kind === "loading" ? "Reading the page…" : article ? "Page text loaded." : ""}
+      </p>
       <div className="px-5 py-4" aria-busy={status.kind === "loading"}>
-        <p role="status" className="sr-only">
-          {status.kind === "loading" ? "Reading the page…" : article ? "Page text loaded." : ""}
-        </p>
         {status.kind === "idle" && (
           <button type="button" onClick={() => peek.load(result)} className={actionClass}>
             Peek at this page
@@ -230,7 +231,9 @@ function withoutTitle(blocks: PeekBlock[], title: string) {
   const first = blocks[0];
   if (first?.kind !== "heading") return blocks;
   const text = plain(first.spans.map((s) => s.text).join(""));
-  return plain(title).startsWith(text) ? blocks.slice(1) : blocks;
+  // Search titles often add the site's name; a section heading may just share a word.
+  const repeats = first.level === 1 ? plain(title).startsWith(text) : plain(title) === text;
+  return repeats ? blocks.slice(1) : blocks;
 }
 
 const HEADINGS = ["h3", "h4", "h5", "h6"] as const;

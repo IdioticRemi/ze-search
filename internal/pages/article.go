@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/url"
 	"slices"
@@ -23,11 +24,13 @@ const (
 	maxBlocks  = 2_000
 	maxSpans   = 6_000
 	maxHref    = 2_048
+
+	minShortArticle = 60
 )
 
 // Elements that are never article text, on top of dropped.
 var articleDropped = map[string]bool{
-	"head": true, "button": true, "input": true, "select": true, "textarea": true, "dialog": true,
+	"title": true, "button": true, "label": true, "input": true, "select": true, "textarea": true, "dialog": true,
 	"object": true, "embed": true, "video": true, "audio": true, "canvas": true, "figcaption": true,
 	"annotation": true, "annotation-xml": true, "noembed": true, "noframes": true, "xmp": true,
 }
@@ -49,20 +52,22 @@ var articleBlocks = map[string]bool{
 func ExtractArticle(ctx context.Context, body []byte, contentType string, final *url.URL) (*api.PeekArticle, error) {
 	r, err := decode(body, contentType)
 	if err != nil {
+		return nil, ErrUnreadable // an empty body, or a charset we don't know
+	}
+	doc, truncated, err := parseTree(ctx, r)
+	if err != nil {
 		return nil, err
 	}
-	// The parser reads in small chunks, so a passed deadline stops it.
-	doc, err := html.Parse(ctxReader{ctx, r})
+	w := &articleWriter{ctx: ctx, base: final, out: &api.PeekArticle{
+		Host: strings.TrimPrefix(final.Hostname(), "www."), Blocks: []api.PeekBlock{}, Truncated: truncated,
+	}}
+	w.readMeta(doc)
+	root := contentRoot(doc)
+	w.walk(root)
+	w.flush()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if err != nil {
-		return nil, ErrUnreadable // nested too deeply to be a real page
-	}
-	w := &articleWriter{base: final, out: &api.PeekArticle{Host: strings.TrimPrefix(final.Hostname(), "www."), Blocks: []api.PeekBlock{}}}
-	w.readMeta(doc)
-	w.walk(contentRoot(doc))
-	w.flush()
 
 	total := 0
 	for _, b := range w.out.Blocks {
@@ -70,26 +75,142 @@ func ExtractArticle(ctx context.Context, body []byte, contentType string, final 
 			total += utf8.RuneCountInString(s.Text)
 		}
 	}
-	if total < minPage {
+	// Short notices are fine when the page says they are an article.
+	if total < minShortArticle || (total < minPage && root.Data != "article") {
 		return nil, ErrUnreadable
 	}
 	return w.out, nil
 }
 
-type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
+// Formatting elements: their end tags never close a block opened inside them.
+var formatting = map[string]bool{
+	"b": true, "big": true, "code": true, "em": true, "font": true, "i": true, "s": true, "small": true,
+	"span": true, "strike": true, "strong": true, "sub": true, "sup": true, "tt": true, "u": true,
 }
 
-func (r ctxReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
+// The attributes articleWriter reads; the tree keeps no others.
+var keptAttrs = map[string]bool{
+	"href": true, "start": true, "reversed": true, "value": true, "content": true, "datetime": true,
+	"property": true, "name": true, "itemprop": true,
+}
+
+// parseTree builds a plain tree of the page without what isn't content or is
+// hidden. html.Parse would be more faithful, but it re-creates unclosed
+// formatting elements in every block, so a small hostile page can grow into
+// gigabytes. Here each token makes at most one node, and tokens, depth and
+// time are bounded like in Extract.
+func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool, err error) {
+	z := html.NewTokenizer(r)
+	doc = &html.Node{Type: html.DocumentNode}
+	type open struct {
+		*html.Node
+		drop bool // this element, and so its subtree, is left out
 	}
-	return r.r.Read(p)
+	stack := []open{{Node: doc}}
+	dropDepth, containers := 0, 0
+	popTo := func(n int) {
+		for _, o := range stack[n:] {
+			if o.drop {
+				dropDepth--
+			}
+			if o.Data == "article" || o.Data == "main" {
+				containers--
+			}
+		}
+		stack = stack[:n]
+	}
+	for n := 0; ; n++ {
+		if n == maxTokens {
+			return doc, true, nil
+		}
+		if n%1024 == 0 && ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			if !errors.Is(z.Err(), io.EOF) {
+				return nil, false, ErrUnreadable
+			}
+			return doc, false, nil
+		}
+		top := stack[len(stack)-1]
+		switch tt {
+		case html.TextToken:
+			if dropDepth == 0 {
+				top.AppendChild(&html.Node{Type: html.TextNode, Data: string(z.Text())})
+			}
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, more := z.TagName()
+			el := &html.Node{Type: html.ElementNode, Data: string(name)}
+			tag := el.Data
+			drop := dropped[tag] || articleDropped[tag]
+			switch tag {
+			case "header":
+				drop = containers == 0 // an article's own header has its standfirst
+			case "form":
+				drop = containers > 0 // some sites wrap the whole page in one
+			}
+			for more {
+				var k, v []byte
+				k, v, more = z.TagAttr()
+				switch key := string(k); {
+				case key == "hidden":
+					drop = true
+				case key == "aria-hidden":
+					drop = drop || strings.EqualFold(string(v), "true")
+				case key == "style":
+					drop = drop || hidesElement(string(v))
+				case keptAttrs[key]:
+					el.Attr = append(el.Attr, html.Attribute{Key: key, Val: string(v)})
+				}
+			}
+			for len(stack) > 1 {
+				if last := stack[len(stack)-1].Data; !slices.Contains(closes[tag], last) && (tag != "a" || last != "a") {
+					break
+				}
+				popTo(len(stack) - 1)
+			}
+			if dropDepth == 0 && !drop {
+				stack[len(stack)-1].AppendChild(el)
+			}
+			if (tt == html.SelfClosingTagToken && !rawText[tag]) || voids[tag] {
+				continue
+			}
+			if len(stack) > maxDepth {
+				return nil, false, ErrUnreadable
+			}
+			stack = append(stack, open{el, drop})
+			if drop {
+				dropDepth++
+			}
+			if tag == "article" || tag == "main" {
+				containers++
+			}
+		case html.EndTagToken:
+			name, _ := z.TagName()
+			tag := string(name)
+			for i := len(stack) - 1; i > 0; i-- {
+				if stack[i].Data == tag {
+					popTo(i)
+					break
+				}
+				if formatting[tag] && articleBlocks[stack[i].Data] {
+					break
+				}
+			}
+		}
+	}
 }
 
-// contentRoot picks the largest article, unless the largest main holds more
-// than twice its text (a page listing several articles); otherwise the page.
+func hidesElement(style string) bool {
+	css := strings.ToLower(strings.Join(strings.Fields(style), ""))
+	return strings.Contains(css, "display:none") || strings.Contains(css, "visibility:hidden")
+}
+
+// contentRoot picks the main element if it holds most of the page's text, and
+// then the article that holds most of that. Text in links doesn't count: it
+// is mostly navigation. A page of several articles, or one whose article is
+// only a related story, is read whole.
 func contentRoot(doc *html.Node) *html.Node {
 	best := map[string]*html.Node{}
 	size := map[string]int{}
@@ -98,7 +219,7 @@ func contentRoot(doc *html.Node) *html.Node {
 		if n.Type == html.TextNode {
 			return len(strings.TrimSpace(n.Data))
 		}
-		if skipped(n) {
+		if n.Data == "a" {
 			return 0
 		}
 		total := 0
@@ -110,43 +231,13 @@ func contentRoot(doc *html.Node) *html.Node {
 		}
 		return total
 	}
-	visit(doc)
-	switch {
-	case size["article"] > 0 && size["article"]*2 >= size["main"]:
-		return best["article"]
-	case size["main"] > 0:
-		return best["main"]
-	}
-	return doc
-}
-
-// skipped reports elements that aren't content or that the page hides.
-func skipped(n *html.Node) bool {
-	if n.Type == html.CommentNode || n.Type == html.DoctypeNode {
-		return true
-	}
-	if n.Type != html.ElementNode {
-		return false
-	}
-	if dropped[n.Data] || articleDropped[n.Data] {
-		return true
-	}
-	for _, a := range n.Attr {
-		switch a.Key {
-		case "hidden":
-			return true
-		case "aria-hidden":
-			if strings.EqualFold(a.Val, "true") {
-				return true
-			}
-		case "style":
-			css := strings.ToLower(strings.Join(strings.Fields(a.Val), ""))
-			if strings.Contains(css, "display:none") || strings.Contains(css, "visibility:hidden") {
-				return true
-			}
+	root, total := doc, visit(doc)
+	for _, tag := range []string{"main", "article"} {
+		if size[tag]*2 > total {
+			root, total = best[tag], size[tag]
 		}
 	}
-	return false
+	return root
 }
 
 func attr(n *html.Node, key string) string {
@@ -166,19 +257,21 @@ type span struct {
 }
 
 type list struct {
-	ordered bool
-	next    int
+	ordered    bool
+	next, step int
 }
 
 // articleWriter turns a node tree into blocks. Text collects in spans until a
 // block element starts or ends.
 type articleWriter struct {
 	out  *api.PeekArticle
+	ctx  context.Context
 	base *url.URL
 	size int // text and link bytes kept
 	kept int // spans kept
 
 	spans   []span
+	raw     string // the open link's address, resolved once it has text
 	href    string
 	heading int
 	pre     int // open <pre> elements
@@ -192,7 +285,7 @@ type articleWriter struct {
 }
 
 func (w *articleWriter) walk(n *html.Node) {
-	if w.done || skipped(n) {
+	if w.done {
 		return
 	}
 	if n.Type == html.TextNode {
@@ -208,13 +301,17 @@ func (w *articleWriter) walk(n *html.Node) {
 		w.lineBreak()
 		return
 	case "a":
-		if w.heading > 0 && strings.HasPrefix(attr(n, "href"), "#") {
-			return // a permalink to this heading ("#", "¶"), not its text
+		raw, href := w.raw, w.href
+		w.raw, w.href = attr(n, "href"), ""
+		if w.heading > 0 && strings.HasPrefix(w.raw, "#") {
+			w.raw = "" // a permalink to this heading
+			if !strings.ContainsFunc(nodeText(n), func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+				w.raw, w.href = raw, href
+				return // only "#" or "¶"
+			}
 		}
-		outer := w.href
-		w.href = w.link(attr(n, "href"))
 		w.children(n)
-		w.href = outer
+		w.raw, w.href = raw, href
 		return
 	case "td", "th":
 		// Cells of a row share a line; one that holds blocks ends it.
@@ -235,7 +332,9 @@ func (w *articleWriter) walk(n *html.Node) {
 		return
 	}
 	if w.heading > 0 {
+		w.text(" ")
 		w.children(n)
+		w.text(" ")
 		return
 	}
 	switch tag {
@@ -261,11 +360,7 @@ func (w *articleWriter) walk(n *html.Node) {
 		w.flush()
 		outer := w.item
 		w.item = nil
-		l := list{ordered: tag == "ol", next: 1}
-		if start, err := strconv.Atoi(attr(n, "start")); err == nil && start > 0 && start < 1_000_000 {
-			l.next = start
-		}
-		w.lists = append(w.lists, l)
+		w.lists = append(w.lists, newList(n))
 		w.children(n)
 		w.flush()
 		w.lists = w.lists[:len(w.lists)-1]
@@ -278,8 +373,11 @@ func (w *articleWriter) walk(n *html.Node) {
 		outer := w.item
 		w.item = &api.PeekBlock{Kind: api.PeekItem, Level: max(1, len(w.lists))}
 		if i := len(w.lists) - 1; i >= 0 && w.lists[i].ordered {
+			if v, err := strconv.Atoi(attr(n, "value")); err == nil {
+				w.lists[i].next = v
+			}
 			w.item.Number = w.lists[i].next
-			w.lists[i].next++
+			w.lists[i].next += w.lists[i].step
 		}
 		w.children(n)
 		w.flush()
@@ -295,6 +393,33 @@ func (w *articleWriter) walk(n *html.Node) {
 		w.children(n)
 		w.flush()
 	}
+}
+
+func newList(n *html.Node) list {
+	l := list{ordered: n.Data == "ol", next: 1, step: 1}
+	if slices.ContainsFunc(n.Attr, func(a html.Attribute) bool { return a.Key == "reversed" }) {
+		l.next, l.step = 0, -1
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if c.Data == "li" {
+				l.next++
+			}
+		}
+	}
+	if start, err := strconv.Atoi(attr(n, "start")); err == nil {
+		l.next = start
+	}
+	return l
+}
+
+func nodeText(n *html.Node) string {
+	if n.Type == html.TextNode {
+		return n.Data
+	}
+	var b strings.Builder
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		b.WriteString(nodeText(c))
+	}
+	return b.String()
 }
 
 func (w *articleWriter) children(n *html.Node) {
@@ -336,6 +461,9 @@ func (w *articleWriter) text(s string) {
 	if w.cell && strings.TrimSpace(b.String()) != "" {
 		w.cell = false
 		w.add(" · ", "")
+	}
+	if w.raw != "" {
+		w.raw, w.href = "", w.link(w.raw)
 	}
 	w.add(b.String(), w.href)
 }
@@ -433,6 +561,10 @@ func (w *articleWriter) flush() {
 
 // link resolves an href, or returns "" for anything but plain http(s).
 func (w *articleWriter) link(raw string) string {
+	if w.ctx.Err() != nil {
+		w.done = true // ExtractArticle reports it
+		return ""
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > maxHref {
 		return ""
@@ -496,9 +628,11 @@ func (w *articleWriter) readMeta(n *html.Node) {
 func parseDate(s string) *time.Time {
 	s = strings.TrimSpace(s)
 	for _, layout := range dateLayouts {
-		if t, err := time.Parse(layout, s); err == nil && t.Year() > 1 {
-			t = t.UTC()
-			return &t
+		if t, err := time.Parse(layout, s); err == nil {
+			// JSON can't carry years beyond 9999.
+			if t = t.UTC(); t.Year() > 1 && t.Year() <= 9999 {
+				return &t
+			}
 		}
 	}
 	return nil

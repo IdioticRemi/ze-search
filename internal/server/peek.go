@@ -18,6 +18,7 @@ var peekFailures = []struct {
 }{
 	{pages.ErrNotHTML, "not_web_page", "This link isn't a web page. It may be a PDF, an image or a download."},
 	{pages.ErrUnreadable, "no_text", "No readable text on this page. It may need JavaScript, a sign-in or a consent choice."},
+	{pages.ErrRestricted, "restricted", "The publisher marks this article as restricted, so Peek doesn't show its text."},
 	{pages.ErrRefused, "site_refused", "The site refused to send this page to ze-search."},
 	{pages.ErrMissing, "page_missing", "The site says this page doesn't exist any more."},
 	{pages.ErrSiteError, "site_error", "The site had a problem sending this page."},

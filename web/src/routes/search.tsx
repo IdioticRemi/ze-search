@@ -122,11 +122,11 @@ function useResultKeys() {
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
       if (hasOpenOverlay()) return;
-      const peeked = document.activeElement?.closest("[data-peek-panel]")
+      const active = document.activeElement;
+      const row = active?.closest("[data-peek-panel]")
         ? document.querySelector("[data-peeked]")
-        : null;
+        : active?.closest("[data-result]");
       if (e.key === "p") {
-        const row = peeked ?? document.activeElement?.closest("[data-result]");
         const button = row?.querySelector<HTMLButtonElement>("[data-peek]");
         if (!button || e.repeat) return;
         e.preventDefault();
@@ -136,10 +136,8 @@ function useResultKeys() {
       const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-result-link]")];
       if (links.length === 0) return;
       e.preventDefault();
-      const i = links.indexOf(
-        (peeked?.querySelector("[data-result-link]") ??
-          document.activeElement) as HTMLAnchorElement,
-      );
+      const current = row?.querySelector("[data-result-link]") ?? active;
+      const i = links.indexOf(current as HTMLAnchorElement);
       const next = e.key === "j" ? Math.min(i + 1, links.length - 1) : Math.max(i - 1, 0);
       links[next].focus();
       links[next].scrollIntoView({ block: "nearest" });

@@ -102,7 +102,7 @@ test("a timeout offers another press, a refusal doesn't", async () => {
   expect(peekPage).toHaveBeenCalledTimes(1); // no automatic retry
   vi.mocked(peekPage).mockResolvedValueOnce(article("It worked"));
   const retry = [...panel()!.querySelectorAll("button")].find(
-    (b) => b.textContent === " Try again",
+    (b) => b.textContent?.trim() === "Try again",
   );
   await act(async () => retry!.click());
   expect(panel()?.textContent).toContain("It worked");

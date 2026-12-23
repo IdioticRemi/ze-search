@@ -15,6 +15,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/cache"
 	"github.com/IdioticRemi/ze-search/internal/fetch"
+	"github.com/IdioticRemi/ze-search/internal/paywall"
 )
 
 // Why a page can't be shown. Errors from internal/fetch carry the address in
@@ -25,6 +26,7 @@ var (
 	ErrMissing      = errors.New("pages: page not found")
 	ErrSiteError    = errors.New("pages: the site failed")
 	ErrTimeout      = errors.New("pages: timed out")
+	ErrRestricted   = errors.New("pages: restricted by the publisher")
 	ErrBlocked      = errors.New("pages: destination not allowed")
 	ErrUnreachable  = errors.New("pages: could not connect")
 	ErrBusy         = errors.New("pages: too many pages at once")
@@ -110,6 +112,9 @@ func (p *Peeker) Read(ctx context.Context, scope, raw, signature string) (*api.P
 		return nil, ErrBusy
 	}
 	defer release()
+	if a, ok := p.articles.Get(key); ok {
+		return a, nil // another tab just read it
+	}
 	a, err := p.fetch(ctx, raw)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -136,6 +141,11 @@ func (p *Peeker) fetch(ctx context.Context, raw string) (*api.PeekArticle, error
 	if res.Truncated {
 		body = trimPartialRune(body)
 	}
+	// Some publishers send the whole article and hide it in the browser. Peek
+	// must not become a way around that.
+	if paywall.Classify(body, res.Header.Get("Content-Type"), []string{raw, res.FinalURL}, res.Truncated) {
+		return nil, ErrRestricted
+	}
 	a, err := ExtractArticle(ctx, body, res.Header.Get("Content-Type"), final)
 	if err != nil {
 		return nil, err
@@ -150,6 +160,8 @@ func classify(err error) error {
 	switch {
 	case errors.Is(err, ErrUnreadable):
 		return ErrUnreadable
+	case errors.Is(err, ErrRestricted):
+		return ErrRestricted
 	case errors.Is(err, fetch.ErrMediaType):
 		return ErrNotHTML
 	case errors.Is(err, fetch.ErrForbiddenAddr), errors.Is(err, fetch.ErrRedirectBlocked):

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -56,6 +57,7 @@ func TestExtractArticleBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `heading1: How tides work
+paragraph: A standfirst in the article's own header.
 paragraph: The Moon pulls on the oceans, and the [tidal bulge](https://www.sea.example/glossary/tidal-bulge?a=1&b=2) follows it.⏎Most coasts see two high tides a day.
 paragraph: Short.
 paragraph: Unsafe links keep only their text: script link, split link, data link, credential link.
@@ -76,6 +78,38 @@ paragraph: <script>alert('escaped')</script> stays plain text.
 	}
 	if a.Host != "sea.example" || a.Truncated || a.Published == nil || a.Published.Format("2006-01-02T15:04Z") != "2026-03-04T07:30Z" {
 		t.Errorf("host %q truncated %v published %v", a.Host, a.Truncated, a.Published)
+	}
+}
+
+func TestExtractArticleOrdinaryLayouts(t *testing.T) {
+	story := strings.Repeat("The harbour floods twice a day. ", 20)
+	final := mustURL(t, "https://a.example/")
+	for name, c := range map[string]struct {
+		body, want string
+		not        string
+	}{
+		"related story in an article": {`<div><p>` + story + `</p></div><article><p>A related story about boats.</p></article>`, "harbour floods", ""},
+		"several posts":               {strings.Repeat(`<article><p>First post. `+story+`</p></article>`, 2) + `<article><p>Third post.</p></article>`, "Third post.", ""},
+		"article beside chrome":       {`<div>Menu text</div><article><p>` + story + `</p></article><div>Other chrome</div>`, "harbour floods", "chrome"},
+		"page inside a form":          {`<form id="aspnetForm"><p>` + story + `</p><button>Go</button></form>`, "harbour floods", "Go"},
+		"short article":               {`<article><h1>Library hours</h1><p>The library is open from nine to five on weekdays and closed at weekends.</p></article>`, "nine to five", ""},
+		"omitted head end tag":        {`<head><title>Tab title</title><p>` + story, "harbour floods", "Tab title"},
+		"blocks in a heading":         {`<h1><div>Foo</div><div>Bar</div></h1><p>` + story, "heading1: Foo Bar\n", ""},
+		"misnested formatting":        {`<b><p>Bold</b> and plain. ` + story + `</p>`, "Bold and plain.", ""},
+		"numbered backwards":          {`<ol reversed><li>c</li><li value="7">b</li><li>a</li></ol><p>` + story, "item1(3): c\nitem1(7): b\nitem1(6): a\n", ""},
+		"unusable date":               {`<meta name="date" content="9999-12-31T23:59:59-01:00"><p>` + story, "harbour floods", ""},
+	} {
+		a, err := ExtractArticle(t.Context(), []byte(c.body), "text/html", final)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := outline(a); !strings.Contains(got, c.want) || (c.not != "" && strings.Contains(got, c.not)) {
+			t.Errorf("%s: got\n%s", name, got)
+		}
+		if _, err := json.Marshal(a); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -109,6 +143,23 @@ func TestExtractArticleHostileInput(t *testing.T) {
 	if _, err := ExtractArticle(t.Context(), fixture(t, "shell.html"), "text/html", final); !errors.Is(err, ErrUnreadable) {
 		t.Errorf("client-rendered page: %v", err)
 	}
+	// Unclosed formatting elements must not multiply (html.Parse rebuilds them
+	// in every block, turning this page into about a gigabyte).
+	var attrs strings.Builder
+	for i := range 30_000 {
+		fmt.Fprintf(&attrs, " a%d", i)
+	}
+	bomb := []byte("<p><b" + attrs.String() + ">" + strings.Repeat("<p>a", 15_000))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := ExtractArticle(t.Context(), bomb, "text/html", final); err != nil {
+		t.Errorf("formatting bomb: %v", err)
+	}
+	runtime.ReadMemStats(&after)
+	if used := after.TotalAlloc - before.TotalAlloc; used > 64<<20 {
+		t.Errorf("formatting bomb allocated %d MiB", used>>20)
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := ExtractArticle(ctx, []byte(filler), "text/html", final); !errors.Is(err, context.Canceled) {
@@ -226,7 +277,10 @@ func TestPeekerFailuresAreExplainedAndForgotten(t *testing.T) {
 		err  error
 		want error
 	}{
-		"pdf":           {err: fetch.ErrMediaType, want: ErrNotHTML},
+		"pdf":   {err: fetch.ErrMediaType, want: ErrNotHTML},
+		"empty": {res: fetch.PrefixResponse{Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, FinalURL: u}, want: ErrUnreadable},
+		"paywalled": {res: fetch.PrefixResponse{Body: append([]byte(`<script type="application/ld+json">{"@type":"NewsArticle","url":"`+u+`","isAccessibleForFree":false}</script>`), body...),
+			Header: html, FinalURL: u}, want: ErrRestricted},
 		"needs scripts": {res: fetch.PrefixResponse{Body: fixture(t, "shell.html"), Header: html, FinalURL: u}, want: ErrUnreadable},
 		"forbidden":     {err: &fetch.StatusError{StatusCode: 403}, want: ErrRefused},
 		"rate limited":  {err: &fetch.StatusError{StatusCode: 429}, want: ErrRefused},

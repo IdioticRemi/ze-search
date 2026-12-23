@@ -39,6 +39,7 @@ export function usePeek(scope: string, enabled: boolean): Peek {
   useEffect(
     () => () => {
       request.current?.abort();
+      request.current = null;
       setState(null);
     },
     [scope, enabled],
@@ -58,7 +59,7 @@ export function usePeek(scope: string, enabled: boolean): Peek {
       return;
     }
     if (!result.peek) {
-      const message = result.url.startsWith("http:")
+      const message = /^http:/i.test(result.url)
         ? "This site doesn't use a secure (https) connection, so ze-search won't read it for you."
         : "ze-search can't read this address.";
       show(result, { kind: "failed", message, retry: false });
