@@ -14,6 +14,7 @@ export type ViewGroup =
   | "none-saved"
   | "none-compare"
   | "none-alerts"
+  | "none-shortcuts"
   | "key"
   | "setup";
 
@@ -72,6 +73,9 @@ export const VIEW_DEFS = [
   { name: "watch-dialog", group: "none", core: false },
   { name: "alerts-empty", group: "none", core: false },
   { name: "alerts", group: "none-alerts", core: false },
+  // Home shortcuts: one of each kind plus a deleted lens.
+  { name: "home-shortcuts", group: "none-shortcuts", core: false },
+  { name: "settings-shortcuts", group: "none-shortcuts", core: false },
 
   // Private profile / key mode views.
   { name: "sign-in", group: "key", core: false },

@@ -713,7 +713,7 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Tabs opened before newer prefs existed, or unrelated settings saves, omit
-	// tagLists / articlePaywallCheck: preserve stored values atomically in the
+	// tagLists / articlePaywallCheck / shortcuts: preserve stored values atomically in the
 	// store write transaction so concurrent cross-device opt-outs are never lost.
 	var fields map[string]json.RawMessage
 	json.Unmarshal(raw, &fields)
@@ -722,6 +722,15 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 	if hasPaywallCheck && !validArticlePaywallCheck(p.ArticlePaywallCheck) {
 		writeError(w, http.StatusBadRequest, "invalid_prefs", "invalid article paywall check setting")
 		return
+	}
+	_, hasShortcuts := fields["shortcuts"]
+	if hasShortcuts {
+		shortcuts, problem := cleanShortcuts(p.Shortcuts)
+		if problem != "" {
+			writeError(w, http.StatusBadRequest, "invalid_prefs", problem)
+			return
+		}
+		p.Shortcuts = shortcuts
 	}
 	if hasTagLists {
 		p.TagLists = knownLists(p.TagLists)
@@ -735,7 +744,7 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	saved, err := s.store.UpdatePrefs(r.Context(), s.userID(r), p, !hasTagLists, !hasPaywallCheck)
+	saved, err := s.store.UpdatePrefs(r.Context(), s.userID(r), p, store.PreservePrefs{TagLists: !hasTagLists, ArticlePaywallCheck: !hasPaywallCheck, Shortcuts: !hasShortcuts})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not save preferences")
 		return

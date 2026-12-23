@@ -274,7 +274,7 @@ test.describe("key-mode history isolation", () => {
       await page.getByRole("button", { name: "Sign out" }).click();
       await page.getByLabel("Account key").fill(keyA);
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await expect(page.getByRole("navigation", { name: "Bang shortcuts" })).toBeVisible();
+      await expect(page.getByRole("navigation", { name: "Shortcuts" })).toBeVisible();
     });
 
     await then("Profile A's prior local history was cleared on sign-out", async () => {

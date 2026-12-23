@@ -31,6 +31,9 @@ export function BangsSection() {
   const onChanged = (data?: Bang[]) => {
     if (data) qc.setQueryData(["bangs", "custom"], data);
     void qc.invalidateQueries({ queryKey: ["bangs", "search"] });
+    // A shortcut to this trigger may have been unavailable until now.
+    void qc.invalidateQueries({ queryKey: ["bangs", "lookup"] });
+    void qc.invalidateQueries({ queryKey: ["bangs", "shortcut"] });
   };
   const add = useProfileMutation({
     mutationFn: putCustomBang,

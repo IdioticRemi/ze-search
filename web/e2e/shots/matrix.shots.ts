@@ -37,6 +37,7 @@ const noneAIViews = viewsInGroup(selectedViews, "none-ai");
 const noneSavedViews = viewsInGroup(selectedViews, "none-saved");
 const noneCompareViews = viewsInGroup(selectedViews, "none-compare");
 const noneAlertsViews = viewsInGroup(selectedViews, "none-alerts");
+const noneShortcutsViews = viewsInGroup(selectedViews, "none-shortcuts");
 const keyViews = viewsInGroup(selectedViews, "key");
 const setupViews = viewsInGroup(selectedViews, "setup");
 
@@ -387,6 +388,63 @@ test.describe("shots: populated site rules", () => {
         await openSettingsSection(page, "domains");
         await expect(page.getByText("example.com")).toBeVisible();
         await capture(page, outDir, "settings-rules-populated", theme, vp.name);
+      }
+    }
+  });
+});
+
+/** One shortcut of each kind, plus a lens that no longer exists. */
+async function seedShortcuts(page: Page) {
+  await page.evaluate(async () => {
+    const send = async (url: string, method: string, body: unknown) => {
+      const r = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) throw new Error(`${method} ${url} failed: ${r.status}`);
+      return (await r.json()) as Record<string, unknown>;
+    };
+    const lens = await send("/api/lenses", "POST", { name: "Rust docs", domains: ["docs.rs"] });
+    const prefs = (await (await fetch("/api/prefs")).json()) as Record<string, unknown>;
+    await send("/api/prefs", "PUT", {
+      ...prefs,
+      shortcuts: [
+        { kind: "bang", label: "Wikipedia", trigger: "w" },
+        { kind: "lens", label: "Rust docs", lensId: lens.id },
+        { kind: "link", label: "Jellyfin", url: "http://nas:8096/" },
+        { kind: "link", label: "Example", url: "https://example.com/" },
+        { kind: "bang", label: "A shortcut with quite a long name", trigger: "gh" },
+        { kind: "lens", label: "Old lens", lensId: 999 },
+      ],
+    });
+  });
+}
+
+test.describe("shots: home shortcuts", () => {
+  test.skip(noneShortcutsViews.length === 0, "no shortcut views selected");
+
+  test("capture home shortcuts", async ({ page }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await page.goto("/");
+    await seedShortcuts(page);
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        for (const view of noneShortcutsViews) {
+          if (view === "home-shortcuts") {
+            await page.goto("/");
+            await expect(page.getByRole("link", { name: "Jellyfin" })).toBeVisible();
+          } else {
+            await openSettingsSection(page, "shortcuts");
+            await expect(page.getByText(/this lens was deleted/)).toBeVisible();
+            await page.locator("#shortcuts").evaluate((el) => el.scrollIntoView());
+          }
+          await capture(page, outDir, view, theme, vp.name);
+        }
       }
     }
   });

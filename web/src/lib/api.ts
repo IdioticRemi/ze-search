@@ -551,9 +551,9 @@ export const markAlertItemsRead = (input: AlertReadInput, keepalive = false) =>
     keepalive,
   });
 
-export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck"> & {
-  articlePaywallCheck?: Prefs["articlePaywallCheck"];
-};
+/** Omitted optional fields keep their stored value. */
+export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck" | "shortcuts"> &
+  Partial<Pick<Prefs, "articlePaywallCheck" | "shortcuts">>;
 
 export const getPrefs = () => request<Prefs>("/api/prefs");
 export const putPrefs = (p: PrefsUpdate, profileHeaderOverride?: string | null) =>
@@ -615,7 +615,11 @@ export const putTabs = (t: TabSettingsInput) =>
 /** Resolves an exact bang trigger (or alias); null when unknown. */
 export async function lookupBang(trigger: string, signal?: AbortSignal): Promise<Bang | null> {
   try {
-    return await request<Bang>(`/api/bangs/lookup?t=${encodeURIComponent(trigger)}`, { signal });
+    // Revalidate: the browser may still hold a bang that was just deleted.
+    return await request<Bang>(`/api/bangs/lookup?t=${encodeURIComponent(trigger)}`, {
+      signal,
+      cache: "no-cache",
+    });
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;

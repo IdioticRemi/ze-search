@@ -70,7 +70,7 @@ func TestPrefsFromOlderVersionsGetDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := s.Prefs(ctx, OwnerID)
-		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || got.HomeArea != nil || got.TagLists == nil || len(got.TagLists) != 0 || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff {
+		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || got.HomeArea != nil || got.TagLists == nil || len(got.TagLists) != 0 || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff || !slices.Equal(got.Shortcuts, DefaultPrefs().Shortcuts) {
 			t.Errorf("prefs = %+v", got)
 		}
 		wantPaywall := api.TagEffectLabel
@@ -246,7 +246,7 @@ func TestUpdatePrefsPreservesOmittedFieldsAtomically(t *testing.T) {
 	stale.Favicons = false
 	stale.TagLists = []string{}
 	stale.ArticlePaywallCheck = api.ArticlePaywallCheckNews
-	saved, err := s.UpdatePrefs(ctx, OwnerID, stale, true, true)
+	saved, err := s.UpdatePrefs(ctx, OwnerID, stale, PreservePrefs{TagLists: true, ArticlePaywallCheck: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,6 +256,25 @@ func TestUpdatePrefsPreservesOmittedFieldsAtomically(t *testing.T) {
 	got, err := s.Prefs(ctx, OwnerID)
 	if err != nil || got.Favicons || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff {
 		t.Fatalf("stored prefs = %+v err=%v", got, err)
+	}
+}
+
+// Decoding over the default list must not leak its fields into stored shortcuts.
+func TestStoredShortcutsDoNotInheritDefaults(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, t.TempDir())
+	defer s.Close()
+	want := []api.Shortcut{
+		{Kind: api.ShortcutKindLink, Label: "NAS", URL: "http://nas/"},
+		{Kind: api.ShortcutKindLens, Label: "Forums", LensID: 2},
+	}
+	p := DefaultPrefs()
+	p.Shortcuts = want
+	if err := s.SetPrefs(ctx, OwnerID, p); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Prefs(ctx, OwnerID); err != nil || !slices.Equal(got.Shortcuts, want) {
+		t.Fatalf("shortcuts = %+v err=%v", got.Shortcuts, err)
 	}
 }
 

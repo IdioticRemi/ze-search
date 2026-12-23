@@ -24,7 +24,7 @@ test("searching from home shows results, Back returns home and Forward restores 
   });
   await then("I am on the home page again", async () => {
     await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByRole("navigation", { name: "Bang shortcuts" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Shortcuts" })).toBeVisible();
   });
   await when("I go Forward", async () => {
     await page.goForward();
@@ -249,7 +249,7 @@ test("a bang becomes a chip I can remove, and the home shortcuts add one", async
   await when("I clear the box and click the GitHub shortcut", async () => {
     await page.getByRole("button", { name: "Clear search" }).click();
     await page
-      .getByRole("navigation", { name: "Bang shortcuts" })
+      .getByRole("navigation", { name: "Shortcuts" })
       .getByRole("button", { name: /GitHub/ })
       .click();
   });
@@ -272,7 +272,7 @@ test("a bang becomes a chip I can remove, and the home shortcuts add one", async
   await when("I remove the chip by clicking it", async () => {
     await page.goto("/");
     await page
-      .getByRole("navigation", { name: "Bang shortcuts" })
+      .getByRole("navigation", { name: "Shortcuts" })
       .getByRole("button", { name: /GitHub/ })
       .click();
     await page.getByRole("button", { name: /Bang active: GitHub/ }).click();

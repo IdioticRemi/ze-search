@@ -10,6 +10,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/search"
+	"github.com/IdioticRemi/ze-search/internal/store"
 )
 
 type fakeBoundedProvider struct {
@@ -90,7 +91,7 @@ func TestBoundedMapsEndpointsAndNearMeReplacement(t *testing.T) {
 	// 4. Viewport replaces "near me" without sending home location or filtering by 50km.
 	prefs, _ := srv.store.Prefs(context.Background(), 1)
 	prefs.HomeArea = &api.HomeArea{Label: "SecretHomeTown", Lat: 40.0, Lon: -74.0, Country: "US", CountryCode: "us"}
-	if _, err := srv.store.UpdatePrefs(context.Background(), 1, prefs, false, false); err != nil {
+	if _, err := srv.store.UpdatePrefs(context.Background(), 1, prefs, store.PreservePrefs{}); err != nil {
 		t.Fatal(err)
 	}
 	rec = httptest.NewRecorder()

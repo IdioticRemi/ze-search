@@ -1032,15 +1032,9 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 		var raw string
 		err := db.QueryRowContext(ctx, `SELECT data FROM prefs WHERE user_id = ?`, OwnerID).Scan(&raw)
 		if err == nil {
-			p := DefaultPrefs()
-			if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			p, err := decodePrefs([]byte(raw), DefaultPrefs())
+			if err != nil {
 				return nil, fmt.Errorf("parse legacy prefs: %w", err)
-			}
-			if p.TagEffects == nil {
-				p.TagEffects = DefaultPrefs().TagEffects
-			}
-			if p.TagLists == nil {
-				p.TagLists = []string{}
 			}
 			snap.hasPrefs = true
 			snap.prefs = p

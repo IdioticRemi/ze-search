@@ -41,6 +41,12 @@ export const DEFAULT_PREFS: Prefs = {
   tagEffects: DEFAULT_TAG_EFFECTS,
   tagLists: [],
   articlePaywallCheck: "off",
+  shortcuts: [
+    { kind: "bang", label: "Wikipedia", trigger: "w" },
+    { kind: "bang", label: "YouTube", trigger: "yt" },
+    { kind: "bang", label: "GitHub", trigger: "gh" },
+    { kind: "bang", label: "Reddit", trigger: "r" },
+  ],
   currencyRates: true,
   placesInWeb: true,
 };
@@ -222,8 +228,9 @@ function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
 
 /**
  * Serialized optimistic preference update with server-confirmed rollback and
- * cross-device opt-out preservation (articlePaywallCheck is only included when
- * explicitly patched, so unrelated saves on another device cannot re-enable checks).
+ * cross-device opt-out preservation (articlePaywallCheck and shortcuts are only
+ * included when explicitly patched, so unrelated saves on another device cannot
+ * re-enable checks or bring back an old list).
  * Each mutation binds its own auth epoch and profile ID synchronously at call time
  * so queued saves from a prior profile can never adopt a new profile's header.
  */
@@ -239,12 +246,9 @@ export function useUpdatePrefs() {
         );
       }
       const st = getPrefsWriteState(qc, epoch);
-      const next = applyPrefsPatch(st.confirmed, patch);
-      if (patch.articlePaywallCheck !== undefined) {
-        return profileId ? putPrefs(next, profileId) : putPrefs(next);
-      }
-      const { articlePaywallCheck: _, ...withoutPaywall } = next;
-      const payload: PrefsUpdate = withoutPaywall;
+      const payload: PrefsUpdate = applyPrefsPatch(st.confirmed, patch);
+      if (patch.articlePaywallCheck === undefined) delete payload.articlePaywallCheck;
+      if (patch.shortcuts === undefined) delete payload.shortcuts;
       return profileId ? putPrefs(payload, profileId) : putPrefs(payload);
     },
     onMutate: async ({ patch, epoch, key }: BoundPrefsPatch) => {
@@ -275,10 +279,12 @@ export function useUpdatePrefs() {
             saved.articlePaywallCheck ??
             patch.articlePaywallCheck ??
             st.confirmed.articlePaywallCheck,
+          shortcuts: saved.shortcuts ?? patch.shortcuts ?? st.confirmed.shortcuts,
         };
       }
       showPendingPrefs(qc, st);
-      if (saved) invalidateResults(qc);
+      // Shortcuts are the only preference that can't change results.
+      if (saved && Object.keys(patch).some((k) => k !== "shortcuts")) invalidateResults(qc);
     },
   });
   return {

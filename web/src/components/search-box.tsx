@@ -14,13 +14,7 @@ import {
   type Ref,
 } from "react";
 import type { Bang } from "../gen/api";
-import {
-  boundSearchURL,
-  fetchSuggestions,
-  lookupBang,
-  searchBangs,
-  searchQueryString,
-} from "../lib/api";
+import { boundSearchURL, fetchSuggestions, searchBangs, searchQueryString } from "../lib/api";
 import { hasBang } from "../lib/format";
 import {
   clearSearchHistory,
@@ -35,6 +29,7 @@ import {
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
 import { convert } from "../lib/instant/currency";
 import { prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
+import { bangLookupQuery } from "../lib/shortcuts";
 import { hasOpenModal } from "../lib/overlays";
 import { Favicon } from "./favicon";
 
@@ -52,6 +47,8 @@ type Props = {
   /** Vertical kept when searching again (e.g. from the images tab). */
   type?: VerticalId;
   lens?: string;
+  /** Names the lens in the field when nothing else on the page does. */
+  lensName?: string;
   /** Strict per-device owner for local search history; null/omitted keeps history disabled. */
   historyOwner?: HistoryOwner | null;
   /** Suppresses upstream /suggest calls (e.g. Compare mode before explicit Run). */
@@ -92,6 +89,7 @@ export function SearchBox({
   autoFocus,
   type,
   lens,
+  lensName,
   historyOwner = null,
   disableSuggest = false,
   ref,
@@ -287,12 +285,7 @@ export function SearchBox({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const resolveBang = (trigger: string) =>
-    qc.fetchQuery({
-      queryKey: ["bangs", "lookup", trigger.toLowerCase()],
-      queryFn: ({ signal }) => lookupBang(trigger, signal),
-      staleTime: 10 * 60_000,
-    });
+  const resolveBang = (trigger: string) => qc.fetchQuery(bangLookupQuery(trigger));
 
   function activateChip(bang: Bang, rest: string) {
     setChip(bang);
@@ -487,7 +480,8 @@ export function SearchBox({
 
   const lg = size === "lg";
   const showList = open && (options.length > 0 || instant !== null || historyError !== null);
-  const placeholder = chip ? `Search ${chip.name}` : lg ? "Search the web" : "Search";
+  const target = chip ? `Search ${chip.name}` : lensName ? `Search in ${lensName}` : null;
+  const placeholder = target ?? (lg ? "Search the web" : "Search");
 
   return (
     <form
@@ -545,7 +539,7 @@ export function SearchBox({
           name="q"
           rows={1}
           role="combobox"
-          aria-label={chip ? `Search ${chip.name}` : "Search"}
+          aria-label={target ?? "Search"}
           aria-keyshortcuts="/"
           aria-expanded={showList && options.length > 0}
           aria-controls={listId}

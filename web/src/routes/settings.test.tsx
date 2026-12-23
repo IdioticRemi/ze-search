@@ -1136,3 +1136,23 @@ test("results language shares the expected option order and preserves legacy sav
   );
   expect(langTrigger().textContent).toContain("nl-BE");
 });
+
+test("only shortcut edits send the shortcut list, and they keep cached results", async () => {
+  qc.setQueryData(["bangs", "lookup", "w"], null);
+  qc.setQueryData(["search", "kept"], {});
+  await render();
+  const section = container.querySelector("#shortcuts")!;
+  expect(section.textContent).toContain("Unavailable: this bang was deleted");
+  await act(async () =>
+    section.querySelector<HTMLButtonElement>('button[aria-label="Remove Wikipedia"]')!.click(),
+  );
+  const sent = vi.mocked(putPrefs).mock.lastCall![0];
+  expect(sent.shortcuts?.map((s) => s.label)).toEqual(["YouTube", "GitHub", "Reddit"]);
+  expect(sent).not.toHaveProperty("articlePaywallCheck");
+  expect(qc.getQueryState(["search", "kept"])?.isInvalidated).toBe(false);
+
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Show site icons"]')!.click(),
+  );
+  expect(vi.mocked(putPrefs).mock.lastCall![0]).not.toHaveProperty("shortcuts");
+});

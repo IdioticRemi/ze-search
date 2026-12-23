@@ -376,6 +376,30 @@ export interface Prefs {
    * ("off", "news", or "web_and_news"). Off by default.
    */
   articlePaywallCheck: ArticlePaywallCheck;
+  /**
+   * Shortcuts are shown under the home page search box, in order. An empty
+   * list hides the row.
+   */
+  shortcuts: Shortcut[];
+}
+export type ShortcutKind = string;
+export const ShortcutKindBang: ShortcutKind = "bang";
+export const ShortcutKindLens: ShortcutKind = "lens";
+export const ShortcutKindLink: ShortcutKind = "link";
+/**
+ * Shortcut is one home page shortcut. Only the field its kind uses is set. A
+ * bang or lens may since have been deleted; clients then hide the shortcut.
+ */
+export interface Shortcut {
+  kind: ShortcutKind;
+  label: string;
+  trigger?: string;
+  lensId?: number /* int64 */;
+  /**
+   * URL is opened by the browser and never fetched by the server, so private
+   * and plain-http addresses are allowed.
+   */
+  url?: string;
 }
 /**
  * ArticlePaywallCheck controls which verticals run opt-in per-article paywall checks.
