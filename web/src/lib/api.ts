@@ -55,6 +55,7 @@ import type {
   VerticalsResponse,
   Watch,
   WatchInput,
+  Weather,
 } from "../gen/api";
 
 export class ApiError extends Error {
@@ -569,7 +570,7 @@ export const peekPage = (url: string, signature: string, signal: AbortSignal) =>
   });
 
 /** Omitted optional fields keep their stored value. */
-type OptionalPrefs = "articlePaywallCheck" | "peek" | "shortcuts" | "frontends";
+type OptionalPrefs = "articlePaywallCheck" | "peek" | "shortcuts" | "frontends" | "weather";
 export type PrefsUpdate = Omit<Prefs, OptionalPrefs> & Partial<Pick<Prefs, OptionalPrefs>>;
 
 /** Result links wait for the preferences, so a stalled request must fail. */
@@ -598,6 +599,9 @@ export const lookupJapanese = (text: string, signal?: AbortSignal) =>
 
 /** ECB reference rates, downloaded by the server; 404 rates_disabled when turned off. */
 export const getRates = (signal?: AbortSignal) => request<Rates>("/api/rates", { signal });
+
+/** The home area's forecast; 404 weather_disabled or home_area_required without one. */
+export const getWeather = (signal?: AbortSignal) => request<Weather>("/api/weather", { signal });
 
 export const listDomainRules = () => request<DomainRule[]>("/api/domain-rules");
 export const createDomainRule = (r: DomainRuleInput) =>

@@ -447,6 +447,11 @@ export interface Prefs {
   placesInWeb: boolean;
   homeArea?: HomeArea;
   /**
+   * Weather allows sending the rounded home area to Open-Meteo on demand. Off
+   * by default.
+   */
+  weather: boolean;
+  /**
    * CurrencyRates controls on-demand ECB downloads.
    */
   currencyRates: boolean;
@@ -842,7 +847,8 @@ export interface DefinitionSense {
 }
 /**
  * HomeArea is the owner's reference place for near-me searches and distances.
- * Coordinates stay on the server and in the browser.
+ * Coordinates stay on the server and in the browser, except that Prefs.Weather
+ * lets the server send them to Open-Meteo, rounded to 0.1 degrees.
  */
 export interface HomeArea {
   label: string;
@@ -850,6 +856,61 @@ export interface HomeArea {
   lon: number /* float64 */;
   countryCode?: string;
   country?: string;
+}
+/**
+ * Weather is the forecast for the home area. Times are Unix seconds, to be
+ * shown in TimeZone. Codes are WMO weather interpretation codes.
+ */
+export interface Weather {
+  area: string;
+  timeZone: string;
+  /**
+   * Imperial means Fahrenheit and inches, instead of Celsius and millimetres.
+   */
+  imperial: boolean;
+  /**
+   * Now is the server's clock. The forecast itself may be 30 minutes old.
+   */
+  now: number /* int64 */;
+  current: WeatherCurrent;
+  hours: WeatherHour[];
+  /**
+   * Days start today, or yesterday if midnight passed since the forecast.
+   */
+  days: WeatherDay[];
+}
+export interface WeatherCurrent {
+  time: number /* int64 */;
+  temperature: number /* float64 */;
+  code: number /* int */;
+  isDay: boolean;
+}
+export interface WeatherHour {
+  time: number /* int64 */;
+  temperature: number /* float64 */;
+  code: number /* int */;
+  isDay: boolean;
+  /**
+   * RainChance is the probability of any precipitation, in percent.
+   */
+  rainChance?: number /* int */;
+}
+export interface WeatherDay {
+  /**
+   * Time is about midnight. Across a daylight-saving change it is an hour
+   * off, so tell the date from noon, 12 hours later.
+   */
+  time: number /* int64 */;
+  code: number /* int */;
+  high: number /* float64 */;
+  low: number /* float64 */;
+  rainChance?: number /* int */;
+  precipitation: number /* float64 */;
+  /**
+   * Sunrise and Sunset are left out when the sun stays up or down all day.
+   */
+  sunrise?: number /* int64 */;
+  sunset?: number /* int64 */;
 }
 export type DomainAction = string;
 export const DomainActionBlock: DomainAction = "block";

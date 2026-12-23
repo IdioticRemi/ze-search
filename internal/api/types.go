@@ -226,6 +226,9 @@ type Prefs struct {
 	AIOnQuestion bool      `json:"aiOnQuestion"`
 	PlacesInWeb  bool      `json:"placesInWeb"`
 	HomeArea     *HomeArea `json:"homeArea,omitempty"`
+	// Weather allows sending the rounded home area to Open-Meteo on demand. Off
+	// by default.
+	Weather bool `json:"weather"`
 	// CurrencyRates controls on-demand ECB downloads.
 	CurrencyRates bool                    `json:"currencyRates"`
 	TagEffects    map[DomainTag]TagEffect `json:"tagEffects"`
@@ -577,13 +580,59 @@ type DefinitionSense struct {
 }
 
 // HomeArea is the owner's reference place for near-me searches and distances.
-// Coordinates stay on the server and in the browser.
+// Coordinates stay on the server and in the browser, except that Prefs.Weather
+// lets the server send them to Open-Meteo, rounded to 0.1 degrees.
 type HomeArea struct {
 	Label       string  `json:"label"`
 	Lat         float64 `json:"lat"`
 	Lon         float64 `json:"lon"`
 	CountryCode string  `json:"countryCode,omitempty"`
 	Country     string  `json:"country,omitempty"`
+}
+
+// Weather is the forecast for the home area. Times are Unix seconds, to be
+// shown in TimeZone. Codes are WMO weather interpretation codes.
+type Weather struct {
+	Area     string `json:"area"`
+	TimeZone string `json:"timeZone"`
+	// Imperial means Fahrenheit and inches, instead of Celsius and millimetres.
+	Imperial bool `json:"imperial"`
+	// Now is the server's clock. The forecast itself may be 30 minutes old.
+	Now     int64          `json:"now"`
+	Current WeatherCurrent `json:"current"`
+	Hours   []WeatherHour  `json:"hours"`
+	// Days start today, or yesterday if midnight passed since the forecast.
+	Days []WeatherDay `json:"days"`
+}
+
+type WeatherCurrent struct {
+	Time        int64   `json:"time"`
+	Temperature float64 `json:"temperature"`
+	Code        int     `json:"code"`
+	IsDay       bool    `json:"isDay"`
+}
+
+type WeatherHour struct {
+	Time        int64   `json:"time"`
+	Temperature float64 `json:"temperature"`
+	Code        int     `json:"code"`
+	IsDay       bool    `json:"isDay"`
+	// RainChance is the probability of any precipitation, in percent.
+	RainChance *int `json:"rainChance,omitempty"`
+}
+
+type WeatherDay struct {
+	// Time is about midnight. Across a daylight-saving change it is an hour
+	// off, so tell the date from noon, 12 hours later.
+	Time          int64   `json:"time"`
+	Code          int     `json:"code"`
+	High          float64 `json:"high"`
+	Low           float64 `json:"low"`
+	RainChance    *int    `json:"rainChance,omitempty"`
+	Precipitation float64 `json:"precipitation"`
+	// Sunrise and Sunset are left out when the sun stays up or down all day.
+	Sunrise int64 `json:"sunrise,omitempty"`
+	Sunset  int64 `json:"sunset,omitempty"`
 }
 
 type DomainAction string

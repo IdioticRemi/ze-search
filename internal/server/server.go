@@ -33,6 +33,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 	"github.com/IdioticRemi/ze-search/internal/store"
 	"github.com/IdioticRemi/ze-search/internal/tiles"
+	"github.com/IdioticRemi/ze-search/internal/weather"
 )
 
 type Server struct {
@@ -47,6 +48,7 @@ type Server struct {
 	images      *imgproxy.Service
 	tiles       *tiles.Service
 	rates       *rates.Service
+	weather     *weather.Service
 	pages       *pages.Reader
 	peek        *pages.Peeker
 	paywalls    *paywall.Service
@@ -65,7 +67,7 @@ func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Servi
 	if err != nil {
 		return nil, fmt.Errorf("load bangs: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, box: box, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, tiles: tiles.NewService(), rates: rs, pages: pg, peek: pages.NewDefaultPeeker(), paywalls: pw, authLimiter: newAuthRateLimiter()}
+	s := &Server{cfg: cfg, store: st, box: box, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, tiles: tiles.NewService(), weather: weather.NewService(), rates: rs, pages: pg, peek: pages.NewDefaultPeeker(), paywalls: pw, authLimiter: newAuthRateLimiter()}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use `vp run dev`")
@@ -132,6 +134,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 	mux.HandleFunc("POST /api/peek", s.requireProfile(s.handlePeek))
 	mux.HandleFunc("GET /api/verticals", s.requireProfile(s.handleVerticals))
 	mux.HandleFunc("GET /api/rates", s.requireProfile(s.handleRates))
+	mux.HandleFunc("GET /api/weather", s.requireProfile(s.handleWeather))
 	mux.HandleFunc("POST /api/define", s.requireProfile(s.handleDefine))
 	mux.HandleFunc("GET /api/tiles/{z}/{x}/{y}", s.requireProfile(s.handleTile))
 	mux.HandleFunc("GET /api/prefs", s.requireProfile(s.handleGetPrefs))

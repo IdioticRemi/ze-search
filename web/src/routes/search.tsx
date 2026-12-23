@@ -65,6 +65,7 @@ import {
 import { SavedMatchesCard } from "../components/saved-matches";
 import { DefinitionCard, NoDefinition } from "../components/definition-card";
 import { JapaneseCard } from "../components/japanese-card";
+import { WeatherCard, WeatherNote, WeatherSkeleton } from "../components/weather-card";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
@@ -73,6 +74,7 @@ import {
   definitionCandidate,
   deviceContext,
   instantAnswer,
+  weatherCandidate,
 } from "../lib/instant";
 import { japaneseQuery, mayAskForJapanese } from "../lib/japanese";
 import {
@@ -94,6 +96,7 @@ import {
   searchQuery,
   usePrefs,
   videoSearchQuery,
+  weatherForecastQuery,
 } from "../lib/queries";
 import { searchRoute } from "../router";
 import { useSavedMatches } from "../lib/saved";
@@ -464,7 +467,9 @@ function AuthenticatedSearchPage({
     const ctx = deviceContext();
     const answer = instantAnswer(q, ctx);
     const currency = answer ? null : currencyCandidate(q);
-    return { ctx, answer, currency, define: answer || currency ? null : definitionCandidate(q) };
+    const weather = answer || currency ? null : weatherCandidate(q);
+    const define = answer || currency || weather ? null : definitionCandidate(q);
+    return { ctx, answer, currency, weather, define };
   }, [q, web, page, lens, compare]);
   const instant = local?.answer ?? null;
   // Rates are only requested for a currency query, and never with the setting off.
@@ -473,10 +478,18 @@ function AuthenticatedSearchPage({
   const ratesQ = useQuery({ ...ratesQuery, enabled: !!currency && currencyOn === true });
   const defineWord = local?.define ?? null;
   const definitionQ = useQuery({ ...definitionQuery(defineWord ?? ""), enabled: !!defineWord });
+  // Off by default. The forecast is only requested for a weather query, with a home area.
+  const weather = prefsQ.data?.weather ? (local?.weather ?? null) : null;
+  const weatherQ = useQuery({
+    ...weatherForecastQuery,
+    enabled: !!weather && !!prefsQ.data?.homeArea,
+  });
+  const weatherCode = weatherQ.error instanceof ApiError ? weatherQ.error.code : undefined;
   // The server decides whether q asks for a Japanese word.
   const japaneseQ = useQuery({
     ...japaneseQuery(q),
-    enabled: !!local && mayAskForJapanese(q),
+    // "meteo" could be romaji too, and one card is enough.
+    enabled: !!local && !weather && mayAskForJapanese(q),
   });
   const isLocal =
     !lens && web && !page && !compare && !showAI && params.ai !== "1" && localIntent(q);
@@ -1092,7 +1105,27 @@ function AuthenticatedSearchPage({
                       </div>
                     )}
 
-                  {!!local && !!japaneseQ.data?.entries.length && (
+                  {/* Turned off on another device: no card, like here. */}
+                  {weather && local && weatherCode !== "weather_disabled" && (
+                    <div className="mb-6">
+                      {!prefsQ.data?.homeArea || weatherCode === "home_area_required" ? (
+                        <WeatherNote reason="home" />
+                      ) : weatherQ.isError ? (
+                        <WeatherNote reason="unavailable" />
+                      ) : weatherQ.data ? (
+                        <WeatherCard
+                          forecast={weatherQ.data}
+                          when={weather}
+                          locale={local.ctx.locale}
+                          deviceZone={local.ctx.timeZone}
+                        />
+                      ) : (
+                        <WeatherSkeleton />
+                      )}
+                    </div>
+                  )}
+
+                  {!!local && !weather && !!japaneseQ.data?.entries.length && (
                     <div className="mb-6">
                       <JapaneseCard key={q} entries={japaneseQ.data.entries} />
                     </div>

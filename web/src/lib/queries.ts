@@ -20,6 +20,7 @@ import {
   getPrefs,
   getDefinition,
   getRates,
+  getWeather,
   listLenses,
   putPrefs,
   type PrefsUpdate,
@@ -43,6 +44,7 @@ export const DEFAULT_PREFS: Prefs = {
   tagLists: [],
   articlePaywallCheck: "off",
   peek: true,
+  weather: false,
   shortcuts: [
     { kind: "bang", label: "Wikipedia", trigger: "w" },
     { kind: "bang", label: "YouTube", trigger: "yt" },
@@ -199,7 +201,7 @@ function applyPrefsPatch(base: Prefs, patch: PrefsPatch): Prefs {
 }
 
 /** The only preferences that can't change results. */
-const RESULT_NEUTRAL = new Set(["shortcuts", "peek", "frontends"]);
+const RESULT_NEUTRAL = new Set(["shortcuts", "peek", "frontends", "weather"]);
 
 type BoundPrefsPatch = {
   patch: PrefsPatch;
@@ -234,8 +236,8 @@ function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
 
 /**
  * Serialized optimistic preference update with server-confirmed rollback and
- * cross-device opt-out preservation (articlePaywallCheck, peek, shortcuts and
- * frontends are only included when explicitly patched, so unrelated saves on another device
+ * cross-device opt-out preservation (articlePaywallCheck, peek, shortcuts,
+ * frontends and weather are only included when explicitly patched, so unrelated saves on another device
  * cannot re-enable them or bring back an old list).
  * Each mutation binds its own auth epoch and profile ID synchronously at call time
  * so queued saves from a prior profile can never adopt a new profile's header.
@@ -255,6 +257,7 @@ export function useUpdatePrefs() {
       const payload: PrefsUpdate = applyPrefsPatch(st.confirmed, patch);
       if (patch.articlePaywallCheck === undefined) delete payload.articlePaywallCheck;
       if (patch.peek === undefined) delete payload.peek;
+      if (patch.weather === undefined) delete payload.weather;
       if (patch.shortcuts === undefined) delete payload.shortcuts;
       if (patch.frontends === undefined) delete payload.frontends;
       return profileId ? putPrefs(payload, profileId) : putPrefs(payload);
@@ -291,6 +294,10 @@ export function useUpdatePrefs() {
         };
       }
       showPendingPrefs(qc, st);
+      // A forecast for the previous home area must not outlive it.
+      if ("homeArea" in patch || "weather" in patch) {
+        qc.removeQueries({ queryKey: weatherForecastQuery.queryKey });
+      }
       if (saved && Object.keys(patch).some((k) => !RESULT_NEUTRAL.has(k))) {
         invalidateResults(qc);
       }
@@ -317,6 +324,18 @@ export const ratesQuery = queryOptions({
   queryFn: ({ signal }) => getRates(signal),
   staleTime: 60 * 60_000,
   retry: false,
+});
+
+/**
+ * Only requested for a weather query with the setting on; never retried. The
+ * server caches forecasts and knows the time, so each search asks it again.
+ */
+export const weatherForecastQuery = queryOptions({
+  queryKey: ["weather"],
+  queryFn: ({ signal }) => getWeather(signal),
+  staleTime: 0,
+  retry: false,
+  refetchOnReconnect: false,
 });
 
 /** The bundled dictionary never changes while the server runs. Failures aren't kept. */
