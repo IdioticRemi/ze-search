@@ -44,6 +44,8 @@ export const VIEW_DEFS = [
   { name: "empty-videos", group: "none", core: false },
   { name: "empty-maps", group: "none", core: false },
   { name: "down", group: "none", core: false },
+  { name: "peek", group: "none", core: false },
+  { name: "peek-failed", group: "none", core: false },
   { name: "not-found", group: "none", core: false },
 
   // Settings sections (empty / default state).

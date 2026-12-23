@@ -539,6 +539,12 @@ function SearchSection() {
         checked={prefs.currencyRates}
         onChange={(v) => update({ currencyRates: v })}
       />
+      <Switch
+        label="Peek at results"
+        description="Adds a button (and the p key) that shows a Web or News result's text without opening the site. Only when you press it, your server downloads that page. The site sees your server's IP address, not your cookies or browser."
+        checked={prefs.peek}
+        onChange={(v) => update({ peek: v })}
+      />
       <HomeAreaSetting
         home={prefs.homeArea}
         save={(homeArea) => update({ homeArea })}

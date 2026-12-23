@@ -35,6 +35,15 @@ Understand what remains outside server-side storage encryption:
 - Browser search-engine sync, browser extensions, a compromised device, and copies of a private setup link are outside the server's control.
 - ze-search keeps its no-query-history policy: search terms are never logged, and the server never persists searches you run (opt-in Search history stays in the browser). The only server-stored queries are watches a user explicitly created from a results page (encrypted as above, deleted with the watch or the profile); they are never inferred from searches.
 
+#### Pages your server downloads for Peek
+
+**Peek** (Settings → Search → **Peek at results**) shows a Web or News result's text without opening the site. It is on by default in `ZE_AUTH=none` mode and off by default for every profile in `ZE_AUTH=key` mode.
+
+- One press makes one `GET` from your server to that result's site (`https` on port 443, public addresses only, at most 2 redirects, 1.5 MiB and 4 seconds). Nothing is downloaded on hover, focus or `j`/`k`, and nothing is retried automatically. The site sees the server's IP address and the ze-search user agent, never the visitor's cookies or browser.
+- The server only accepts addresses it signed for the same profile when it returned search results, so Peek can't be used as an open proxy. The signing key is regenerated on restart; result pages left open across a restart need a reload before peeking.
+- Each profile reads one page at a time, and the server reads at most two at once.
+- Page text is cached in memory for up to 30 minutes, separately per profile. Addresses and page text are never written to SQLite or logs.
+
 #### What remains visible in SQLite metadata
 
 Only operational metadata needed to run the database stays unencrypted:
@@ -304,7 +313,7 @@ docker compose exec -T ze-search /ze-search accounts invite
 Send the printed `https://search.example.com/invite#t=<token>` link to the new user. When they confirm **Create private profile**:
 
 - They receive their own 43-character permanent account key and non-secret Profile ID.
-- Their profile starts with **neutral defaults**: no inherited home area, bangs, lenses, rules, tags, or reputation lists, and optional outbound features (autocomplete suggestions, automatic AI answers, local places, ECB currency rates, article paywall checks) start **off** until they turn them on after reading the privacy note in Settings.
+- Their profile starts with **neutral defaults**: no inherited home area, bangs, lenses, rules, tags, or reputation lists, and optional outbound features (autocomplete suggestions, automatic AI answers, local places, ECB currency rates, article paywall checks, Peek) start **off** until they turn them on after reading the privacy note in Settings.
 - To sign in on a second device, paste the account key at `https://search.example.com/` or open the personal setup link `https://search.example.com/access#k=<account-key>`.
 
 ### Personal Settings (`/settings`) vs Installation Management (`/manage`)

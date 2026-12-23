@@ -1,5 +1,13 @@
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, RotateCw } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  BookOpenText,
+  Check,
+  Copy,
+  RotateCw,
+} from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { Answer, Degraded, Infobox, Rates, Result } from "../gen/api";
 import { MetadataDetail, ResultMetadata } from "./result-metadata";
@@ -19,6 +27,8 @@ export function ResultItem({
   newTab,
   news = false,
   restricted = false,
+  peeked = false,
+  onPeek,
 }: {
   result: Result;
   query: string;
@@ -26,6 +36,9 @@ export function ResultItem({
   newTab: boolean;
   news?: boolean;
   restricted?: boolean;
+  /** This result is open in Peek. */
+  peeked?: boolean;
+  onPeek?: (result: Result) => void;
 }) {
   const [showSources, setShowSources] = useState(false);
   const sourcesId = useId();
@@ -38,7 +51,9 @@ export function ResultItem({
   return (
     <article
       data-result
+      data-peeked={peeked || undefined}
       className={[
+        peeked ? "bg-hover" : "",
         "group/result relative -mx-3 rounded-xl px-3 py-2.5 transition-colors",
         "max-sm:pt-3.5 max-sm:pb-1.5 pointer-coarse:pt-3.5 pointer-coarse:pb-1.5",
         "hover:bg-hover has-[[data-result-link]:focus-visible]:bg-hover",
@@ -76,6 +91,19 @@ export function ResultItem({
                     controls={sourcesId}
                     onToggle={() => setShowSources((v) => !v)}
                   />
+                )}
+                {onPeek && (
+                  <button
+                    type="button"
+                    data-peek
+                    aria-expanded={peeked}
+                    aria-label={`Peek at ${result.title}`}
+                    title="Peek (p)"
+                    onClick={() => onPeek(result)}
+                    className={`relative z-10 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-raised max-sm:size-11 pointer-coarse:size-11 ${peeked ? "text-link" : "text-muted hover:text-fg"}`}
+                  >
+                    <BookOpenText aria-hidden className="size-4" />
+                  </button>
                 )}
                 <SaveToggle result={result} kind={news ? "news" : "web"} />
               </>

@@ -444,6 +444,9 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 	if s.paywalls != nil && (in.vertical == provider.VerticalWeb || in.vertical == provider.VerticalNews) {
 		resp = s.paywalls.AttachHandlesScoped(s.userID(r), scope, in.vertical, resp, policy)
 	}
+	if in.vertical == provider.VerticalWeb || in.vertical == provider.VerticalNews {
+		resp = s.peek.Sign(scope, resp)
+	}
 	if scope != "" {
 		w.Header().Set(profileHeaderName, scope)
 	}
@@ -713,12 +716,13 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Tabs opened before newer prefs existed, or unrelated settings saves, omit
-	// tagLists / articlePaywallCheck / shortcuts: preserve stored values atomically in the
+	// tagLists / articlePaywallCheck / shortcuts / peek: preserve stored values atomically in the
 	// store write transaction so concurrent cross-device opt-outs are never lost.
 	var fields map[string]json.RawMessage
 	json.Unmarshal(raw, &fields)
 	_, hasTagLists := fields["tagLists"]
 	_, hasPaywallCheck := fields["articlePaywallCheck"]
+	_, hasPeek := fields["peek"]
 	if hasPaywallCheck && !validArticlePaywallCheck(p.ArticlePaywallCheck) {
 		writeError(w, http.StatusBadRequest, "invalid_prefs", "invalid article paywall check setting")
 		return
@@ -744,7 +748,7 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	saved, err := s.store.UpdatePrefs(r.Context(), s.userID(r), p, store.PreservePrefs{TagLists: !hasTagLists, ArticlePaywallCheck: !hasPaywallCheck, Shortcuts: !hasShortcuts})
+	saved, err := s.store.UpdatePrefs(r.Context(), s.userID(r), p, store.PreservePrefs{TagLists: !hasTagLists, ArticlePaywallCheck: !hasPaywallCheck, Shortcuts: !hasShortcuts, Peek: !hasPeek})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not save preferences")
 		return

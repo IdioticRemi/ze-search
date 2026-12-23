@@ -245,6 +245,19 @@ async function captureNoneView(page: Page, view: ViewName) {
       await page.goto("/search?q=zz-down");
       await expect(page.getByRole("button", { name: /Try again/i })).toBeVisible();
       break;
+    case "peek":
+    case "peek-failed": {
+      const failed = view === "peek-failed";
+      await page.goto("/search?q=zz-peek");
+      const title = failed ? "Members' tide forum" : "How tides work";
+      await page.getByRole("button", { name: `Peek at ${title}` }).click();
+      await expect(
+        failed
+          ? page.getByRole("alert").getByText("Can't show this page")
+          : page.getByRole("heading", { name: "Spring and neap" }),
+      ).toBeVisible();
+      break;
+    }
     case "not-found":
       await page.goto("/does-not-exist");
       await expect(page.getByRole("heading", { name: "This page doesn't exist" })).toBeVisible();

@@ -123,6 +123,9 @@ type Result struct {
 	// for eligible Web/News rows when per-article paywall checking is enabled.
 	// Never stored in the shared search cache.
 	PaywallCheck string `json:"paywallCheck,omitempty"`
+	// Peek signs URL for POST /api/peek: only addresses the search handler
+	// issued to this profile can be read. Never stored in the shared cache.
+	Peek string `json:"peek,omitempty"`
 	// Image is set when Kind is "image".
 	Image *ImageInfo `json:"image,omitempty"`
 	Place *PlaceInfo `json:"place,omitempty"`
@@ -232,6 +235,8 @@ type Prefs struct {
 	// ArticlePaywallCheck controls opt-in per-article paywall metadata checks
 	// ("off", "news", or "web_and_news"). Off by default.
 	ArticlePaywallCheck ArticlePaywallCheck `json:"articlePaywallCheck"`
+	// Peek allows reading a result's text through the server on request.
+	Peek bool `json:"peek"`
 	// Shortcuts are shown under the home page search box, in order. An empty
 	// list hides the row.
 	Shortcuts []Shortcut `json:"shortcuts"`
@@ -274,6 +279,51 @@ type PaywallChecksRequest struct {
 // PaywallChecksResponse lists submitted handles whose articles declare restricted access.
 type PaywallChecksResponse struct {
 	Restricted []string `json:"restricted"`
+}
+
+// PeekRequest is the body of POST /api/peek: a result's url and peek values.
+// A POST keeps the address out of request URLs, and so out of proxy logs.
+type PeekRequest struct {
+	URL       string `json:"url"`
+	Signature string `json:"signature"`
+}
+
+// PeekArticle is the readable text of a page, never HTML.
+type PeekArticle struct {
+	// Host the text came from, after redirects.
+	Host string `json:"host"`
+	// Published is the date the page declares, if any.
+	Published *time.Time  `json:"published,omitempty"`
+	Blocks    []PeekBlock `json:"blocks"`
+	// Truncated: the page has more text than is shown.
+	Truncated bool `json:"truncated"`
+}
+
+type PeekBlockKind string
+
+const (
+	PeekHeading   PeekBlockKind = "heading"
+	PeekParagraph PeekBlockKind = "paragraph"
+	PeekItem      PeekBlockKind = "item"
+	PeekQuote     PeekBlockKind = "quote"
+	PeekCode      PeekBlockKind = "code"
+)
+
+// PeekBlock is one block of an article, in page order. Text may contain line
+// breaks; in code blocks all whitespace is significant.
+type PeekBlock struct {
+	Kind PeekBlockKind `json:"kind"`
+	// Level is a heading's level (1-6) or a list item's nesting depth (from 1).
+	Level int `json:"level,omitempty"`
+	// Number is set for items of numbered lists.
+	Number int        `json:"number,omitempty"`
+	Spans  []PeekSpan `json:"spans"`
+}
+
+// PeekSpan is a run of text; Href is an absolute http(s) URL when it is a link.
+type PeekSpan struct {
+	Text string `json:"text"`
+	Href string `json:"href,omitempty"`
 }
 
 type DomainTag string

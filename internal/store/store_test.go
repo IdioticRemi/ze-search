@@ -70,7 +70,7 @@ func TestPrefsFromOlderVersionsGetDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := s.Prefs(ctx, OwnerID)
-		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || got.HomeArea != nil || got.TagLists == nil || len(got.TagLists) != 0 || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff || !slices.Equal(got.Shortcuts, DefaultPrefs().Shortcuts) {
+		if got.SafeSearch != 1 || !got.Favicons || !got.Suggestions || got.Language != "auto" || !got.CurrencyRates || !got.PlacesInWeb || !got.Peek || got.HomeArea != nil || got.TagLists == nil || len(got.TagLists) != 0 || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff || !slices.Equal(got.Shortcuts, DefaultPrefs().Shortcuts) {
 			t.Errorf("prefs = %+v", got)
 		}
 		wantPaywall := api.TagEffectLabel
@@ -238,6 +238,7 @@ func TestUpdatePrefsPreservesOmittedFieldsAtomically(t *testing.T) {
 	initial := DefaultPrefs()
 	initial.TagLists = []string{"bpc-paywalls"}
 	initial.ArticlePaywallCheck = api.ArticlePaywallCheckOff
+	initial.Peek = false
 	if err := s.SetPrefs(ctx, OwnerID, initial); err != nil {
 		t.Fatal(err)
 	}
@@ -246,15 +247,15 @@ func TestUpdatePrefsPreservesOmittedFieldsAtomically(t *testing.T) {
 	stale.Favicons = false
 	stale.TagLists = []string{}
 	stale.ArticlePaywallCheck = api.ArticlePaywallCheckNews
-	saved, err := s.UpdatePrefs(ctx, OwnerID, stale, PreservePrefs{TagLists: true, ArticlePaywallCheck: true})
+	saved, err := s.UpdatePrefs(ctx, OwnerID, stale, PreservePrefs{TagLists: true, ArticlePaywallCheck: true, Peek: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Favicons || saved.ArticlePaywallCheck != api.ArticlePaywallCheckOff || !slices.Equal(saved.TagLists, []string{"bpc-paywalls"}) {
-		t.Fatalf("saved = %+v, want preserved tagLists and off paywall check", saved)
+	if saved.Favicons || saved.Peek || saved.ArticlePaywallCheck != api.ArticlePaywallCheckOff || !slices.Equal(saved.TagLists, []string{"bpc-paywalls"}) {
+		t.Fatalf("saved = %+v, want preserved tagLists, off paywall check and off peek", saved)
 	}
 	got, err := s.Prefs(ctx, OwnerID)
-	if err != nil || got.Favicons || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff {
+	if err != nil || got.Favicons || got.Peek || got.ArticlePaywallCheck != api.ArticlePaywallCheckOff {
 		t.Fatalf("stored prefs = %+v err=%v", got, err)
 	}
 }

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<title>Tides</title>
+<meta property="article:published_time" content="2026-03-04T08:30:00+01:00">
+<script>window.stolen = "script text"</script>
+</head>
+<body onload="alert('onload')">
+<header><p>Site header text</p></header>
+<main>
+<article>
+<h1 onclick="alert('heading')">How tides work <a href="#how">#</a></h1>
+<p>The Moon pulls on the oceans, and the <a href="/glossary/tidal-bulge?a=1&amp;b=2" onclick="steal()">tidal bulge</a> follows it.<br>Most coasts see two high tides a day.</p>
+<p>Short.</p>
+<p>Unsafe links keep only their text: <a href="javascript:alert('link')">script link</a>, <a href=" JaVa
+Script:alert(1)">split link</a>, <a href="data:text/html,<script>alert(1)</script>">data link</a>, <a href="https://user:secret@evil.example/">credential link</a>.</p>
+<h2>Spring <em>and</em> neap</h2>
+<ul>
+<li>Spring tides happen at new and full moon.</li>
+<li><p>Neap tides happen in between.</p><p>They are weaker.</p>
+<ol start="3"><li>First quarter</li><li>Third quarter</li></ol>
+</li>
+</ul>
+<blockquote><p>Time and tide wait for no one.</p></blockquote>
+<pre><code>tide := moon(
+    distance,
+)
+</code></pre>
+<pre><div class="line">line one</div><div class="line">  line two</div></pre>
+<table><tr><th>Port</th><th>Range</th></tr><tr><td>Saint-Malo</td><td>12 m</td></tr></table>
+<p hidden>Hidden attribute text.</p>
+<p style="color:red; display : none">Hidden style text.</p>
+<img src="https://tracker.example/pixel.png" alt="image text" onerror="alert('img')">
+<iframe src="https://evil.example/">iframe text</iframe>
+<svg><script>alert('svg')</script><text>svg text</text></svg>
+<p>&lt;script&gt;alert('escaped')&lt;/script&gt; stays plain text.</p>
+<aside>Related article text</aside>
+</article>
+</main>
+<footer>Footer text</footer>
+</body>
+</html>

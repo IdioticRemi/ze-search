@@ -47,6 +47,7 @@ import {
 import { Select } from "../components/select";
 import { AlertsLink, Logo, SavedLink, SettingsLink } from "../components/chrome";
 import { WatchButton } from "../components/watch-dialog";
+import { PeekPanel } from "../components/peek";
 import {
   AnswerCard,
   AttributionNote,
@@ -97,6 +98,7 @@ import { useSavedMatches } from "../lib/saved";
 import { useSiteRules } from "../lib/site-rules";
 import { dismissalDomain } from "../lib/site-tags";
 import { hasOpenOverlay } from "../lib/overlays";
+import { usePeek } from "../lib/peek";
 import { SiteMenuProvider, SiteRuleNotice } from "../components/site-menu";
 
 const TIME_OPTIONS = [
@@ -107,18 +109,37 @@ const TIME_OPTIONS = [
   { value: "year", label: "Past year" },
 ];
 
-/** j/k move focus between results; Enter opens the focused one natively. */
+/**
+ * j/k move focus between results; Enter opens the focused one natively and p
+ * peeks at it. Peek's side panel isn't an overlay: from inside it, the keys
+ * continue from the result it shows. Its small-screen sheet is modal and
+ * handles the same keys itself.
+ */
 function useResultKeys() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== "j" && e.key !== "k")) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || !["j", "k", "p"].includes(e.key)) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable=true]")) return;
       if (hasOpenOverlay()) return;
+      const peeked = document.activeElement?.closest("[data-peek-panel]")
+        ? document.querySelector("[data-peeked]")
+        : null;
+      if (e.key === "p") {
+        const row = peeked ?? document.activeElement?.closest("[data-result]");
+        const button = row?.querySelector<HTMLButtonElement>("[data-peek]");
+        if (!button || e.repeat) return;
+        e.preventDefault();
+        button.click();
+        return;
+      }
       const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-result-link]")];
       if (links.length === 0) return;
       e.preventDefault();
-      const i = links.indexOf(document.activeElement as HTMLAnchorElement);
+      const i = links.indexOf(
+        (peeked?.querySelector("[data-result-link]") ??
+          document.activeElement) as HTMLAnchorElement,
+      );
       const next = e.key === "j" ? Math.min(i + 1, links.length - 1) : Math.max(i - 1, 0);
       links[next].focus();
       links[next].scrollIntoView({ block: "nearest" });
@@ -435,6 +456,8 @@ function AuthenticatedSearchPage({
     () => new Set(paywallAllowed ? (paywallChecksQ.data?.restricted ?? []) : []),
     [paywallAllowed, paywallChecksQ.data],
   );
+  const canPeek = !compare && (web || type === "news") && prefsQ.data?.peek === true;
+  const peek = usePeek(decisionKey, canPeek);
   // Computed during render, so the card is in the first paint above the skeletons.
   const local = useMemo(() => {
     if (!web || page || lens || compare || hasBang(q)) return null;
@@ -759,7 +782,10 @@ function AuthenticatedSearchPage({
       </header>
 
       <div className="safe-area-x mx-auto flex max-w-[80rem] gap-8 pt-4 pb-16 sm:[--page-gutter:1.5rem]">
-        <div aria-hidden className={`hidden shrink-0 ${compare ? "" : "md:block md:w-40"}`} />
+        <div
+          aria-hidden
+          className={`hidden shrink-0 ${compare ? "" : peek.current ? "md:block md:w-40 lg:max-xl:hidden" : "md:block md:w-40"}`}
+        />
         <div className={`min-w-0 flex-1 ${images || maps || compare ? "" : "md:max-w-[44rem]"}`}>
           {compare ? (
             <main className="min-w-0">
@@ -1334,6 +1360,8 @@ function AuthenticatedSearchPage({
                                 }
                                 favicons={prefs.favicons}
                                 newTab={prefs.openInNewTab}
+                                peeked={peek.current?.result.id === r.id}
+                                onPeek={canPeek ? peek.load : undefined}
                               />
                             ),
                           )
@@ -1386,7 +1414,12 @@ function AuthenticatedSearchPage({
             </>
           )}
         </div>
-        {(infobox || webPlaces.visible) && web && !compare && (
+        <PeekPanel
+          peek={peek}
+          results={data?.results.filter((r) => r.kind !== "place") ?? []}
+          newTab={prefs.openInNewTab}
+        />
+        {(infobox || webPlaces.visible) && web && !compare && !peek.current && (
           <aside className="hidden w-80 shrink-0 pt-14 xl:block">
             <div className="sticky top-24 max-h-[calc(100dvh-7rem)] space-y-6 overflow-y-auto">
               {webPlaces.visible && placeCard}

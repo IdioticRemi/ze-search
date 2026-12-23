@@ -78,6 +78,7 @@ func NewMemberPrefs() api.Prefs {
 	p.AIOnQuestion = false
 	p.PlacesInWeb = false
 	p.CurrencyRates = false
+	p.Peek = false
 	p.HomeArea = nil
 	p.TagLists = []string{}
 	p.ArticlePaywallCheck = api.ArticlePaywallCheckOff

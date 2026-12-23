@@ -47,7 +47,11 @@ func (t stubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	u.RawQuery = req.URL.RawQuery
 	r.URL = &u
 	r.Host = u.Host
-	return t.inner.RoundTrip(r)
+	res, err := t.inner.RoundTrip(r)
+	if res != nil {
+		res.Request = req // the final URL is the original one, not the stub's
+	}
+	return res, err
 }
 
 // StubTransport returns the stub's transport while RouteToStub is active.

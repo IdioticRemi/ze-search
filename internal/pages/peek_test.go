@@ -1,0 +1,318 @@
+package pages
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/IdioticRemi/ze-search/internal/api"
+	"github.com/IdioticRemi/ze-search/internal/fetch"
+)
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// outline renders blocks compactly: kind+level(number): text with [links](href).
+func outline(a *api.PeekArticle) string {
+	var b strings.Builder
+	for _, bl := range a.Blocks {
+		b.WriteString(string(bl.Kind))
+		if bl.Level > 0 {
+			fmt.Fprint(&b, bl.Level)
+		}
+		if bl.Number > 0 {
+			fmt.Fprintf(&b, "(%d)", bl.Number)
+		}
+		b.WriteString(": ")
+		for _, s := range bl.Spans {
+			if s.Href != "" {
+				fmt.Fprintf(&b, "[%s](%s)", s.Text, s.Href)
+			} else {
+				b.WriteString(strings.ReplaceAll(s.Text, "\n", "⏎"))
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func TestExtractArticleBlocks(t *testing.T) {
+	final := mustURL(t, "https://www.sea.example/2026/tides.html")
+	a, err := ExtractArticle(t.Context(), fixture(t, "reader.html"), "text/html; charset=utf-8", final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `heading1: How tides work
+paragraph: The Moon pulls on the oceans, and the [tidal bulge](https://www.sea.example/glossary/tidal-bulge?a=1&b=2) follows it.⏎Most coasts see two high tides a day.
+paragraph: Short.
+paragraph: Unsafe links keep only their text: script link, split link, data link, credential link.
+heading2: Spring and neap
+item1: Spring tides happen at new and full moon.
+item1: Neap tides happen in between.⏎They are weaker.
+item2(3): First quarter
+item2(4): Third quarter
+quote: Time and tide wait for no one.
+code: tide := moon(⏎    distance,⏎)
+code: line one⏎  line two
+paragraph: Port · Range
+paragraph: Saint-Malo · 12 m
+paragraph: <script>alert('escaped')</script> stays plain text.
+`
+	if got := outline(a); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if a.Host != "sea.example" || a.Truncated || a.Published == nil || a.Published.Format("2006-01-02T15:04Z") != "2026-03-04T07:30Z" {
+		t.Errorf("host %q truncated %v published %v", a.Host, a.Truncated, a.Published)
+	}
+}
+
+// Whatever a page contains, spans are plain text and links are absolute http(s).
+func TestExtractArticleHostileInput(t *testing.T) {
+	filler := "<p>" + strings.Repeat("Ordinary readable words. ", 20) + "</p>"
+	final := mustURL(t, "https://a.example/dir/page")
+	for name, body := range map[string]string{
+		"unsafe schemes": `<a href="javascript:alert(1)">x</a><a href="&#106;avascript:alert(1)">x</a><a href="java&#9;script:alert(1)">x</a>` +
+			`<a href="vbscript:x">x</a><a href="data:text/html,x">x</a><a href="blob:https://a.example/x">x</a><a href="file:///etc/passwd">x</a><a href="https:///x">x</a>`,
+		"unsafe base":  `<base href="javascript:alert(1)//"><a href="x">x</a>`,
+		"foreign base": `<base href="//other.example/b/"><a href="x">other</a>`,
+	} {
+		a, err := ExtractArticle(t.Context(), []byte(body+filler), "text/html", final)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		for _, b := range a.Blocks {
+			for _, s := range b.Spans {
+				if s.Href != "" && !strings.HasPrefix(s.Href, "https://a.example/") && s.Href != "https://other.example/b/x" {
+					t.Errorf("%s: kept link %q", name, s.Href)
+				}
+			}
+		}
+	}
+
+	if _, err := ExtractArticle(t.Context(), []byte(strings.Repeat("<div>", 100_000)+filler), "text/html", final); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("deep nesting: %v", err)
+	}
+	if _, err := ExtractArticle(t.Context(), fixture(t, "shell.html"), "text/html", final); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("client-rendered page: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := ExtractArticle(ctx, []byte(filler), "text/html", final); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
+	}
+
+	// Sizes are capped and say so.
+	for name, body := range map[string]string{
+		"text":   "<p>" + strings.Repeat("é ", 300_000) + "</p>",
+		"nodes":  "<p>" + strings.Repeat("a<i></i>", 150_000) + strings.Repeat("b", maxArticle) + "</p>",
+		"blocks": strings.Repeat("<p>word</p>", maxBlocks+10),
+		"links":  strings.Repeat(`<a href="/`+strings.Repeat("x", 1000)+`">y</a> z `, 1000),
+	} {
+		a, err := ExtractArticle(t.Context(), []byte(body), "text/html", final)
+		if err != nil || !a.Truncated || len(a.Blocks) > maxBlocks {
+			t.Errorf("%s: err %v", name, err)
+			continue
+		}
+		size := 0
+		for _, b := range a.Blocks {
+			for _, s := range b.Spans {
+				size += len(s.Text) + len(s.Href)
+			}
+		}
+		if size > maxArticle {
+			t.Errorf("%s: kept %d bytes", name, size)
+		}
+	}
+}
+
+type fakePrefix struct {
+	calls int
+	get   func(ctx context.Context, u string) (fetch.PrefixResponse, error)
+}
+
+func (f *fakePrefix) GetPrefix(ctx context.Context, u string, _ func(string) bool, _ fetch.RedirectCheck) (fetch.PrefixResponse, error) {
+	f.calls++
+	return f.get(ctx, u)
+}
+
+func signed(p *Peeker, scope, u string) string {
+	return p.Sign(scope, &api.SearchResponse{Results: []api.Result{{Kind: api.ResultKindWeb, URL: u}}}).Results[0].Peek
+}
+
+func TestPeekerSignatures(t *testing.T) {
+	const u = "https://a.example/page"
+	body := fixture(t, "reader.html")
+	f := &fakePrefix{get: func(_ context.Context, u string) (fetch.PrefixResponse, error) {
+		return fetch.PrefixResponse{Body: body, Header: http.Header{"Content-Type": {"text/html"}}, FinalURL: u}, nil
+	}}
+	p := NewPeeker(f)
+
+	shared := &api.SearchResponse{Results: []api.Result{
+		{Kind: api.ResultKindWeb, URL: u},
+		{Kind: api.ResultKindWeb, URL: "http://plain.example/"},
+		{Kind: api.ResultKindWeb, URL: "https://user:pw@a.example/"},
+		{Kind: api.ResultKindWeb, URL: "https://a.example:8443/"},
+		{Kind: api.ResultKindImage, URL: u},
+	}}
+	out := p.Sign("alice", shared)
+	if shared.Results[0].Peek != "" {
+		t.Error("Sign mutated the shared response")
+	}
+	for i, r := range out.Results {
+		if (r.Peek != "") != (i == 0) {
+			t.Errorf("result %d: signature %q", i, r.Peek)
+		}
+	}
+
+	sig := out.Results[0].Peek
+	for name, c := range map[string]struct{ scope, url, sig string }{
+		"unsigned":              {"alice", u, ""},
+		"other profile":         {"bob", u, sig},
+		"no profile":            {"", u, sig},
+		"other address":         {"alice", u + "2", sig},
+		"plain http":            {"alice", "http://a.example/page", sig},
+		"other installation":    {"alice", u, signed(NewPeeker(f), "alice", u)},
+		"scope and url swapped": {"alice\x00https://a.example", "/page", sig},
+	} {
+		if _, err := p.Read(t.Context(), c.scope, c.url, c.sig); !errors.Is(err, ErrBadSignature) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if f.calls != 0 {
+		t.Fatalf("%d fetches for refused addresses", f.calls)
+	}
+
+	// Cached per profile: a repeat costs nothing, another profile fetches itself.
+	for range 2 {
+		if _, err := p.Read(t.Context(), "alice", u, sig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.calls != 1 {
+		t.Errorf("alice's two peeks made %d fetches", f.calls)
+	}
+	if _, err := p.Read(t.Context(), "bob", u, signed(p, "bob", u)); err != nil || f.calls != 2 {
+		t.Errorf("bob: %v, %d fetches", err, f.calls)
+	}
+}
+
+func TestPeekerFailuresAreExplainedAndForgotten(t *testing.T) {
+	const u = "https://a.example/secret-page"
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	body := fixture(t, "reader.html")
+	html := http.Header{"Content-Type": {"text/html"}}
+	ok := fetch.PrefixResponse{Body: body, Header: html, FinalURL: u}
+	wrap := func(err error) error { return &url.Error{Op: "Get", URL: u, Err: err} }
+	for name, c := range map[string]struct {
+		res  fetch.PrefixResponse
+		err  error
+		want error
+	}{
+		"pdf":           {err: fetch.ErrMediaType, want: ErrNotHTML},
+		"needs scripts": {res: fetch.PrefixResponse{Body: fixture(t, "shell.html"), Header: html, FinalURL: u}, want: ErrUnreadable},
+		"forbidden":     {err: &fetch.StatusError{StatusCode: 403}, want: ErrRefused},
+		"rate limited":  {err: &fetch.StatusError{StatusCode: 429}, want: ErrRefused},
+		"gone":          {err: &fetch.StatusError{StatusCode: 410}, want: ErrMissing},
+		"down":          {err: &fetch.StatusError{StatusCode: 503}, want: ErrSiteError},
+		"timeout":       {err: wrap(context.DeadlineExceeded), want: ErrTimeout},
+		"private":       {err: wrap(fetch.ErrForbiddenAddr), want: ErrBlocked},
+		"redirect":      {err: wrap(fetch.ErrRedirectBlocked), want: ErrBlocked},
+		"dns":           {err: wrap(errors.New("no such host")), want: ErrUnreachable},
+	} {
+		f := &fakePrefix{get: func(context.Context, string) (fetch.PrefixResponse, error) { return c.res, c.err }}
+		p := NewPeeker(f)
+		sig := signed(p, "", u)
+		_, err := p.Read(t.Context(), "", u, sig)
+		if !errors.Is(err, c.want) || strings.Contains(fmt.Sprint(err), "a.example") {
+			t.Errorf("%s: got %v, want %v without the address", name, err, c.want)
+		}
+		if f.calls != 1 {
+			t.Errorf("%s: %d requests for one press", name, f.calls)
+		}
+		// A later press asks again and can succeed.
+		f.get = func(context.Context, string) (fetch.PrefixResponse, error) { return ok, nil }
+		if a, err := p.Read(t.Context(), "", u, sig); err != nil || len(a.Blocks) == 0 {
+			t.Errorf("%s: retry: %v", name, err)
+		}
+	}
+	if logs.Len() > 0 {
+		t.Errorf("peeking logged: %s", logs.String())
+	}
+}
+
+// The real fetcher refuses private destinations even for a signed address.
+func TestPeekerBlocksPrivateAddresses(t *testing.T) {
+	p := NewDefaultPeeker()
+	for _, u := range []string{"https://127.0.0.1/", "https://10.0.0.1/", "https://[::1]/", "https://169.254.169.254/latest"} {
+		if _, err := p.Read(t.Context(), "", u, signed(p, "", u)); !errors.Is(err, ErrBlocked) {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+}
+
+func TestPeekerOneFetchPerProfileAtATime(t *testing.T) {
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	ok := fetch.PrefixResponse{Body: fixture(t, "reader.html"), Header: http.Header{"Content-Type": {"text/html"}}, FinalURL: "https://a.example/"}
+	f := &fakePrefix{get: func(ctx context.Context, _ string) (fetch.PrefixResponse, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			return ok, nil
+		case <-ctx.Done():
+			return fetch.PrefixResponse{}, ctx.Err()
+		}
+	}}
+	p := NewPeeker(f)
+	first, second := "https://a.example/1", "https://a.example/2"
+	ctx, leave := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { _, err := p.Read(ctx, "alice", first, signed(p, "alice", first)); done <- err }()
+	<-started
+
+	// The second page waits for the first, so an abandoned wait fetches nothing.
+	waiting, stop := context.WithCancel(t.Context())
+	stop()
+	if _, err := p.Read(waiting, "alice", second, signed(p, "alice", second)); !errors.Is(err, context.Canceled) {
+		t.Errorf("abandoned wait: %v", err)
+	}
+	// Leaving the first page frees the slot, and is not a failure to explain.
+	leave()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("abandoned fetch: %v", err)
+	}
+	close(release)
+	if _, err := p.Read(t.Context(), "alice", second, signed(p, "alice", second)); err != nil || f.calls != 2 {
+		t.Errorf("next page: %v after %d fetches", err, f.calls)
+	}
+}
+
+func TestTruncatedPageStaysUTF8(t *testing.T) {
+	text := "<p>" + strings.Repeat("Le café coûte deux euros. ", 20) + "é"
+	f := &fakePrefix{get: func(_ context.Context, u string) (fetch.PrefixResponse, error) {
+		return fetch.PrefixResponse{Body: []byte(text)[:len(text)-1], Header: http.Header{"Content-Type": {"text/html"}}, FinalURL: u, Truncated: true}, nil
+	}}
+	p := NewPeeker(f)
+	a, err := p.Read(t.Context(), "", "https://a.example/", signed(p, "", "https://a.example/"))
+	if err != nil || !a.Truncated || !strings.Contains(outline(a), "Le café coûte") {
+		b, _ := json.Marshal(a)
+		t.Errorf("%v %s", err, b)
+	}
+}
