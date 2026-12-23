@@ -161,6 +161,46 @@ test("switching to another profile in a second tab stops the first tab's search,
   });
 });
 
+test("a saved item shown in one profile's results never appears for another profile", async ({
+  page,
+  newContext,
+  stack,
+}) => {
+  const block = page.getByRole("region", { name: "From your library" });
+  await given("the owner's results show their annotated item", async () => {
+    await claimOwner(page, stack);
+    await page.goto("/");
+    await search(page, "rust axum");
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().endsWith("/api/saved") && r.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: "Save axum - Rust - Docs.rs", exact: true }).click(),
+    ]);
+    await page.getByRole("link", { name: "Saved", exact: true }).click();
+    await page.getByRole("button", { name: "Edit axum - Rust - Docs.rs" }).click();
+    await page.getByRole("textbox", { name: "Notes" }).fill("Owner's private note");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Owner's private note")).toBeVisible();
+    await page.goBack();
+    await expect(block).toContainText("Owner's private note");
+  });
+  const b = await inviteSecondProfile(newContext, stack);
+  await b.context.close();
+  await when("this browser switches to the other profile and searches again", async () => {
+    await page.goto(`/access#k=${b.key}`);
+    await page.getByRole("button", { name: "Switch profile" }).click();
+    await search(page, "rust axum");
+    await expect(docsRs(page)).toBeVisible();
+    await search(page, "axum");
+    await expect(docsRs(page)).toBeVisible();
+  });
+  await then("the owner's item isn't there", async () => {
+    await expect(block).toHaveCount(0);
+    await expect(page.getByText("Owner's private note")).toHaveCount(0);
+  });
+});
+
 test("installation management has its own key and refuses a profile key", async ({
   page,
   newContext,

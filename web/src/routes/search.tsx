@@ -61,6 +61,7 @@ import {
   ResultSkeleton,
   SourcesFailure,
 } from "../components/results";
+import { SavedMatchesCard } from "../components/saved-matches";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
@@ -85,6 +86,7 @@ import {
   videoSearchQuery,
 } from "../lib/queries";
 import { searchRoute } from "../router";
+import { useSavedMatches } from "../lib/saved";
 import { useSiteRules } from "../lib/site-rules";
 import { dismissalDomain } from "../lib/site-tags";
 import { hasOpenOverlay } from "../lib/overlays";
@@ -378,6 +380,15 @@ function AuthenticatedSearchPage({
     setInfo({ key: decisionKey, loaded: hasData, box: hasData ? data.infobox : undefined });
   }
   const infobox = web && info.key === decisionKey ? info.box : undefined;
+  const savedMatches = useSavedMatches({
+    searchKey: decisionKey,
+    q,
+    // Bangs and lenses send the search somewhere specific; the library isn't it.
+    eligible: web && !page && !lens && !compare && !hasBang(q),
+    results: hasData && aiDecided ? data.results : undefined,
+    placeholder: isPlaceholderData,
+    omittedHosts,
+  });
   const evidence = data && !isPlaceholderData ? aiEvidence(data.results) : undefined;
   const paywallAllowed =
     !compare &&
@@ -1220,6 +1231,10 @@ function AuthenticatedSearchPage({
                         {/* SearXNG's calculator, unit and currency plugins would repeat it. */}
                         {web && !instant && !currency && data.answers.length > 0 && (
                           <AnswerCard answers={data.answers} />
+                        )}
+
+                        {savedMatches && (
+                          <SavedMatchesCard matches={savedMatches} newTab={prefs.openInNewTab} />
                         )}
 
                         {data.results.length === 0 ? (

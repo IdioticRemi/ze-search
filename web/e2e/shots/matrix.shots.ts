@@ -533,6 +533,17 @@ test.describe("shots: saved library", () => {
               .getByRole("button", { name: "Collections for axum - Rust - Docs.rs" })
               .click();
             await expect(page.getByRole("checkbox", { name: "Rust reading" })).toBeChecked();
+          } else if (view === "results-library") {
+            // Load the library first: a late one leaves the block out.
+            await page.goto("/saved");
+            await expect(page.getByText("Start with the routing chapter.")).toBeVisible();
+            await page
+              .getByRole("link", { name: /ze-search/ })
+              .first()
+              .click();
+            await page.getByRole("combobox", { name: "Search" }).fill("axum");
+            await page.keyboard.press("Enter");
+            await expect(page.getByRole("link", { name: "tokio-rs/axum" })).toBeVisible();
           } else if (view === "saved-library") {
             await page.goto("/saved");
             await expect(page.getByText("Start with the routing chapter.")).toBeVisible();

@@ -2,7 +2,7 @@ import { isAndroid, useMapsTarget, setMapsTarget } from "../lib/device";
 import { HomeAreaSetting } from "../components/home-area";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { VERTICALS } from "../lib/verticals";
-import { useHiddenTabs, setTabHidden } from "../lib/device";
+import { setSavedInResults, setTabHidden, useHiddenTabs, useSavedInResults } from "../lib/device";
 import { invalidateResults } from "../lib/ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -378,6 +378,7 @@ function AppearanceSection() {
   const available = useAvailableVerticals();
   const hidden = useHiddenTabs();
   const mapsTarget = useMapsTarget();
+  const savedInResults = useSavedInResults();
   const theme = useTheme();
   const density = useDensity();
   return (
@@ -431,6 +432,12 @@ function AppearanceSection() {
           ]}
         />
       )}
+      <Switch
+        label="Show saved items in results"
+        description="Matches appear above web results. Your library is never sent to a search provider."
+        checked={savedInResults}
+        onChange={setSavedInResults}
+      />
       <Segmented<Density>
         label="Density"
         value={density}
