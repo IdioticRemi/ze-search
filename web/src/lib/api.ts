@@ -569,7 +569,7 @@ export const putPrefs = (p: PrefsUpdate, profileHeaderOverride?: string | null) 
 
 /** Looks a word up in the server's bundled dictionary; no groups when it's unknown. */
 export const getDefinition = (word: string, signal?: AbortSignal) =>
-  request<Definition>(`/api/define?${new URLSearchParams({ word })}`, { signal });
+  request<Definition>("/api/define", { method: "POST", body: JSON.stringify({ word }), signal });
 
 /** ECB reference rates, downloaded by the server; 404 rates_disabled when turned off. */
 export const getRates = (signal?: AbortSignal) => request<Rates>("/api/rates", { signal });

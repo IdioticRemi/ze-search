@@ -167,7 +167,7 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "POST /api/paywall-checks", class: routeProfile},
 		{pattern: "GET /api/verticals", class: routeProfile},
 		{pattern: "GET /api/rates", class: routeProfile},
-		{pattern: "GET /api/define", path: "/api/define?word=run", class: routeProfile},
+		{pattern: "POST /api/define", class: routeProfile},
 		{pattern: "GET /api/tiles/{z}/{x}/{y}", path: "/api/tiles/0/0/0", class: routeProfile},
 		{pattern: "GET /api/prefs", class: routeProfile},
 		{pattern: "PUT /api/prefs", class: routeProfile},

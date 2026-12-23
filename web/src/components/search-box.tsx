@@ -686,7 +686,7 @@ export function SearchBox({
           // Buttons keep the focus in the input, so the list stays open.
           <div
             onMouseDown={(e) => e.preventDefault()}
-            className={`mb-1 border-b border-line py-2 ${lg ? "mx-5" : "mx-3.5"}`}
+            className={`py-2 ${options.length > 0 ? "mb-1 border-b border-line" : ""} ${lg ? "mx-5" : "mx-3.5"}`}
           >
             <DefinitionCard key={defineWord} definition={definition} compact />
           </div>

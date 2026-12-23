@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Definition, DefinitionGroup } from "../gen/api";
@@ -22,28 +22,34 @@ export function DefinitionCard({
   definition: Definition;
   compact?: boolean;
 }) {
-  const [synonym, setSynonym] = useState<string | null>(null);
-  const { data, isError, refetch } = useQuery({
-    ...definitionQuery(synonym ?? ""),
-    enabled: synonym !== null,
-    // Keep the current entry on screen until the next one arrives.
-    placeholderData: (previous) => previous,
-  });
-  const shown = synonym !== null && data?.groups.length ? data : definition;
+  const qc = useQueryClient();
+  const [shown, setShown] = useState(definition);
+  const [failed, setFailed] = useState<string | null>(null);
+  const requested = useRef<string | null>(null);
   const title = shown.groups[0].word;
   const home = definition.groups[0].word;
 
-  // The pressed button is gone once the entry changes: keep keyboard users here.
+  // The pressed button is gone once the entry changes: keep keyboard users
+  // here, unless they moved on while it loaded.
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(shown);
   useEffect(() => {
-    if (previous.current !== shown && !compact) heading.current?.focus();
+    const lost = document.activeElement === document.body;
+    if (previous.current !== shown && !compact && lost) heading.current?.focus();
     previous.current = shown;
   }, [shown, compact]);
 
-  function define(word: string) {
-    if (word === synonym) void refetch();
-    else setSynonym(word);
+  // The current entry stays until the next one arrives, and if it doesn't.
+  async function define(word: string) {
+    requested.current = word;
+    setFailed(null);
+    if (word === home) return setShown(definition);
+    try {
+      const next = await qc.fetchQuery(definitionQuery(word));
+      if (requested.current === word && next.groups.length > 0) setShown(next);
+    } catch {
+      if (requested.current === word) setFailed(word);
+    }
   }
 
   const tabIndex = compact ? -1 : undefined;
@@ -52,11 +58,11 @@ export function DefinitionCard({
       aria-label="Definition"
       className={compact ? "" : "rounded-xl border border-line bg-surface px-5 py-4"}
     >
-      {synonym !== null && (
+      {shown !== definition && (
         <button
           type="button"
           tabIndex={tabIndex}
-          onClick={() => setSynonym(null)}
+          onClick={() => void define(home)}
           className="mb-1 -ml-1 inline-flex items-center gap-1 rounded px-1 text-sm text-fg-soft hover:text-fg pointer-coarse:min-h-11"
         >
           <ArrowLeft aria-hidden className="size-3.5" />
@@ -75,18 +81,18 @@ export function DefinitionCard({
           “{shown.inflectedForm}” is a form of {title}
         </p>
       )}
-      {isError && synonym !== null && (
+      {failed !== null && (
         <p role="alert" className="text-sm text-danger">
-          Couldn&apos;t look up “{synonym}”. Try again.
+          Couldn&apos;t look up “{failed}”. Try again.
         </p>
       )}
-      {shown.groups.map((g) => (
+      {shown.groups.map((g, i) => (
         <Group
           key={`${title}:${g.word}:${g.partOfSpeech}`}
           group={g}
-          named={g.word !== title}
+          named={g.word !== (shown.groups[i - 1]?.word ?? title)}
           compact={compact}
-          onDefine={define}
+          onDefine={(word) => void define(word)}
         />
       ))}
       <p className={`text-xs text-muted ${compact ? "mt-2" : "mt-3"}`}>
@@ -162,5 +168,14 @@ function Group({
         </button>
       )}
     </div>
+  );
+}
+
+/** For a word that isn't in the dictionary, which may well be another language. */
+export function NoDefinition({ word }: { word: string }) {
+  return (
+    <p className="text-sm break-words text-muted">
+      “{word}” isn&apos;t in the built-in dictionary, which is English only.
+    </p>
   );
 }

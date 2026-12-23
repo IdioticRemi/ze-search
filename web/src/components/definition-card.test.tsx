@@ -82,6 +82,18 @@ test("a synonym defines that word in place, and back returns", async () => {
   expect(document.activeElement?.textContent).toBe("run");
 });
 
+test("a slow synonym doesn't take the focus from where the user went", async () => {
+  let arrive: (d: Definition) => void;
+  vi.mocked(getDefinition).mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
+  await press("sprint");
+  const elsewhere = document.body.appendChild(document.createElement("input"));
+  elsewhere.focus();
+  await act(async () => arrive(sprint));
+  expect(text()).toContain("run very fast");
+  expect(document.activeElement).toBe(elsewhere);
+  elsewhere.remove();
+});
+
 test("a failed lookup keeps the entry and can be retried", async () => {
   vi.mocked(getDefinition).mockRejectedValueOnce(new Error("offline"));
   await press("sprint");

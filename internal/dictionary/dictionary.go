@@ -177,6 +177,12 @@ func Fold(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// accented reports whether s has accents, which Fold drops: "rosé" isn't a form
+// of "rise".
+func accented(s string) bool {
+	return strings.ContainsFunc(norm.NFD.String(s), func(r rune) bool { return unicode.Is(unicode.Mn, r) })
+}
+
 type meaning struct {
 	id  int
 	pos byte
@@ -286,21 +292,47 @@ func foldsTo(word []byte, key string) bool {
 type base struct {
 	key       string // folded
 	pos       byte
-	irregular bool // listed by WordNet, not guessed from the ending
+	irregular bool // listed by WordNet, not guessed from the spelling
 }
 
-// Regular English inflections, after WordNet's own rules.
-var endings = []struct {
-	pos       byte
-	from, to  string
-	unlessEnd string
-}{
-	{'n', "es", "", ""}, {'n', "s", "", "ss"}, {'n', "ies", "y", ""}, {'n', "men", "man", ""},
-	{'v', "es", "", ""}, {'v', "s", "", "ss"}, {'v', "ies", "y", ""},
-	{'v', "ed", "e", ""}, {'v', "ed", "", ""}, {'v', "ied", "y", ""},
-	{'v', "ing", "e", ""}, {'v', "ing", "", ""},
-	{'a', "er", "", ""}, {'a', "er", "e", ""}, {'a', "ier", "y", ""},
-	{'a', "est", "", ""}, {'a', "est", "e", ""}, {'a', "iest", "y", ""},
+// regularBases lists what word could be a regular inflection of, likeliest
+// first. Only the first that exists counts: "hoping" is hope, not hop.
+func regularBases(word string, pos byte) []string {
+	if pos == 'n' || pos == 'v' {
+		if stem, ok := strings.CutSuffix(word, "s"); ok && len(stem) > 1 && !strings.HasSuffix(stem, "s") {
+			if e, ok := strings.CutSuffix(stem, "e"); ok && len(e) > 1 {
+				if strings.ContainsRune("sxzo", rune(e[len(e)-1])) || strings.HasSuffix(e, "ch") || strings.HasSuffix(e, "sh") {
+					return []string{e, stem} // "crosses", but also "houses"
+				}
+				if i, ok := strings.CutSuffix(e, "i"); ok {
+					return []string{stem, i + "y"} // "movies", "cities"
+				}
+			}
+			return []string{stem}
+		}
+		if stem, ok := strings.CutSuffix(word, "men"); ok && pos == 'n' {
+			return []string{stem + "man"}
+		}
+	}
+	for _, ending := range map[byte][]string{'v': {"ed", "ing"}, 'a': {"er", "est"}}[pos] {
+		stem, ok := strings.CutSuffix(word, ending)
+		// "seed" isn't a form of "see".
+		if !ok || len(stem) < 2 || len(stem) == 2 && stem[1] == 'e' {
+			continue
+		}
+		vowel := func(i int) bool { return i >= 0 && strings.IndexByte("aeiou", stem[i]) >= 0 }
+		n := len(stem)
+		switch {
+		case stem[n-1] == 'i' && ending != "ing":
+			return []string{stem + "e", stem, stem[:n-1] + "y"} // "tied", "skied", "cried"
+		case !vowel(n-1) && stem[n-1] == stem[n-2]:
+			return []string{stem, stem[:n-1]} // "telling", "blogging"
+		case !vowel(n-1) && vowel(n-2) && !vowel(n-3):
+			return []string{stem + "e", stem} // "hoping" (hop would double its p), "opening"
+		}
+		return []string{stem, stem + "e"} // "singing", "changing"
+	}
+	return nil
 }
 
 // bases lists what key could be an inflection of, irregular forms first.
@@ -311,18 +343,29 @@ func (d *Dictionary) bases(key string) []base {
 			out = append(out, b)
 		}
 	}
+	// Verb phrases inflect their first word: "kicked the bucket".
+	verb, object, phrase := strings.Cut(key, " ")
 	for line := range bytes.Lines(d.ix.Forms) {
 		form, rest, _ := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte("\t"))
+		word, pos, ok := strings.Cut(string(rest), "\t")
+		if !ok || pos == "" {
+			continue
+		}
 		if foldsTo(form, key) {
-			word, pos, _ := strings.Cut(string(rest), "\t")
 			add(base{Fold(word), pos[0], true})
 		}
+		if phrase && pos == "v" && foldsTo(form, verb) {
+			add(base{Fold(word) + " " + object, 'v', true})
+		}
 	}
-	for _, e := range endings {
-		stem, ok := strings.CutSuffix(key, e.from)
-		// Two letters are enough for "goes", but "his" isn't a plural.
-		if ok && len(stem) > 1 && (len(stem) > 2 || e.from != "s") && (e.unlessEnd == "" || !strings.HasSuffix(key, e.unlessEnd)) {
-			add(base{stem + e.to, e.pos, false})
+	for _, pos := range []byte("nva") {
+		for _, b := range regularBases(key, pos) {
+			add(base{b, pos, false})
+		}
+	}
+	if phrase {
+		for _, b := range regularBases(verb, 'v') {
+			add(base{b + " " + object, 'v', false})
 		}
 	}
 	return out
@@ -334,7 +377,8 @@ var partsOfSpeech = map[byte]string{'n': "noun", 'v': "verb", 'a': "adjective", 
 type match struct {
 	word     string
 	meanings []meaning
-	rank     int // order among the matches
+	rank     int  // order among the matches
+	pos      byte // of an inflection
 }
 
 // synonym is a word that shares a meaning. Words that mostly have that meaning
@@ -353,9 +397,8 @@ func (d *Dictionary) Lookup(text string) (api.Definition, error) {
 	if key == "" {
 		return out, nil
 	}
-	lower := text == strings.ToLower(text)
 	bases := d.bases(key)
-	var exact, inflected, irregular []match
+	var exact, irregular, regular []match
 	err := d.scan(func(e *entry) {
 		if foldsTo(e.lower, key) {
 			// "polish" shows polish before Polish, and "Polish" the reverse.
@@ -373,42 +416,72 @@ func (d *Dictionary) Lookup(text string) (api.Definition, error) {
 			if !foldsTo(e.lower, b.key) {
 				continue
 			}
-			m := match{word: e.spelling(), rank: 2 * i}
+			m := match{word: e.spelling(), rank: i, pos: b.pos}
 			if e.style != CaseLower {
-				m.rank++ // "cats" are cats before CAT scans
+				m.rank += len(bases) // "uses" is a form of use before US
 			}
 			for _, s := range e.meanings {
 				if s.pos == b.pos {
 					m.meanings = append(m.meanings, s)
 				}
 			}
-			if len(m.meanings) == 0 {
-				continue
-			}
-			inflected = append(inflected, m)
-			if b.irregular {
+			switch {
+			case len(m.meanings) == 0:
+			case b.irregular:
 				irregular = append(irregular, m)
+			default:
+				regular = append(regular, m)
 			}
 		}
 	})
 	if err != nil {
 		return out, err
 	}
-	for _, m := range [][]match{exact, inflected, irregular} {
+	for _, m := range [][]match{exact, irregular, regular} {
 		slices.SortStableFunc(m, func(a, b match) int { return cmp.Compare(a.rank, b.rank) })
 	}
+	known := len(exact) > 0
+	regular = slices.DeleteFunc(regular, func(m match) bool {
+		switch {
+		case m.pos == 'a': // "number" isn't "more numb"
+			return known || len(irregular) > 0
+		case len(key) == 3 && key[2] == 's': // "ads", but not "gas", "was" or "his"
+			return known || len(irregular) > 0 || key == "his" || key == "its"
+		}
+		return false
+	})
+	best := map[byte]int{}
+	regular = slices.DeleteFunc(regular, func(m match) bool {
+		rank, ok := best[m.pos]
+		if !ok {
+			best[m.pos] = m.rank
+		}
+		return ok && rank != m.rank
+	})
 
 	// "left" is a word of its own, then a form of "leave". But "led" in lower
-	// case is a form of "lead" before it is an LED.
-	matches := exact
-	if lower || len(exact) > 0 && exact[0].word != text {
-		matches = slices.Concat(exact, irregular)
-	}
-	common := slices.ContainsFunc(exact, func(m match) bool { return m.word == strings.ToLower(m.word) })
-	if len(inflected) > 0 && (len(exact) == 0 || lower && !common) {
-		matches = slices.Concat(inflected, exact)
+	// case is a form of "lead" before it is an LED, and "LED" is nothing else.
+	matches := slices.Concat(exact, irregular, regular)
+	switch lower := strings.ToLower(text); {
+	case !known:
+		out.InflectedForm = text
+	case text != lower && exact[0].word == text, accented(text):
+		matches = exact
+	case len(irregular) > 0 && !slices.ContainsFunc(exact, func(m match) bool { return m.word == strings.ToLower(m.word) }):
+		matches = slices.Concat(irregular, exact, regular)
 		out.InflectedForm = text
 	}
+	if len(matches) == 0 {
+		out.InflectedForm = ""
+	}
+	// Keep each word's parts of speech together.
+	first := map[string]int{}
+	for i, m := range matches {
+		if _, ok := first[m.word]; !ok {
+			first[m.word] = i
+		}
+	}
+	slices.SortStableFunc(matches, func(a, b match) int { return cmp.Compare(first[a.word], first[b.word]) })
 	if err := d.describe(&out, matches); err != nil {
 		return api.Definition{}, err
 	}

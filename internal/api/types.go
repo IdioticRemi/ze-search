@@ -484,6 +484,10 @@ type Rates struct {
 	Rates map[string]float64 `json:"rates"`
 }
 
+type DefineRequest struct {
+	Word string `json:"word"`
+}
+
 // Definition answers a dictionary lookup. It has no groups when the dictionary
 // doesn't know the word.
 type Definition struct {

@@ -62,7 +62,7 @@ import {
   SourcesFailure,
 } from "../components/results";
 import { SavedMatchesCard } from "../components/saved-matches";
-import { DefinitionCard } from "../components/definition-card";
+import { DefinitionCard, NoDefinition } from "../components/definition-card";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
@@ -1051,6 +1051,15 @@ function AuthenticatedSearchPage({
                       <DefinitionCard key={defineWord} definition={definitionQ.data} />
                     </div>
                   )}
+
+                  {/* A phrase is more likely a search that happens to start with "define". */}
+                  {defineWord &&
+                    !/\s/.test(defineWord) &&
+                    definitionQ.data?.groups.length === 0 && (
+                      <div className="mb-6">
+                        <NoDefinition word={defineWord} />
+                      </div>
+                    )}
 
                   {showAI && (
                     <AIAnswer

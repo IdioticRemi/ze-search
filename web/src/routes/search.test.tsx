@@ -856,8 +856,14 @@ test("a definition shows above the results, and an unknown phrase shows nothing"
   ).toBeTruthy();
   expect(fetchSearch).toHaveBeenCalledOnce();
 
+  mocks.params = { q: "define bonjour" };
+  await render();
+  expect(definitionCard()).toBeNull();
+  expect(container.textContent).toContain("“bonjour” isn't in the built-in dictionary");
+
   mocks.params = { q: "define function in python" };
   await render();
+  expect(container.textContent).not.toContain("built-in dictionary");
   expect(getDefinition).toHaveBeenLastCalledWith("function in python", expect.anything());
   expect(definitionCard()).toBeNull();
 });

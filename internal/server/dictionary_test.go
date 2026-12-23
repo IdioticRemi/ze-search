@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -20,13 +19,17 @@ func TestDefineAPI(t *testing.T) {
 	h, fp, _ := newTestServer(t)
 	define := func(word string) (int, api.Definition) {
 		t.Helper()
-		w := do(h, "GET", "/api/define?word="+url.QueryEscape(word), "", nil)
+		body, err := json.Marshal(api.DefineRequest{Word: word})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := do(h, "POST", "/api/define", string(body), nil)
 		var def api.Definition
 		if w.Code == 200 {
 			if err := json.Unmarshal(w.Body.Bytes(), &def); err != nil {
 				t.Fatal(err)
 			}
-			if cc := w.Header().Get("Cache-Control"); cc != "private, max-age=3600" {
+			if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
 				t.Errorf("Cache-Control = %q", cc)
 			}
 		}
@@ -43,7 +46,7 @@ func TestDefineAPI(t *testing.T) {
 	if code, _ := define(strings.Repeat("é", 80)); code != 200 {
 		t.Errorf("80 characters = %d", code)
 	}
-	for _, bad := range []string{"", "  ", strings.Repeat("a", 81), "\xff"} {
+	for _, bad := range []string{"", "  ", strings.Repeat("a", 81)} {
 		if code, _ := define(bad); code != 400 {
 			t.Errorf("%q = %d, want 400", bad, code)
 		}

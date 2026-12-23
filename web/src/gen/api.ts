@@ -643,6 +643,9 @@ export interface Rates {
    */
   rates: { [key: string]: number /* float64 */};
 }
+export interface DefineRequest {
+  word: string;
+}
 /**
  * Definition answers a dictionary lookup. It has no groups when the dictionary
  * doesn't know the word.
