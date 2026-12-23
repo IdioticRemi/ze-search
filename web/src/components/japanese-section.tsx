@@ -77,7 +77,7 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
               <div role="status" className="min-w-0 flex-1 basis-60">
                 <State status={data} />
               </div>
-              {(data.installed || !data.updating) && (
+              {(data.installed || data.problem || !data.updating) && (
                 // Not disabled while busy: that would drop the keyboard focus.
                 <button
                   type="button"

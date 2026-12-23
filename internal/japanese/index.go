@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -365,12 +366,13 @@ func (ix *Index) answer(r Request) ([]api.JapaneseEntry, error) {
 		if HasJapanese(r.Text) {
 			return ix.lookupText(r.Text)
 		}
-		// "potato" is ポテト in romaji too, but nobody means that.
+		// "potato" could be romaji too, but nobody means that. An explicit "in
+		// english" only needs a well-known word: "dewa" is also a place name.
 		english, err := ix.find(keyEnglish + foldEnglish(r.Text))
-		if err != nil || len(english) > 0 {
+		if err != nil || len(english) > 0 && r.Kind == RomajiWord {
 			return nil, err
 		}
-		if r.Kind == ToEnglish {
+		if len(english) == 0 && r.Kind == ToEnglish {
 			return ix.lookupRomaji(r.Text, anyWord)
 		}
 		return ix.lookupRomaji(r.Text, word.wellKnown)
@@ -398,27 +400,12 @@ func (w word) entry(key string) api.JapaneseEntry {
 	if i := slices.IndexFunc(w.Senses, isAsked); i >= 0 {
 		asked = w.Senses[i]
 	}
-	none := func(form) bool { return false }
 	writes := func(f form) bool { return kind == keyJapanese && foldJapanese(f.Text) == folded }
 	// A misspelt reading leads to the right one: こんにちわ to こんにちは.
 	reads := func(f form) bool {
 		return !f.Odd && (writes(f) || kind == keyRomaji && foldRomaji(w.romaji(f)) == folded)
 	}
-	means := func(f form) bool { return applies(asked.ForKana, f.Text) }
-
-	kana := pick(w.Kana, reads, means)
-	kanji := pick(w.Kanji, writes, func(f form) bool {
-		return applies(asked.ForKanji, f.Text) && (!reads(kana) || applies(kana.For, f.Text))
-	})
-	if !reads(kana) {
-		kana = pick(w.Kana, none, func(f form) bool { return means(f) && (kanji.Text == "" || applies(f.For, kanji.Text)) })
-		if kana.Text == "" { // a reading that isn't used for the kanji
-			kanji, kana = form{}, pick(w.Kana, none, means)
-		}
-	}
-	if kana.Text == "" {
-		kana = w.Kana[0]
-	}
+	kanji, kana := w.bestForms(asked, writes, reads)
 
 	out := api.JapaneseEntry{Kanji: kanji.Text, Kana: kana.Text, OtherReadings: []string{}, Senses: []api.JapaneseSense{}}
 	seen := []string{foldJapanese(kana.Text)}
@@ -456,32 +443,49 @@ func (w word) entry(key string) api.JapaneseEntry {
 	return out
 }
 
-// pick returns the form that was looked up, or else the best one to show.
-func pick(forms []form, matches, allowed func(form) bool) form {
-	best, bestCost := form{}, 1<<30
-	for i, f := range forms {
-		if f.Hidden || !allowed(f) {
-			continue
-		}
-		cost := i
-		if !matches(f) {
-			cost += 1000
+// bestForms picks a spelling and a reading that belong together: the ones that
+// were looked up, or else the best to show for the meaning that was asked for.
+func (w word) bestForms(asked sense, writes, reads func(form) bool) (kanji, kana form) {
+	cost := func(i int, f form, wanted bool) int {
+		if !wanted {
+			i += 1000
 		}
 		if f.Odd {
-			cost += 200
+			i += 200
 		}
 		if !f.Common {
-			cost += 100
+			i += 100
 		}
 		// １人 is listed before 一人, but isn't how the word is taught.
 		if strings.ContainsFunc(f.Text, unicode.IsDigit) {
-			cost += 50
+			i += 50
 		}
-		if cost < bestCost {
-			best, bestCost = f, cost
+		return i
+	}
+	kana = w.Kana[0]
+	best := 1 << 30
+	for i, r := range w.Kana {
+		if r.Hidden || !applies(asked.ForKana, r.Text) {
+			continue
+		}
+		reading := cost(i, r, reads(r))
+		// Words without kanji, and readings that aren't used for them: カラオケ
+		// has 空オケ as a rare spelling of からオケ only.
+		if len(w.Kanji) == 0 || r.For != nil && len(r.For) == 0 {
+			if c := reading + 1150; c < best {
+				best, kanji, kana = c, form{}, r
+			}
+		}
+		for j, k := range w.Kanji {
+			if k.Hidden || !applies(asked.ForKanji, k.Text) || !applies(r.For, k.Text) {
+				continue
+			}
+			if c := reading + cost(j, k, writes(k)); c < best {
+				best, kanji, kana = c, k, r
+			}
 		}
 	}
-	return best
+	return kanji, kana
 }
 
 func labels(tags []string, label func(string) string) []string {
@@ -494,9 +498,12 @@ func labels(tags []string, label func(string) string) []string {
 	return out
 }
 
+// verbInHa matches 入る, 嵌まる, 嵌める, 離す and 憚る written in kana.
+var verbInHa = regexp.MustCompile(`^は(?:い[るりっ]|ま[るりっ]|め[るてた]|な[しすれ]|ばか)`)
+
 // romaji spells a reading of this word. In greetings, phrases and the like the
 // particle は is pronounced "wa": こんにちは, ではまた, とはいえ. Laughter (ははは),
-// nouns (葉) and 手に入る (てにはいる) keep "ha".
+// nouns (葉) and verbs (手に入る, 型にはまる) keep "ha".
 func (w word) romaji(f form) string {
 	phrase := slices.ContainsFunc(w.Senses[0].Pos, func(t string) bool {
 		return t == "prt" || t == "conj" || t == "int" || t == "exp"
@@ -511,7 +518,7 @@ func (w word) romaji(f form) string {
 		}
 		last := i == len(rs)-1 && (i == 0 || rs[i-1] != 'は')
 		// Within a phrase, only after these and where kanji forms have it too.
-		inside := i > 0 && i < len(rs)-1 && strings.ContainsRune("でとにて", rs[i-1]) &&
+		inside := i > 0 && i < len(rs)-1 && strings.ContainsRune("でとにて", rs[i-1]) && !verbInHa.MatchString(string(rs[i:])) &&
 			(len(w.Kanji) == 0 || strings.Contains(w.Kanji[0].Text, string(rs[i-1:i+1])))
 		if last || inside {
 			rs[i] = 'わ'

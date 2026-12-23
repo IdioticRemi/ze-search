@@ -25,7 +25,8 @@ test.each([
   "猫 in english",
   "neko in english",
   "ohayo\u0304",
-  "「arigatou」",
+  "「 arigatou 」",
+  "gummooningu",
   "waffuru",
   "burijji",
   "cyotto",
@@ -34,7 +35,7 @@ test.each([
 
 test("long input that almost matches is rejected quickly", () => {
   const start = performance.now();
-  for (const part of ["na", "tsu", "nna", "kka", "nya"]) {
+  for (const part of ["na", "tsu", "mma", "nna", "kka", "nya"]) {
     expect(mayAskForJapanese(`${part.repeat(120)}x`)).toBe(false);
   }
   expect(performance.now() - start).toBeLessThan(500);

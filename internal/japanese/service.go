@@ -167,7 +167,10 @@ func (s *Service) acquire() (_ *Index, release func(), _ error) {
 	s.mu.RLock()
 	if s.index == nil && s.settings.Enabled {
 		s.mu.RUnlock()
-		if err := s.openIndex(); err != nil {
+		s.mu.Lock()
+		err := s.openIndex()
+		s.mu.Unlock()
+		if err != nil {
 			return nil, nil, err
 		}
 		s.mu.RLock()
@@ -180,10 +183,8 @@ func (s *Service) acquire() (_ *Index, release func(), _ error) {
 }
 
 // openIndex opens the installed file, if there is one. A damaged file is
-// removed and downloaded again.
+// removed and downloaded again. Called with mu held.
 func (s *Service) openIndex() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.index != nil || !s.settings.Enabled || s.closed {
 		return nil
 	}
@@ -197,7 +198,11 @@ func (s *Service) openIndex() error {
 		if err := os.Remove(s.path(indexName)); err != nil {
 			return err
 		}
-		s.schedule()
+		if s.settings.FailedAt.IsZero() {
+			s.startUpdate()
+		} else {
+			s.schedule()
+		}
 	default:
 		return err
 	}
@@ -216,19 +221,18 @@ func (s *Service) path(name string) string { return filepath.Join(s.o.Dir, name)
 // Status describes the download for installation management.
 func (s *Service) Status() api.JapaneseStatus {
 	var out api.JapaneseStatus
-	index, release, err := s.acquire()
-	if index != nil {
-		out.Installed = true
-		out.Date, out.Words, out.SizeBytes = index.foot.Date, index.foot.Words, index.size
-	} else {
-		if err != nil {
-			slog.Warn("open the Japanese dictionary failed", "err", err)
-			out.Problem = api.JapaneseProblemStorage
-		}
-		s.mu.RLock()
-		release = s.mu.RUnlock
+	// One lock throughout: settings pages stop polling when nothing is running,
+	// so they must not see the moment between "installed" and "finished".
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.openIndex(); err != nil {
+		slog.Warn("open the Japanese dictionary failed", "err", err)
+		out.Problem = api.JapaneseProblemStorage
 	}
-	defer release()
+	if s.index != nil {
+		out.Installed = true
+		out.Date, out.Words, out.SizeBytes = s.index.foot.Date, s.index.foot.Words, s.index.size
+	}
 	out.Enabled = s.settings.Enabled
 	out.Updating = s.update != nil
 	if s.settings.Problem != "" {

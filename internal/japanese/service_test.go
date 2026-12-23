@@ -380,15 +380,31 @@ func TestTurningOffStopsADownload(t *testing.T) {
 // An update that finishes while the feature is turned off can't turn it on.
 func TestTurningOffDuringTheEndOfAnUpdate(t *testing.T) {
 	e := newEnv(t)
-	for range 100 {
-		if err := e.SetEnabled(context.Background(), true); err != nil {
-			t.Fatal(err)
+	e.enable(true)
+	stored := func() (v settings) {
+		if err := e.st.Setting(context.Background(), settingsKey, &v); err != nil {
+			t.Error(err)
 		}
-		e.enable(false)
-		var stored settings
-		if err := e.st.Setting(context.Background(), settingsKey, &stored); err != nil || stored != (settings{}) {
-			t.Fatalf("stored %+v, %v", stored, err)
-		}
+		return v
+	}
+	// A failed request leaves the update nothing to do but record its result.
+	// Hold the lock it needs for that, and let it queue there before the feature
+	// is turned off.
+	e.up.set(func() { e.up.err = errors.New("no route") })
+	e.mu.Lock()
+	e.startUpdate()
+	running := e.update
+	<-time.After(50 * time.Millisecond)
+	off := make(chan error)
+	go func() { off <- e.SetEnabled(context.Background(), false) }()
+	<-time.After(50 * time.Millisecond)
+	e.mu.Unlock()
+	if err := <-off; err != nil {
+		t.Fatal(err)
+	}
+	<-running.done
+	if v := stored(); v != (settings{}) {
+		t.Errorf("stored %+v", v)
 	}
 }
 

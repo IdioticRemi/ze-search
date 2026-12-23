@@ -34,8 +34,8 @@ const (
 type Request struct {
 	Kind Kind
 	Text string
-	// Whole is set when words that usually introduce Text were left out of it
-	// but could belong to it, as in "what's up in japanese".
+	// Whole is set when a question that was left out of Text could belong to
+	// it, as in "what's up in japanese".
 	Whole string
 }
 
@@ -77,7 +77,9 @@ func Recognize(q string) Request {
 	if text := match(toJapanese); text != "" {
 		whole := ""
 		if m := inJapanese.FindStringSubmatch(q); m != nil && unquote(m[1]) != text {
-			whole = unquote(m[1])
+			if w := unquote(m[1]); strings.HasPrefix(strings.ToLower(w), "what") {
+				whole = w // "say goodbye" is not about saying
+			}
 		}
 		return Request{Kind: ToJapanese, Text: text, Whole: whole}
 	}

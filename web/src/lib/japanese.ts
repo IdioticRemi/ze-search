@@ -5,7 +5,7 @@ const SCRIPT = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
 // Each position can match in one way only, so long input can't backtrack: this
 // runs while rendering.
 const ROMAJI =
-  /^(?=.{5})(?:(?:([kgsztdbpcfhjv])(?=\1)|t(?=ch))?(?:[kgnhbpmrzjstc]y|dz|sh|ch|ts|[kgsztdnhbpmrywjfv])?[aiueoāīūēōâîûêô]|n(?![aiueoāīūēōâîûêôy])'?|m(?=[bp]))+$/i;
+  /^(?=.{5})(?:(?:([kgsztdbpcfhjvmrwy])(?=\1)|t(?=ch))?(?:[kgnhbpmrzjstc]y|dz|sh|ch|ts|[kgsztdnhbpmrywjfv])?[aiueoāīūēōâîûêô]|n(?![aiueoāīūēōâîûêôy])'?|m(?=[bp]))+$/i;
 const QUOTES = /^["'“”‘’「」『』]+|["'“”‘’「」『』]+$/g;
 
 /**
@@ -18,11 +18,13 @@ export function mayAskForJapanese(q: string): boolean {
   const s = q
     .normalize("NFC")
     .trim()
-    .replace(/[\s?!.？！。]+$/, "");
+    .replace(/[\s?!.？！。]+$/, "")
+    .replace(QUOTES, "")
+    .trim();
   if (!s || s.startsWith("!")) return false;
   const words = /\s/.test(s);
   if (words) return /\b(?:japanese|english)\b/i.test(s);
-  return SCRIPT.test(s) || ROMAJI.test(s.replace(QUOTES, ""));
+  return SCRIPT.test(s) || ROMAJI.test(s);
 }
 
 /**
