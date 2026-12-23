@@ -45,10 +45,11 @@ const PRIVATE_SUFFIX =
  */
 export function iconHost(url: string): string | null {
   if (!URL.canParse(url)) return null;
-  const { protocol, hostname, username, password } = new URL(url);
+  const { protocol, hostname } = new URL(url);
   const host = hostname.replace(/\.$/, "");
   if (protocol !== "http:" && protocol !== "https:") return null;
-  if (username || password) return null;
+  // The parser drops an empty "@", which the server still refuses.
+  if (/^[^/]*\/\/[^/?#]*@/.test(url)) return null;
   if (!host.includes(".") || /^[\d.]+$/.test(host) || PRIVATE_SUFFIX.test(host)) return null;
   return host;
 }

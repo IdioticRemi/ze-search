@@ -13,6 +13,8 @@ test.each([
   ["http://nas.local./", null],
   ["ftp://example.com", null],
   ["https://me:pw@example.com/", null],
+  ["https://@example.com/", null],
+  ["https://example.com/@me", "example.com"],
   ["not a url", null],
 ])("icon host for %s is %s", (url, host) => {
   expect(iconHost(url)).toBe(host);

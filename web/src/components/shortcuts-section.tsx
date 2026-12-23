@@ -32,6 +32,7 @@ export function ShortcutsSection() {
   const [announcement, setAnnouncement] = useState("");
   const [kind, setKind] = useState<Kind>("bang");
   const list = useRef<HTMLUListElement>(null);
+  const addForm = useRef<HTMLDivElement>(null);
   const shortcuts = prefs?.shortcuts ?? [];
   const states = useShortcutStates(shortcuts);
   const rejected =
@@ -77,7 +78,12 @@ export function ShortcutsSection() {
     if (full) return;
     update([...shortcuts, s], `${s.label} added`, () => {
       onSaved?.();
-      if (shortcuts.length + 1 >= MAX_SHORTCUTS) document.getElementById("shortcuts")?.focus();
+      // The form is about to hide; don't take focus from anywhere else.
+      if (
+        shortcuts.length + 1 >= MAX_SHORTCUTS &&
+        addForm.current?.contains(document.activeElement)
+      )
+        document.getElementById("shortcuts")?.focus();
     });
     setAdding(true);
   }
@@ -153,7 +159,7 @@ export function ShortcutsSection() {
             </p>
           )}
           {/* Stays mounted when full, so a refused link keeps its draft. */}
-          <div hidden={!showAdd} className="pb-4">
+          <div ref={addForm} hidden={!showAdd} className="pb-4">
             <Segmented<Kind>
               label="Add a shortcut"
               value={kind}

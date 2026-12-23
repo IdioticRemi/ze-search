@@ -717,19 +717,23 @@ test("a failed bang lookup keeps the bang as text, and a late one can't undo a n
     ),
   );
   const input = container.querySelector("textarea")!;
+  vi.stubGlobal("requestAnimationFrame", (run: () => void) => (run(), 0));
+  const bang = { name: "Bang", domain: "example.com", url: "", source: "custom" };
+  vi.mocked(lookupBang).mockResolvedValueOnce({ ...bang, trigger: "old" });
+  await act(async () => ref.current!.insertBang("old"));
+  expect(container.querySelector('[aria-label^="Bang active"]')).not.toBeNull();
   await typeInto(input, "css !important rules");
   vi.mocked(lookupBang).mockRejectedValueOnce(new Error("offline"));
   await act(async () => ref.current!.insertBang("zz"));
   expect(input.value).toBe("!zz css !important rules");
+  expect(container.querySelector('[aria-label^="Bang active"]')).toBeNull();
   expect(document.activeElement).toBe(input);
 
   let finish!: (bang: Bang) => void;
   vi.mocked(lookupBang).mockReturnValueOnce(new Promise((done) => (finish = done)));
   await act(async () => ref.current!.insertBang("late"));
   await act(async () => ref.current!.clearBang());
-  await act(async () =>
-    finish({ trigger: "late", name: "Late", domain: "example.com", url: "", source: "custom" }),
-  );
+  await act(async () => finish({ ...bang, trigger: "late" }));
   expect(input.value).toBe("css !important rules");
   expect(container.querySelector('[aria-label^="Bang active"]')).toBeNull();
 });

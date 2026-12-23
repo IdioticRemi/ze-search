@@ -39,7 +39,7 @@ export type SearchBoxHandle = {
   /** Drops any bang, keeps the query and focuses the field. */
   clearBang: () => void;
   /** Focuses and selects the search input so the user can edit the query. */
-  focus: () => void;
+  focus: (options?: { select: boolean }) => void;
 };
 
 type Props = {
@@ -300,6 +300,7 @@ export function SearchBox({
   const latestInsert = useRef(0);
 
   function activateChip(bang: Bang | null, rest: string) {
+    latestInsert.current++;
     setChip(bang);
     setValue(rest);
     setTyped(rest);
@@ -352,26 +353,19 @@ export function SearchBox({
   }
 
   useImperativeHandle(ref, () => ({
-    clearBang: () => {
-      latestInsert.current++;
-      activateChip(null, withoutBang(typed));
-    },
+    clearBang: () => activateChip(null, withoutBang(typed)),
     insertBang: (trigger) => {
       const insert = ++latestInsert.current;
       void resolveBang(trigger).then((bang) => {
         if (insert !== latestInsert.current) return;
         const rest = withoutBang(inputRef.current?.value ?? "");
-        if (bang) {
-          activateChip(bang, rest);
-          return;
-        }
-        update(`!${trigger} ${rest}`);
-        inputRef.current?.focus();
+        activateChip(bang, bang ? rest : `!${trigger} ${rest}`);
       });
     },
-    focus: () => {
+    focus: ({ select } = { select: true }) => {
       inputRef.current?.focus();
-      inputRef.current?.select();
+      if (select) inputRef.current?.select();
+      else inputRef.current?.setSelectionRange(displayedValue.length, displayedValue.length);
     },
   }));
 
