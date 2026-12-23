@@ -45,6 +45,7 @@ import {
   useCreateCollection,
 } from "../lib/saved";
 import { PlaceItem } from "./places";
+import { OpensIn, OutLink } from "./out-link";
 
 const PlaceMap = lazy(() => import("./place-map"));
 
@@ -509,14 +510,15 @@ function SavedCard({
             )}
           </div>
           <h3 className="mt-0.5 text-[1.0625rem] leading-6 font-medium text-pretty wrap-anywhere">
-            <a
-              href={item.url}
-              {...linkProps(prefs.openInNewTab)}
+            <OutLink
+              url={item.url}
+              newTab={prefs.openInNewTab}
               className="text-link underline-offset-[3px] visited:text-visited hover:underline"
             >
               {title}
-            </a>
+            </OutLink>
           </h3>
+          <OpensIn url={item.url} className="mt-0.5 block text-[0.8125rem]" />
           {meta.length > 0 && <p className="mt-0.5 text-sm text-muted">{meta.join(" · ")}</p>}
           {item.snippet && (
             <p className="mt-1 line-clamp-2 text-[0.9375rem] leading-6 text-fg-soft">

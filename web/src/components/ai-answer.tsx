@@ -13,8 +13,8 @@ import {
   type Inline,
 } from "../lib/ai";
 import type { SearchParams } from "../lib/api";
-import { linkProps } from "../lib/links";
 import { Favicon } from "./favicon";
+import { OutLink } from "./out-link";
 
 /**
  * AI answer panel. It reserves a fixed height from the first render (before
@@ -387,10 +387,10 @@ function AnswerSources({
   const overflowId = useId();
   const remaining = sources.length - 3;
   const link = (source: AISource) => (
-    <a
+    <OutLink
       key={source.n}
-      href={source.url}
-      {...linkProps(newTab)}
+      url={source.url}
+      newTab={newTab}
       title={source.title}
       className="group inline-flex h-11 min-w-0 items-center rounded-md outline-none sm:h-[1.9375rem]"
     >
@@ -405,7 +405,7 @@ function AnswerSources({
         <span className="min-w-0 truncate">{source.host}</span>
         {read.includes(source.n) && <span className="sr-only">(page read)</span>}
       </span>
-    </a>
+    </OutLink>
   );
   return (
     <footer className="min-w-0 border-t border-line pt-2">
@@ -496,15 +496,15 @@ function renderInline(parts: Inline[], sources: AISource[], newTab: boolean): Re
       case "cite": {
         const s = sources[p.n - 1];
         return (
-          <a
+          <OutLink
             key={i}
-            href={s.url}
-            {...linkProps(newTab)}
+            url={s.url}
+            newTab={newTab}
             title={`${s.title} (${s.host})`}
             className="mx-px inline-grid h-[1.15rem] min-w-[1.15rem] place-items-center rounded bg-raised px-1 align-[1px] font-mono text-[0.68rem] font-medium text-muted no-underline hover:bg-link hover:text-surface"
           >
             {p.n}
-          </a>
+          </OutLink>
         );
       }
       default:

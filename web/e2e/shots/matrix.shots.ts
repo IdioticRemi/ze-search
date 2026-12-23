@@ -39,6 +39,7 @@ const noneCompareViews = viewsInGroup(selectedViews, "none-compare");
 const noneAlertsViews = viewsInGroup(selectedViews, "none-alerts");
 const noneShortcutsViews = viewsInGroup(selectedViews, "none-shortcuts");
 const noneJapaneseViews = viewsInGroup(selectedViews, "none-japanese");
+const noneFrontendsViews = viewsInGroup(selectedViews, "none-frontends");
 const keyViews = viewsInGroup(selectedViews, "key");
 const setupViews = viewsInGroup(selectedViews, "setup");
 
@@ -509,6 +510,60 @@ test.describe("shots: home shortcuts", () => {
             await openSettingsSection(page, "shortcuts");
             await expect(page.getByText(/this lens was deleted/)).toBeVisible();
             await page.locator("#shortcuts").evaluate((el) => el.scrollIntoView());
+          }
+          await capture(page, outDir, view, theme, vp.name);
+        }
+      }
+    }
+  });
+});
+
+test.describe("shots: preferred front ends", () => {
+  test.skip(noneFrontendsViews.length === 0, "no front end views selected");
+
+  test("capture preferred front ends", async ({ page }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await page.goto("/");
+    // A build from before front ends existed refuses the field: capture it without rules.
+    await page.evaluate(async () => {
+      const prefs = (await (await fetch("/api/prefs")).json()) as Record<string, unknown>;
+      await fetch("/api/prefs", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...prefs,
+          frontends: [
+            { site: "youtube.com", origin: "https://invidious.example" },
+            { site: "docs.rs", origin: "http://nas:3000" },
+          ],
+        }),
+      });
+    });
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        for (const view of noneFrontendsViews) {
+          if (view === "settings-frontends") {
+            await page.goto("/settings");
+            await expect(page.getByText("Safe search")).toBeVisible();
+            await page
+              .locator("#frontends, #domains")
+              .last()
+              .evaluate((el) => el.scrollIntoView());
+          } else {
+            const type = view === "frontends-videos" ? "&type=videos" : "";
+            await page.goto(`/search?q=${encodeURIComponent(QUERY)}${type}`);
+            await expect(page.locator("[data-result]").first()).toBeVisible();
+            if (view === "frontends-menu") {
+              await page
+                .getByRole("button", { name: /^Site rules for / })
+                .first()
+                .click();
+              await expect(page.getByRole("menu")).toBeVisible();
+            }
           }
           await capture(page, outDir, view, theme, vp.name);
         }

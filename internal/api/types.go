@@ -240,6 +240,20 @@ type Prefs struct {
 	// Shortcuts are shown under the home page search box, in order. An empty
 	// list hides the row.
 	Shortcuts []Shortcut `json:"shortcuts"`
+	// Frontends are applied by the browser when it renders a link; everything
+	// else keeps the original address.
+	Frontends []Frontend `json:"frontends"`
+}
+
+// Frontend opens links to a site in another address with the same structure,
+// such as youtube.com in the owner's Invidious.
+type Frontend struct {
+	// Site is a domain, matched with its subdomains. youtube.com, reddit.com
+	// and x.com also cover their other domains, such as youtu.be.
+	Site string `json:"site"`
+	// Origin is a scheme, host and optional port. The server never contacts
+	// it, so private and plain-http addresses are allowed.
+	Origin string `json:"origin"`
 }
 
 type ShortcutKind string

@@ -17,6 +17,7 @@ import {
   Sparkles,
   ListFilter,
   ScanSearch,
+  Signpost,
   Zap,
   Globe,
   Check,
@@ -41,6 +42,7 @@ import { HistorySection } from "../components/history-section";
 import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
 import { SaveStatus, Section } from "../components/settings-section";
+import { FrontendsSection } from "../components/frontends-section";
 import { ShortcutsSection } from "../components/shortcuts-section";
 import { JapaneseSection } from "../components/japanese-section";
 import { TabsSection } from "../components/tabs-section";
@@ -81,6 +83,7 @@ const NONE_SECTIONS = [
   { id: "japanese", icon: Languages, label: "Japanese" },
   { id: "ai", icon: Sparkles, label: "AI answers" },
   { id: "domains", icon: ListFilter, label: "Site rules" },
+  { id: "frontends", icon: Signpost, label: "Front ends" },
   { id: "lenses", icon: ScanSearch, label: "Lenses" },
   { id: "bangs", icon: Zap, label: "Bangs" },
   { id: "browser", icon: Globe, label: "Browser setup" },
@@ -94,6 +97,7 @@ const KEY_SECTIONS = [
   { id: "history", icon: History, label: "Search history" },
   { id: "ai", icon: Sparkles, label: "AI answers" },
   { id: "domains", icon: ListFilter, label: "Site rules" },
+  { id: "frontends", icon: Signpost, label: "Front ends" },
   { id: "lenses", icon: ScanSearch, label: "Lenses" },
   { id: "bangs", icon: Zap, label: "Bangs" },
   { id: "browser", icon: Globe, label: "Browser setup" },
@@ -329,6 +333,7 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           {!keyMode && <JapaneseSection />}
           <AISection />
           <DomainsSection />
+          <FrontendsSection />
           <LensesSection />
           <BangsSection />
           <BrowserSection keyMode={keyMode} />

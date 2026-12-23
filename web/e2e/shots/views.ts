@@ -16,6 +16,7 @@ export type ViewGroup =
   | "none-alerts"
   | "none-shortcuts"
   | "none-japanese"
+  | "none-frontends"
   | "key"
   | "setup";
 
@@ -82,6 +83,12 @@ export const VIEW_DEFS = [
   // Home shortcuts: one of each kind plus a deleted lens.
   { name: "home-shortcuts", group: "none-shortcuts", core: false },
   { name: "settings-shortcuts", group: "none-shortcuts", core: false },
+
+  // Preferred front ends: rules for YouTube and docs.rs.
+  { name: "frontends-results", group: "none-frontends", core: false },
+  { name: "frontends-videos", group: "none-frontends", core: false },
+  { name: "frontends-menu", group: "none-frontends", core: false },
+  { name: "settings-frontends", group: "none-frontends", core: false },
 
   // Japanese dictionary, downloaded from the stub.
   { name: "japanese", group: "none-japanese", core: false },
