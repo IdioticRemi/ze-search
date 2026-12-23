@@ -134,7 +134,7 @@ func (p *Peeker) fetch(ctx context.Context, raw string) (*api.PeekArticle, error
 		return nil, err
 	}
 	final, err := url.Parse(res.FinalURL)
-	if err != nil {
+	if err != nil || len(res.FinalURL) > maxPeekURL {
 		return nil, ErrUnreadable
 	}
 	body := res.Body
@@ -143,7 +143,11 @@ func (p *Peeker) fetch(ctx context.Context, raw string) (*api.PeekArticle, error
 	}
 	// Some publishers send the whole article and hide it in the browser. Peek
 	// must not become a way around that.
-	if paywall.Gated(body, res.Header.Get("Content-Type"), []string{raw, res.FinalURL}) {
+	gated, err := paywall.Gated(ctx, body, res.Header.Get("Content-Type"), res.FinalURL)
+	if err != nil {
+		return nil, err
+	}
+	if gated {
 		return nil, ErrRestricted
 	}
 	a, err := ExtractArticle(ctx, body, res.Header.Get("Content-Type"), final)

@@ -97,6 +97,12 @@ var articleCloses = map[string][]string{
 	"hr": {"p"}, "figure": {"p"}, "fieldset": {"p"}, "details": {"p"}, "address": {"p"},
 }
 
+// Start tags that also end a link left open in what they close. Others, like
+// a heading, may well be inside the link.
+var endsLinks = map[string]bool{
+	"p": true, "li": true, "dt": true, "dd": true, "td": true, "th": true, "tr": true, "tbody": true, "tfoot": true,
+}
+
 // The attributes articleWriter reads; the tree keeps no others.
 var keptAttrs = map[string]bool{
 	"href": true, "start": true, "reversed": true, "value": true, "content": true, "datetime": true,
@@ -178,10 +184,11 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 			}
 			// Optional end tags. Formatting and links left open inside the
 			// element that ends here end with it.
-			for i := len(stack) - 1; i > 0; i-- {
-				if last := stack[i].Data; slices.Contains(closes[tag], last) || slices.Contains(articleCloses[tag], last) {
+			ends, alsoEnds := closes[tag], articleCloses[tag]
+			for i := len(stack) - 1; i > 0 && (ends != nil || alsoEnds != nil); i-- {
+				if last := stack[i].Data; slices.Contains(ends, last) || slices.Contains(alsoEnds, last) {
 					popTo(i)
-				} else if !formatting[last] && last != "a" {
+				} else if !formatting[last] && (last != "a" || !endsLinks[tag]) {
 					break
 				}
 			}
@@ -210,15 +217,17 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 		case html.EndTagToken:
 			name, _ := z.TagName()
 			tag := string(name)
-			// Inside a left-out element any end tag may close it, or a stray
-			// one would hide the rest of the page.
-			inline := formatting[tag] && dropDepth == 0
+			inline, crossed := formatting[tag], false
 			for i := len(stack) - 1; i > 0; i-- {
 				if stack[i].Data == tag {
-					popTo(i)
+					// A left-out icon must end, or it hides the rest of the page.
+					if !crossed || stack[i].drop {
+						popTo(i)
+					}
 					break
 				}
-				if inline && articleBlocks[stack[i].Data] {
+				crossed = crossed || (inline && articleBlocks[stack[i].Data])
+				if crossed && dropDepth == 0 {
 					break
 				}
 			}
@@ -229,7 +238,8 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 func hidesElement(style string) bool {
 	for decl := range strings.SplitSeq(strings.ToLower(style), ";") {
 		name, value, _ := strings.Cut(decl, ":")
-		value = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "!important"))
+		value, _, _ = strings.Cut(value, "!") // "! important"
+		value = strings.TrimSpace(value)
 		switch strings.TrimSpace(name) {
 		case "display":
 			if value == "none" {
@@ -271,6 +281,11 @@ func contentRoot(doc *html.Node) *html.Node {
 	root, total := doc, visit(doc)
 	if size["main"]*2 > total {
 		root, total = best["main"], size["main"]
+		for n := root.Parent; n != nil; n = n.Parent {
+			if n.Data == "article" {
+				return n // with its title and standfirst
+			}
+		}
 		clear(size) // from here on, only articles inside main count
 		visit(root)
 	}
@@ -463,7 +478,7 @@ func listNumber(s string) (int, bool) {
 }
 
 func hasWord(n *html.Node) bool {
-	if strings.ContainsFunc(n.Data, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) && n.Type == html.TextNode {
+	if n.Type == html.TextNode && strings.ContainsFunc(n.Data, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
 		return true
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {

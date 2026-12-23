@@ -104,6 +104,10 @@ func TestExtractArticleOrdinaryLayouts(t *testing.T) {
 		"hidden icon":                 {`<span aria-hidden="true"><p>Icon</span><article><p>` + story + `</p></article>`, "harbour floods", "Icon"},
 		"animated text":               {`<div style="backface-visibility: hidden"><p>` + story + `</p></div><p style="display:none !important">Gone</p>`, "harbour floods", "Gone"},
 		"icon with a style":           {`<svg><title/><style/><path/></svg><p>` + story, "harbour floods", ""},
+		"spaced important":            {`<p style="display:none ! important">Gone</p><p>` + story, "harbour floods", "Gone"},
+		"stray tag when hidden":       {`<b><p hidden>Gone</b> too</p><span><div hidden><p>Gone</span><p>also</div></span><p>` + story, "harbour floods", "also"},
+		"linked heading":              {`<p><a href="/x"><h2>Linked words</h2></a><p>` + story, "[Linked words](https://a.example/x)", ""},
+		"main inside article":         {`<article><h1>Title</h1><main><p>` + story + `</p></main></article>`, "heading1: Title", ""},
 		"unusable date":               {`<meta name="date" content="9999-12-31T23:59:59-01:00"><p>` + story, "harbour floods", ""},
 	} {
 		a, err := ExtractArticle(t.Context(), []byte(c.body), "text/html", final)
@@ -320,6 +324,28 @@ func TestPeekerFailuresAreExplainedAndForgotten(t *testing.T) {
 	}
 	if logs.Len() > 0 {
 		t.Errorf("peeking logged: %s", logs.String())
+	}
+}
+
+// Metadata that names very many addresses can't outlast the deadline.
+func TestPeekerDeadlineCoversMetadata(t *testing.T) {
+	article := `{"@type":"Article","isAccessibleForFree":false,"url":[` + strings.TrimSuffix(strings.Repeat(`"a",`, 15), ",") + `]},`
+	page := `<script type="application/ld+json">[` + strings.Repeat(article, 12_000) + `{}]</script>`
+	u := "https://a.example/" + strings.Repeat("p/", 1000)
+	ctx, cancel := context.WithCancel(t.Context())
+	f := &fakePrefix{get: func(context.Context, string) (fetch.PrefixResponse, error) {
+		cancel()
+		return fetch.PrefixResponse{Body: []byte(page), Header: http.Header{"Content-Type": {"text/html"}}, FinalURL: u}, nil
+	}}
+	p := NewPeeker(f)
+	if _, err := p.Read(ctx, "", u, signed(p, "", u)); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled during metadata: %v", err)
+	}
+	f.get = func(context.Context, string) (fetch.PrefixResponse, error) {
+		return fetch.PrefixResponse{Body: []byte(page), Header: http.Header{"Content-Type": {"text/html"}}, FinalURL: u + strings.Repeat("p", maxPeekURL)}, nil
+	}
+	if _, err := p.Read(t.Context(), "", u, signed(p, "", u)); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("overlong final address: %v", err)
 	}
 }
 
