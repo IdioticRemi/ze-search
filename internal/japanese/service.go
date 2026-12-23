@@ -229,7 +229,7 @@ func (s *Service) Status() api.JapaneseStatus {
 		slog.Warn("open the Japanese dictionary failed", "err", err)
 		out.Problem = api.JapaneseProblemStorage
 	}
-	if s.index != nil {
+	if s.index != nil && s.settings.Enabled {
 		out.Installed = true
 		out.Date, out.Words, out.SizeBytes = s.index.foot.Date, s.index.foot.Words, s.index.size
 	}

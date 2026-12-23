@@ -468,11 +468,13 @@ func (w word) bestForms(asked sense, writes, reads func(form) bool) (kanji, kana
 		if r.Hidden || !applies(asked.ForKana, r.Text) {
 			continue
 		}
-		reading := cost(i, r, reads(r))
-		// Words without kanji, and readings that aren't used for them: カラオケ
-		// has 空オケ as a rare spelling of からオケ only.
-		if len(w.Kanji) == 0 || r.For != nil && len(r.For) == 0 {
-			if c := reading + 1150; c < best {
+		// A common reading matters more than how common its kanji are: ちょっと
+		// with the rare 一寸 comes before チョット.
+		reading := 4 * cost(i, r, reads(r))
+		// Readings without kanji to show: カラオケ has 空オケ as a rare spelling
+		// of からオケ only.
+		if !slices.ContainsFunc(w.Kanji, func(k form) bool { return !k.Hidden && applies(r.For, k.Text) }) {
+			if c := reading + 1350; c < best {
 				best, kanji, kana = c, form{}, r
 			}
 		}
@@ -499,7 +501,7 @@ func labels(tags []string, label func(string) string) []string {
 }
 
 // verbInHa matches 入る, 嵌まる, 嵌める, 離す and 憚る written in kana.
-var verbInHa = regexp.MustCompile(`^は(?:い[るりっ]|ま[るりっ]|め[るてた]|な[しすれ]|ばか)`)
+var verbInHa = regexp.MustCompile(`^は(?:い[るりっ]|ま[るりっ]|め[るてた]|な[すれ]|ばか)`)
 
 // romaji spells a reading of this word. In greetings, phrases and the like the
 // particle は is pronounced "wa": こんにちは, ではまた, とはいえ. Laughter (ははは),
