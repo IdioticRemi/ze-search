@@ -25,6 +25,7 @@ import { hasBang } from "../lib/format";
 import {
   clearSearchHistory,
   dedupeRemoteSuggestions,
+  looksSensitiveQuery,
   matchHistoryEntries,
   recordSearchHistory,
   removeSearchHistoryEntry,
@@ -138,7 +139,8 @@ export function SearchBox({
     !bangMode &&
     prefs.suggestions &&
     debounced.length > 0 &&
-    !hasBang(debounced);
+    !hasBang(debounced) &&
+    !looksSensitiveQuery(debounced);
   const { data: suggestions = [] } = useQuery({
     queryKey: ["suggest", debounced],
     queryFn: ({ signal }) => fetchSuggestions(debounced, signal),

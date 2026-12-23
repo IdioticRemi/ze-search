@@ -92,7 +92,7 @@ When data does leave your server, here is exactly where it goes:
 - **Alerts (opt-in per search):** A watch exists only because you created it from a results page after seeing its exact query, schedule, providers, and costs. Once a day your server sends that query (with your language and safe-search settings) to the eligible providers only (primary, free, and allowed to keep results: never Brave, Mojeek, or fallback providers). The watched query, the links it has already seen, and the new links it found are stored encrypted (profile key in `ZE_AUTH=key`, `ZE_SECRET_KEY` in `ZE_AUTH=none`; without a key alerts are off) until you delete the watch. This is not a search history: the server still never stores the searches you run.
 - **Bangs:** Bang triggers are matched locally on your server and redirected straight to the destination site. Your browser navigates directly to that site with your search terms.
 - **Optional features (off by default in `ZE_AUTH=key` mode):**
-  - *Search suggestions* send unfinished queries to SearXNG autocomplete while you type.
+  - *Search suggestions* send unfinished queries to SearXNG autocomplete while you type, except text recognised as a password, key or token.
   - *Local place searches* send queries that look local to OpenStreetMap services via SearXNG.
   - *Currency conversion* downloads the European Central Bank's daily reference rates XML from your server (no search terms or amounts are sent).
   - *Per-article paywall checks* fetch up to 3 eligible result links per page from your server to inspect publisher markup; those sites see your server's IP even if you don't click the result.

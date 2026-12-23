@@ -46,6 +46,8 @@ type fakeProvider struct {
 	last        provider.Query
 	corrections []string
 	suggestions []string
+	// suggested records every text that reached autocomplete.
+	suggested []string
 }
 
 func (f *fakeProvider) Verticals() []provider.Vertical {
@@ -103,6 +105,7 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 }
 
 func (f *fakeProvider) Suggest(_ context.Context, text string) ([]string, error) {
+	f.suggested = append(f.suggested, text)
 	return []string{text + " one", text + " two"}, nil
 }
 
@@ -776,6 +779,39 @@ func TestSuggestAndOpenSearch(t *testing.T) {
 	w = do(h, "GET", "/opensearch.xml", "", nil)
 	if !strings.Contains(w.Body.String(), `template="https://search.test/search?q={searchTerms}"`) {
 		t.Fatalf("opensearch: %s", w.Body)
+	}
+}
+
+// The address bar calls /suggest directly, so the server must keep credentials
+// away from autocomplete whatever the web app does.
+func TestSuggestNeverForwardsCredentials(t *testing.T) {
+	b, err := os.ReadFile("testdata/sensitive-queries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases struct{ Sensitive, Ordinary []string }
+	if err := json.Unmarshal(b, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases.Sensitive) == 0 || len(cases.Ordinary) == 0 {
+		t.Fatal("no cases")
+	}
+	h, fp, _ := newTestServer(t)
+	for _, q := range cases.Sensitive {
+		w := do(h, "GET", "/suggest?q="+url.QueryEscape(q), "", nil)
+		var got []any
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got) != 2 || len(got[1].([]any)) != 0 {
+			t.Errorf("%q: %d %s, want an empty list", q, w.Code, w.Body)
+		}
+	}
+	if len(fp.suggested) != 0 {
+		t.Errorf("sent to autocomplete: %q", fp.suggested)
+	}
+	for _, q := range cases.Ordinary {
+		do(h, "GET", "/suggest?q="+url.QueryEscape(q), "", nil)
+	}
+	if !slices.Equal(fp.suggested, cases.Ordinary) {
+		t.Errorf("autocomplete got %q, want %q", fp.suggested, cases.Ordinary)
 	}
 }
 

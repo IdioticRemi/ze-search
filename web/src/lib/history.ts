@@ -128,7 +128,10 @@ function looksLikeRandomBase64UrlKey(token: string): boolean {
   return classes >= 2;
 }
 
-/** Excludes obvious credentials, API keys, JWTs, and auth-link tokens from local history. */
+/**
+ * Obvious credentials, API keys, JWTs, and auth-link tokens: kept out of local
+ * history and never sent to autocomplete. Mirrored by internal/server/sensitive.go.
+ */
 export function looksSensitiveQuery(raw: string): boolean {
   const q = normalizeHistoryQuery(raw);
   if (!q) return false;

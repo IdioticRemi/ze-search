@@ -1,0 +1,33 @@
+{
+  "sensitive": [
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "account key AAAAAAAAAAAAAAAAAAAAAbbbbbbbbbbbbbbbbbbbbbb",
+    "my recovery key is AAAAAAAAAAAAAAAAAAAAAbbbbbbbbbbbbbbbbbbbbbb.",
+    "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz AAAAAAAAAAAAAAAAAAAAAbbbbbbbbbbbbbbbbbbbbbb",
+    "recovery key: shortsecret",
+    "https://search.example/access#k=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "https://search.example/page?t=cccccccccccccccc",
+    "https://user:pass@example.com/private",
+    "curl -H 'Authorization: Bearer DDDDDDDDDDDDDDDDDDDDDDDD'",
+    "api_key=supersecret123",
+    "password:mysecretpassword",
+    "sk-EEEEEEEEEEEEEEEEEEEEEEEE",
+    "fix 401 with ghp_FFFFFFFFFFFFFFFFFFFFFFFF",
+    "AKIAAAAAAAAAAAAAAAAA",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456",
+    "token\t=\nxxxxxxxx"
+  ],
+  "ordinary": [
+    "how to rotate api key",
+    "my account key settings",
+    "what is a bearer token",
+    "password manager comparison",
+    "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz word",
+    "https://example.com/a?page=2",
+    "user@example.com",
+    "commit a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "sk-learn tutorial",
+    "t=5 minutes",
+    "hello"
+  ]
+}
