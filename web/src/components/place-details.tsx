@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Result } from "../gen/api";
 import { useMapsTarget } from "../lib/device";
@@ -8,27 +8,8 @@ import { linkProps } from "../lib/links";
 import { categoryLabel, mapLinks } from "../lib/map-links";
 import { weeklyOpeningHours } from "../lib/opening-hours";
 import { hasNestedPopup } from "../lib/overlays";
+import { useIsDesktop } from "../lib/use-desktop";
 import { HoursLine, PlaceActions } from "./places";
-
-const DESKTOP_QUERY = "(min-width: 1024px)";
-
-function subscribeDesktop(callback: () => void) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return () => {};
-  }
-  const media = window.matchMedia(DESKTOP_QUERY);
-  media.addEventListener("change", callback);
-  return () => media.removeEventListener("change", callback);
-}
-
-function getDesktopSnapshot() {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
-  return window.matchMedia(DESKTOP_QUERY).matches;
-}
-
-function useIsDesktop() {
-  return useSyncExternalStore(subscribeDesktop, getDesktopSnapshot, () => true);
-}
 
 function focusableElements(root: HTMLElement): HTMLElement[] {
   return [

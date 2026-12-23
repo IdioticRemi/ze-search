@@ -17,8 +17,12 @@ import (
 // exact hostname for fetches and any leading labels in stored policy keys.
 func ASCIIHost(host string) string {
 	host = strings.TrimSpace(host)
-	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
-		host = ascii
+	// Real names are far shorter. Encoding takes quadratic time, and pages
+	// choose the hosts in their metadata.
+	if len(host) <= 1024 {
+		if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+			host = ascii
+		}
 	}
 	return strings.TrimSuffix(strings.ToLower(host), ".")
 }

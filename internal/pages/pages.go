@@ -1,5 +1,6 @@
-// Package pages reads the text of result pages for deeper AI answers. Pages
-// are untrusted public URLs, so they are only ever fetched through
+// Package pages reads the text of result pages: relevant passages for deeper
+// AI answers (Reader), and whole articles as typed blocks for Peek (Peeker).
+// Pages are untrusted public URLs, so they are only ever fetched through
 // internal/fetch (https, public addresses, bounded size, time and redirects).
 package pages
 
@@ -42,25 +43,15 @@ type Reader struct {
 	get      Getter
 	pages    *cache.LRU[[]Passage]
 	failures *cache.LRU[struct{}]
-	sem      chan struct{}
-	scopeMu  sync.Mutex
-	scopes   map[string]*pageScopeSlot
+	limit    *limiter
 }
-
-type pageScopeSlot struct {
-	sem  chan struct{}
-	refs int
-}
-
-const perScopePagesLimit = 1
 
 func New(get Getter) *Reader {
 	return &Reader{
 		get:      get,
 		pages:    cache.NewLRU[[]Passage](100),
 		failures: cache.NewLRU[struct{}](200),
-		sem:      make(chan struct{}, maxConcurrent),
-		scopes:   map[string]*pageScopeSlot{},
+		limit:    newLimiter(maxConcurrent),
 	}
 }
 
@@ -68,63 +59,14 @@ func New(get Getter) *Reader {
 // server's usual honest user agent; robots.txt is not consulted because this
 // is a single user-initiated fetch of pages the user is about to open, not a crawl.
 func NewDefault() *Reader {
-	return New(fetch.New(fetch.Options{
-		Timeout:      pageTimeout,
-		MaxSize:      maxPageBytes,
-		MaxRedirects: 2,
-		Accept:       "text/html,application/xhtml+xml;q=0.9",
-	}))
+	return New(fetch.New(fetchOptions))
 }
 
-func (r *Reader) acquire(ctx context.Context, scope string) (func(), error) {
-	var held []chan struct{}
-	var releaseRef func()
-	if scope != "" {
-		r.scopeMu.Lock()
-		slot := r.scopes[scope]
-		if slot == nil {
-			slot = &pageScopeSlot{sem: make(chan struct{}, perScopePagesLimit)}
-			r.scopes[scope] = slot
-		}
-		slot.refs++
-		r.scopeMu.Unlock()
-		releaseRef = func() {
-			r.scopeMu.Lock()
-			if sl := r.scopes[scope]; sl != nil {
-				if sl.refs--; sl.refs == 0 {
-					delete(r.scopes, scope)
-				}
-			}
-			r.scopeMu.Unlock()
-		}
-		select {
-		case slot.sem <- struct{}{}:
-			held = append(held, slot.sem)
-		case <-ctx.Done():
-			releaseRef()
-			return nil, ctx.Err()
-		}
-	}
-	select {
-	case r.sem <- struct{}{}:
-		held = append(held, r.sem)
-	case <-ctx.Done():
-		for _, c := range held {
-			<-c
-		}
-		if releaseRef != nil {
-			releaseRef()
-		}
-		return nil, ctx.Err()
-	}
-	return func() {
-		for _, c := range held {
-			<-c
-		}
-		if releaseRef != nil {
-			releaseRef()
-		}
-	}, nil
+var fetchOptions = fetch.Options{
+	Timeout:      pageTimeout,
+	MaxSize:      maxPageBytes,
+	MaxRedirects: 2,
+	Accept:       "text/html,application/xhtml+xml;q=0.9",
 }
 
 // Read returns the passages of each URL most relevant to question (nil for
@@ -140,7 +82,7 @@ func (r *Reader) ReadScoped(ctx context.Context, scope, question string, urls []
 	out := make([][]string, len(urls))
 	ctx, cancel := context.WithTimeout(ctx, totalTimeout)
 	defer cancel()
-	release, err := r.acquire(ctx, scope)
+	release, err := r.limit.acquire(ctx, scope)
 	if err != nil {
 		return out
 	}
@@ -198,9 +140,13 @@ func (r *Reader) fetch(ctx context.Context, u string) ([]Passage, error) {
 		return nil, err
 	}
 	ct := hdr.Get("Content-Type")
-	mt, _, _ := mime.ParseMediaType(ct)
-	if mt != "text/html" && mt != "application/xhtml+xml" {
+	if !isHTML(ct) {
 		return nil, ErrNotHTML
 	}
 	return Extract(ctx, body, ct)
+}
+
+func isHTML(contentType string) bool {
+	mt, _, _ := mime.ParseMediaType(contentType)
+	return mt == "text/html" || mt == "application/xhtml+xml"
 }

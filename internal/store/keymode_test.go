@@ -65,7 +65,7 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if prefs.Suggestions || prefs.AIOnQuestion || prefs.PlacesInWeb || prefs.CurrencyRates {
+		if prefs.Suggestions || prefs.AIOnQuestion || prefs.PlacesInWeb || prefs.CurrencyRates || prefs.Peek {
 			t.Fatalf("expected neutral defaults on fresh key-mode install, got %+v", prefs)
 		}
 		st.Close()

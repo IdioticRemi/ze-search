@@ -42,6 +42,7 @@ export const DEFAULT_PREFS: Prefs = {
   tagEffects: DEFAULT_TAG_EFFECTS,
   tagLists: [],
   articlePaywallCheck: "off",
+  peek: true,
   shortcuts: [
     { kind: "bang", label: "Wikipedia", trigger: "w" },
     { kind: "bang", label: "YouTube", trigger: "yt" },
@@ -229,9 +230,9 @@ function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
 
 /**
  * Serialized optimistic preference update with server-confirmed rollback and
- * cross-device opt-out preservation (articlePaywallCheck and shortcuts are only
- * included when explicitly patched, so unrelated saves on another device cannot
- * re-enable checks or bring back an old list).
+ * cross-device opt-out preservation (articlePaywallCheck, peek and shortcuts are
+ * only included when explicitly patched, so unrelated saves on another device
+ * cannot re-enable them or bring back an old list).
  * Each mutation binds its own auth epoch and profile ID synchronously at call time
  * so queued saves from a prior profile can never adopt a new profile's header.
  */
@@ -249,6 +250,7 @@ export function useUpdatePrefs() {
       const st = getPrefsWriteState(qc, epoch);
       const payload: PrefsUpdate = applyPrefsPatch(st.confirmed, patch);
       if (patch.articlePaywallCheck === undefined) delete payload.articlePaywallCheck;
+      if (patch.peek === undefined) delete payload.peek;
       if (patch.shortcuts === undefined) delete payload.shortcuts;
       return profileId ? putPrefs(payload, profileId) : putPrefs(payload);
     },
@@ -284,8 +286,10 @@ export function useUpdatePrefs() {
         };
       }
       showPendingPrefs(qc, st);
-      // Shortcuts are the only preference that can't change results.
-      if (saved && Object.keys(patch).some((k) => k !== "shortcuts")) invalidateResults(qc);
+      // Shortcuts and Peek are the only preferences that can't change results.
+      if (saved && Object.keys(patch).some((k) => k !== "shortcuts" && k !== "peek")) {
+        invalidateResults(qc);
+      }
     },
   });
   return {

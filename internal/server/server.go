@@ -47,6 +47,7 @@ type Server struct {
 	tiles       *tiles.Service
 	rates       *rates.Service
 	pages       *pages.Reader
+	peek        *pages.Peeker
 	paywalls    *paywall.Service
 	authLimiter *authRateLimiter
 	shell       []byte // index.html, nil when the frontend is not built
@@ -62,7 +63,7 @@ func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Servi
 	if err != nil {
 		return nil, fmt.Errorf("load bangs: %w", err)
 	}
-	s := &Server{cfg: cfg, store: st, box: box, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, tiles: tiles.NewService(), rates: rs, pages: pg, paywalls: pw, authLimiter: newAuthRateLimiter()}
+	s := &Server{cfg: cfg, store: st, box: box, search: sr, favicon: fav, assets: assets, bangs: bx, ai: aiSvc, images: images, tiles: tiles.NewService(), rates: rs, pages: pg, peek: pages.NewDefaultPeeker(), paywalls: pw, authLimiter: newAuthRateLimiter()}
 	shell, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		slog.Warn("frontend not built: index.html missing; run `vp run build:web` or use `vp run dev`")
@@ -126,6 +127,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 	mux.HandleFunc("GET /api/compare/sources", s.requireProfile(s.handleCompareSources))
 	mux.HandleFunc("POST /api/compare", s.requireProfile(s.handleCompare))
 	mux.HandleFunc("POST /api/paywall-checks", s.requireProfile(s.handlePaywallChecks))
+	mux.HandleFunc("POST /api/peek", s.requireProfile(s.handlePeek))
 	mux.HandleFunc("GET /api/verticals", s.requireProfile(s.handleVerticals))
 	mux.HandleFunc("GET /api/rates", s.requireProfile(s.handleRates))
 	mux.HandleFunc("POST /api/define", s.requireProfile(s.handleDefine))

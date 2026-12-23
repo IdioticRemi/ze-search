@@ -436,7 +436,7 @@ func (s *Store) NextProviderPosition(ctx context.Context) (int, error) {
 // ---- prefs ----
 
 func DefaultPrefs() api.Prefs {
-	return api.Prefs{SafeSearch: 0, Language: "auto", OpenInNewTab: false, Favicons: true, Suggestions: true, AIOnQuestion: true, CurrencyRates: true, PlacesInWeb: true,
+	return api.Prefs{SafeSearch: 0, Language: "auto", OpenInNewTab: false, Favicons: true, Suggestions: true, AIOnQuestion: true, CurrencyRates: true, PlacesInWeb: true, Peek: true,
 		TagEffects: map[api.DomainTag]api.TagEffect{
 			api.DomainTagPaywall: api.TagEffectLabel, api.DomainTagConsentWall: api.TagEffectLabel,
 			api.DomainTagUnreliable: api.TagEffectLower, api.DomainTagTrusted: api.TagEffectRaise,
@@ -555,7 +555,7 @@ func (s *Store) SetPrefs(ctx context.Context, userID int64, p api.Prefs) error {
 
 // PreservePrefs marks fields an update omitted, which keep their stored value.
 type PreservePrefs struct {
-	TagLists, ArticlePaywallCheck, Shortcuts bool
+	TagLists, ArticlePaywallCheck, Shortcuts, Peek bool
 }
 
 func (k PreservePrefs) apply(p *api.Prefs, current api.Prefs) {
@@ -567,6 +567,9 @@ func (k PreservePrefs) apply(p *api.Prefs, current api.Prefs) {
 	}
 	if k.Shortcuts {
 		p.Shortcuts = current.Shortcuts
+	}
+	if k.Peek {
+		p.Peek = current.Peek
 	}
 }
 

@@ -31,6 +31,7 @@ var stubCategories = map[string]string{
 //	zz-fresh     the first result becomes https://fresh.example/<n>, where n counts
 //	             requests for that exact query, so each alert poll finds one new link
 //	zz-infobox   the topic summary gains a photo and facts
+//	zz-peek      results whose pages cover every Peek outcome (see peekPages)
 const (
 	scenarioEmpty   = "zz-empty"
 	scenarioDown    = "zz-down"
@@ -38,6 +39,7 @@ const (
 	scenarioPaywall = "zz-paywall"
 	scenarioFresh   = "zz-fresh"
 	scenarioInfobox = "zz-infobox"
+	scenarioPeek    = "zz-peek"
 )
 
 // stubHandler serves everything a dev or e2e stack reaches out to: the
@@ -84,6 +86,9 @@ func stubHandler(root string) http.Handler {
 				v.Set("zz-page", page)
 				u.RawQuery = v.Encode()
 			})
+		}
+		if strings.Contains(q, scenarioPeek) {
+			body = peekResults()
 		}
 		if strings.Contains(q, scenarioFresh) {
 			freshMu.Lock()
@@ -176,7 +181,9 @@ func stubHandler(root string) http.Handler {
 		writeJSON(w, nominatimStubPlaces(0, 0, 0, 0, false))
 	})
 	mux.Handle("/v1/", aiStub())
-	mux.Handle("GET /fetch/{host}/{path...}", fetchStub(root))
+	pages := &pageLog{}
+	mux.HandleFunc("GET /stub/pages", pages.serve)
+	mux.Handle("GET /fetch/{host}/{path...}", pages.record(peekPages(root, fetchStub(root))))
 	return mux
 }
 

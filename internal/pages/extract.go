@@ -84,22 +84,28 @@ type found struct {
 	containers []int // the article/main elements it sits in
 }
 
+// decode returns the page as UTF-8. Without a declared charset,
+// charset.NewReader guesses windows-1252 when the first KiB is plain ASCII,
+// mangling UTF-8 text further down. Valid UTF-8 with no charset parameter is
+// therefore taken as UTF-8; a <meta> charset still wins through
+// charset.NewReader for anything else.
+func decode(body []byte, contentType string) (io.Reader, error) {
+	r := bytes.NewReader(body)
+	if _, params, _ := mime.ParseMediaType(contentType); params["charset"] != "" || !utf8.Valid(body) {
+		return charset.NewReader(r, contentType)
+	}
+	return r, nil
+}
+
 // Extract returns the passages of an HTML page, deliberately simply: drop
 // non-content elements and hidden ones, prefer the largest article or main,
 // and collect block-level text. No JavaScript runs, so client-rendered pages
 // yield little and are reported as ErrUnreadable. Pages are read as UTF-8
 // unless they declare another charset (header or <meta>), which is converted.
 func Extract(ctx context.Context, body []byte, contentType string) ([]Passage, error) {
-	var r io.Reader = bytes.NewReader(body)
-	// Without a declared charset, charset.NewReader guesses windows-1252 when
-	// the first KiB is plain ASCII, mangling UTF-8 text further down. Valid
-	// UTF-8 with no charset parameter is therefore taken as UTF-8; a <meta>
-	// charset still wins through charset.NewReader for anything else.
-	if _, params, _ := mime.ParseMediaType(contentType); params["charset"] != "" || !utf8.Valid(body) {
-		var err error
-		if r, err = charset.NewReader(r, contentType); err != nil {
-			return nil, err
-		}
+	r, err := decode(body, contentType)
+	if err != nil {
+		return nil, err
 	}
 	z := html.NewTokenizer(r)
 	var (

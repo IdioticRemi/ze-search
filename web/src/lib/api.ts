@@ -31,6 +31,7 @@ import type {
   LensInput,
   ManagementSession,
   PaywallChecksResponse,
+  PeekArticle,
   Prefs,
   ProviderInput,
   ProvidersResponse,
@@ -552,9 +553,17 @@ export const markAlertItemsRead = (input: AlertReadInput, keepalive = false) =>
     keepalive,
   });
 
+/** Reads one result's text through the server. Never retried. */
+export const peekPage = (url: string, signature: string, signal: AbortSignal) =>
+  request<PeekArticle>("/api/peek", {
+    method: "POST",
+    body: JSON.stringify({ url, signature }),
+    signal,
+  });
+
 /** Omitted optional fields keep their stored value. */
-export type PrefsUpdate = Omit<Prefs, "articlePaywallCheck" | "shortcuts"> &
-  Partial<Pick<Prefs, "articlePaywallCheck" | "shortcuts">>;
+type OptionalPrefs = "articlePaywallCheck" | "peek" | "shortcuts";
+export type PrefsUpdate = Omit<Prefs, OptionalPrefs> & Partial<Pick<Prefs, OptionalPrefs>>;
 
 export const getPrefs = () => request<Prefs>("/api/prefs");
 export const putPrefs = (p: PrefsUpdate, profileHeaderOverride?: string | null) =>

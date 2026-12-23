@@ -148,7 +148,7 @@ export function ResultMetadata({
       </div>
       {/* Use the row padding for touch targets so a single line stays compact. */}
       <div
-        className={`flex shrink-0 items-center gap-2 ${
+        className={`flex shrink-0 items-center gap-2 max-sm:gap-0 ${
           video
             ? "max-sm:-mb-2.5 pointer-coarse:-mb-2.5"
             : "max-sm:-mt-3.5 max-sm:-mb-1 pointer-coarse:-mt-3.5 pointer-coarse:-mb-1"

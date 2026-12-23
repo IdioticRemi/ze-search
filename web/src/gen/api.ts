@@ -247,6 +247,11 @@ export interface Result {
    */
   paywallCheck?: string;
   /**
+   * Peek signs URL for POST /api/peek: only addresses the search handler
+   * issued to this profile can be read. Never stored in the shared cache.
+   */
+  peek?: string;
+  /**
    * Image is set when Kind is "image".
    */
   image?: ImageInfo;
@@ -377,6 +382,10 @@ export interface Prefs {
    */
   articlePaywallCheck: ArticlePaywallCheck;
   /**
+   * Peek allows reading a result's text through the server on request.
+   */
+  peek: boolean;
+  /**
    * Shortcuts are shown under the home page search box, in order. An empty
    * list hides the row.
    */
@@ -419,6 +428,61 @@ export interface PaywallChecksRequest {
  */
 export interface PaywallChecksResponse {
   restricted: string[];
+}
+/**
+ * PeekRequest is the body of POST /api/peek: a result's url and peek values.
+ * A POST keeps the address out of request URLs, and so out of proxy logs.
+ */
+export interface PeekRequest {
+  url: string;
+  signature: string;
+}
+/**
+ * PeekArticle is the readable text of a page, never HTML.
+ */
+export interface PeekArticle {
+  /**
+   * Host the text came from, after redirects.
+   */
+  host: string;
+  /**
+   * Published is the date the page declares, if any.
+   */
+  published?: string /* RFC3339 */;
+  blocks: PeekBlock[];
+  /**
+   * Truncated: the page has more text than is shown.
+   */
+  truncated: boolean;
+}
+export type PeekBlockKind = string;
+export const PeekHeading: PeekBlockKind = "heading";
+export const PeekParagraph: PeekBlockKind = "paragraph";
+export const PeekItem: PeekBlockKind = "item";
+export const PeekQuote: PeekBlockKind = "quote";
+export const PeekCode: PeekBlockKind = "code";
+/**
+ * PeekBlock is one block of an article, in page order. Text may contain line
+ * breaks; in code blocks all whitespace is significant.
+ */
+export interface PeekBlock {
+  kind: PeekBlockKind;
+  /**
+   * Level is a heading's level (1-6) or a list item's nesting depth (from 1).
+   */
+  level?: number /* int */;
+  /**
+   * Number is set for items of numbered lists.
+   */
+  number?: number /* int */;
+  spans: PeekSpan[];
+}
+/**
+ * PeekSpan is a run of text; Href is an absolute http(s) URL when it is a link.
+ */
+export interface PeekSpan {
+  text: string;
+  href?: string;
 }
 export type DomainTag = string;
 export const DomainTagPaywall: DomainTag = "paywall";
