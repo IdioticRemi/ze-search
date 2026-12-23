@@ -26,6 +26,8 @@ export const VIEW_DEFS = [
   { name: "settings", group: "none", core: true },
 
   // Verticals & search states.
+  { name: "infobox", group: "none", core: false },
+  { name: "infobox-expanded", group: "none", core: false },
   { name: "news", group: "none", core: false },
   { name: "videos", group: "none", core: false },
   { name: "maps", group: "none", core: false },

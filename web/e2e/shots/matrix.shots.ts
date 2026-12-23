@@ -127,6 +127,16 @@ async function captureNoneView(page: Page, view: ViewName) {
       await expect(page.getByRole("menu", { name: /^Site rules for / })).toBeVisible();
       break;
     }
+    case "infobox":
+    case "infobox-expanded": {
+      await page.goto("/search?q=zz-infobox");
+      const card = page.getByRole("complementary", { name: "Cairo" });
+      await expect(card).toBeVisible();
+      const more = card.getByRole("button", { name: "Show more" });
+      // A base binary without facts has no toggle on desktop.
+      if (view === "infobox-expanded" && (await more.isVisible())) await more.click();
+      break;
+    }
     case "images":
       await page.goto(`/search?q=${encodeURIComponent(QUERY)}&type=images`);
       await expect(page.getByRole("list", { name: "Images" })).toBeVisible();

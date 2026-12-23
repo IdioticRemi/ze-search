@@ -345,6 +345,10 @@ Each provider row also shows health status and aggregate usage counters (request
 | **Mojeek** | Web | About £2 per 1,000 requests, pay as you go. Card required, no auto-charge. | [mojeek.com/services/search/web-search-api](https://www.mojeek.com/services/search/web-search-api/) | Requires `ZE_SECRET_KEY`. Independent UK index, no user tracking; API queries kept up to 90 days solely to fix faults (zero retention on custom plans). |
 | **Marginalia** | Web | Free for non-commercial use. Shared public key is limited to 1 request per 5 seconds. | [about.marginalia-search.com/article/api](https://about.marginalia-search.com/article/api/) (email `contact@marginalia-search.com` for a key) | Leave the API key blank to use the shared public key (no `ZE_SECRET_KEY` needed). Small, non-commercial web index; free-key results are CC-BY-NC-SA 4.0. |
 
+#### Topic summaries (photo and facts)
+
+The summary card next to web results shows what your SearXNG engines return, without any extra search request. The `wikidata` engine supplies the key facts, while `wikipedia` alone may only add a photo. If the card has no photo or facts, check that both engines are enabled in your SearXNG `settings.yml`. Your server fetches the photo over HTTPS (usually from Wikimedia) and serves it from your own origin.
+
 #### Bounded area search ("Search this area")
 
 SearXNG's JSON `/search` API does not accept or forward bounding-box parameters on its `map` category, so SearXNG alone only supports unbounded Maps searches. To enable **Search this area** on the map, add a self-hosted **Nominatim** provider in **Settings → Providers** (or `/manage` in `ZE_AUTH=key` mode) pointing at your instance URL. ze-search never contacts a public geocoder silently, never geocodes from the browser, and never geocodes through the map tile proxy.

@@ -48,6 +48,7 @@ type fakeProvider struct {
 	suggestions []string
 	// suggested records every text that reached autocomplete.
 	suggested []string
+	infobox   *api.Infobox
 }
 
 func (f *fakeProvider) Verticals() []provider.Vertical {
@@ -93,6 +94,7 @@ func (f *fakeProvider) Search(_ context.Context, q provider.Query) (*provider.Re
 		prev = "1"
 	}
 	return &provider.Response{
+		Infobox:     f.infobox,
 		Corrections: f.corrections,
 		Suggestions: f.suggestions,
 		Results: []api.Result{

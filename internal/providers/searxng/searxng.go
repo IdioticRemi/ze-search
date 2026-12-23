@@ -295,20 +295,12 @@ type rawResult struct {
 }
 
 type rawResponse struct {
-	Results   []rawResult       `json:"results"`
-	Answers   []json.RawMessage `json:"answers"`
-	Infoboxes []struct {
-		Infobox string `json:"infobox"`
-		Content string `json:"content"`
-		ID      string `json:"id"`
-		URLs    []struct {
-			Title string `json:"title"`
-			URL   string `json:"url"`
-		} `json:"urls"`
-	} `json:"infoboxes"`
-	Suggestions         []string   `json:"suggestions"`
-	Corrections         []string   `json:"corrections"`
-	UnresponsiveEngines [][]string `json:"unresponsive_engines"`
+	Results             []rawResult       `json:"results"`
+	Answers             []json.RawMessage `json:"answers"`
+	Infoboxes           []rawInfobox      `json:"infoboxes"`
+	Suggestions         []string          `json:"suggestions"`
+	Corrections         []string          `json:"corrections"`
+	UnresponsiveEngines [][]string        `json:"unresponsive_engines"`
 }
 
 func (r *rawResponse) toResponse(v provider.Vertical) *provider.Response {
@@ -383,12 +375,7 @@ func (r *rawResponse) toResponse(v provider.Vertical) *provider.Response {
 		}
 	}
 	if len(r.Infoboxes) > 0 {
-		ib := r.Infoboxes[0]
-		box := &api.Infobox{Title: ib.Infobox, Content: ib.Content, URL: ib.ID}
-		for _, l := range ib.URLs {
-			box.Links = append(box.Links, api.Link{Title: l.Title, URL: l.URL})
-		}
-		out.Infobox = box
+		out.Infobox = r.Infoboxes[0].toInfobox()
 	}
 	for _, e := range r.UnresponsiveEngines {
 		if len(e) == 0 {

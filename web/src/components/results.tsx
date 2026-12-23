@@ -335,6 +335,9 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+/** Facts shown on wide screens before "Show more". */
+const FACTS_PREVIEW = 6;
+
 export function InfoboxCard({
   box,
   newTab,
@@ -345,21 +348,74 @@ export function InfoboxCard({
   compact?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [photoFailed, setPhotoFailed] = useState(false);
   const contentId = useId();
+  const allFacts = box.facts ?? [];
+  const facts = expanded ? allFacts : compact ? [] : allFacts.slice(0, FACTS_PREVIEW);
+  const photo = box.image && !photoFailed && (
+    <InfoboxPhoto
+      src={box.image}
+      title={box.title}
+      page={box.url}
+      newTab={newTab}
+      compact={compact}
+      onError={() => setPhotoFailed(true)}
+    />
+  );
+  // No toggle when there is nothing more to show (short text, no links or
+  // facts). A photo narrows the compact summary, so less text fits.
+  const hasMore = compact
+    ? box.content.length > (photo ? 48 : 120) || !!box.links?.length || allFacts.length > 0
+    : allFacts.length > FACTS_PREVIEW;
+  const toggle = hasMore && (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      aria-controls={contentId}
+      onClick={() => setExpanded((v) => !v)}
+      className="mt-1 min-h-6 text-sm font-medium text-link hover:underline pointer-coarse:min-h-11"
+    >
+      {expanded ? "Show less" : "Show more"}
+    </button>
+  );
   return (
     <aside
       aria-label={box.title}
       className={`rounded-xl border border-line bg-surface ${compact ? "px-4 py-3" : "p-5"}`}
     >
-      <h2 className="text-lg font-semibold text-fg">{box.title}</h2>
-      <div id={contentId}>
-        {box.content && (
-          <p
-            className={`mt-2 text-[0.9rem] leading-relaxed text-fg-soft ${compact ? (expanded ? "" : "line-clamp-2") : "line-clamp-[8]"}`}
-          >
-            {box.content}
-          </p>
+      <div id={compact ? contentId : undefined}>
+        <div className={compact && photo ? "flex items-start justify-between gap-3" : undefined}>
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold break-words text-fg">{box.title}</h2>
+            {!compact && photo}
+            {box.content && (
+              <p
+                className={`mt-2 text-[0.9rem] leading-relaxed text-fg-soft ${compact ? (expanded || (photo && !hasMore) ? "" : "line-clamp-2") : "line-clamp-[8]"}`}
+              >
+                {box.content}
+              </p>
+            )}
+          </div>
+          {compact && photo}
+        </div>
+        {facts.length > 0 && (
+          <dl id={compact ? undefined : contentId} className="mt-3 text-[0.85rem] leading-5">
+            {facts.map((f) => (
+              <div
+                key={`${f.label}\n${f.value}`}
+                className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 border-t border-line py-1.5"
+              >
+                <dt dir="auto" className="break-words text-muted">
+                  {f.label}
+                </dt>
+                <dd dir="auto" className="break-words text-fg">
+                  {f.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
         )}
+        {!compact && toggle}
         {(!compact || expanded) && box.links && box.links.length > 0 && (
           <ul className="mt-4 flex flex-wrap gap-1.5">
             {box.links.slice(0, 8).map((l) => (
@@ -376,19 +432,54 @@ export function InfoboxCard({
           </ul>
         )}
       </div>
-      {/* No toggle when there is nothing more to show (short text, no links). */}
-      {compact && (box.content.length > 120 || !!box.links?.length) && (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-controls={contentId}
-          onClick={() => setExpanded((v) => !v)}
-          className="mt-1 min-h-6 text-sm font-medium text-link hover:underline pointer-coarse:min-h-11"
-        >
-          {expanded ? "Show less" : "Show more"}
-        </button>
-      )}
+      {compact && toggle}
     </aside>
+  );
+}
+
+/**
+ * The box has a fixed size, so the page never moves when the photo arrives.
+ * Lazy loading also keeps the copy of the card hidden at this width from
+ * fetching anything.
+ */
+function InfoboxPhoto({
+  src,
+  title,
+  page,
+  newTab,
+  compact,
+  onError,
+}: {
+  src: string;
+  title: string;
+  page?: string;
+  newTab: boolean;
+  compact: boolean;
+  onError: () => void;
+}) {
+  const cls = `flex shrink-0 items-center justify-center overflow-hidden rounded-lg bg-raised ${compact ? "mt-1 size-16" : "mt-3 aspect-3/2 w-full"}`;
+  const img = (
+    <img
+      src={src}
+      alt={`Image of ${title}`}
+      loading="lazy"
+      decoding="async"
+      onError={onError}
+      // Transparent logos are often black: the plate keeps them visible in dark themes.
+      className="max-h-full max-w-full bg-white"
+    />
+  );
+  return page ? (
+    <a
+      href={page}
+      {...linkProps(newTab)}
+      aria-label={`Image of ${title}, source page`}
+      className={cls}
+    >
+      {img}
+    </a>
+  ) : (
+    <div className={cls}>{img}</div>
   );
 }
 
