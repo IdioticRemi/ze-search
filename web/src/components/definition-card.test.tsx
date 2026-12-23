@@ -77,7 +77,7 @@ test("a synonym defines that word in place, and back returns", async () => {
   expect(getDefinition).toHaveBeenCalledWith("sprint", expect.anything());
   expect(text()).toContain("run very fast");
   expect(document.activeElement?.textContent).toBe("sprint");
-  await press("Back to run");
+  await press("Back to ran");
   expect(text()).toContain("move fast");
   expect(document.activeElement?.textContent).toBe("run");
 });

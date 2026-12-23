@@ -23,11 +23,11 @@ export function DefinitionCard({
   compact?: boolean;
 }) {
   const qc = useQueryClient();
-  const [shown, setShown] = useState(definition);
+  const [synonym, setSynonym] = useState<Definition | null>(null);
+  const shown = synonym ?? definition;
   const [failed, setFailed] = useState<string | null>(null);
   const requested = useRef<string | null>(null);
   const title = shown.groups[0].word;
-  const home = definition.groups[0].word;
 
   // The pressed button is gone once the entry changes: keep keyboard users
   // here, unless they moved on while it loaded.
@@ -43,13 +43,18 @@ export function DefinitionCard({
   async function define(word: string) {
     requested.current = word;
     setFailed(null);
-    if (word === home) return setShown(definition);
     try {
       const next = await qc.fetchQuery(definitionQuery(word));
-      if (requested.current === word && next.groups.length > 0) setShown(next);
+      if (requested.current === word && next.groups.length > 0) setSynonym(next);
     } catch {
       if (requested.current === word) setFailed(word);
     }
+  }
+
+  function back() {
+    requested.current = null;
+    setFailed(null);
+    setSynonym(null);
   }
 
   const tabIndex = compact ? -1 : undefined;
@@ -58,15 +63,15 @@ export function DefinitionCard({
       aria-label="Definition"
       className={compact ? "" : "rounded-xl border border-line bg-surface px-5 py-4"}
     >
-      {shown !== definition && (
+      {synonym !== null && synonym !== definition && (
         <button
           type="button"
           tabIndex={tabIndex}
-          onClick={() => void define(home)}
+          onClick={back}
           className="mb-1 -ml-1 inline-flex items-center gap-1 rounded px-1 text-sm text-fg-soft hover:text-fg pointer-coarse:min-h-11"
         >
           <ArrowLeft aria-hidden className="size-3.5" />
-          Back to {home}
+          Back to {definition.inflectedForm ?? definition.groups[0].word}
         </button>
       )}
       <h2
