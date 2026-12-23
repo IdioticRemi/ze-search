@@ -74,7 +74,12 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /** The bang being typed at the end of the input ("rust !y" → "y"), if any. */
 const bangToken = (s: string) => /(?:^|\s)!([^\s!]*)$/.exec(s)?.[1];
-const withoutBang = (s: string) => s.replace(/(^|\s)![^\s!]*/g, " ").trim();
+/** Drops a first or last word that is a bang; elsewhere "!" is query text. */
+const withoutBang = (s: string) =>
+  s
+    .trim()
+    .replace(/^![^\s!]*(\s+|$)/, "")
+    .replace(/(^|\s+)![^\s!]*$/, "");
 /** A completed leading bang ("!yt cats" → "yt"), confirmed once a space follows. */
 const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
 
@@ -288,7 +293,11 @@ export function SearchBox({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const resolveBang = (trigger: string) => qc.fetchQuery(bangLookupQuery(trigger));
+  // Unresolved bangs stay as text, which the server resolves on submit.
+  const resolveBang = (trigger: string) =>
+    qc.fetchQuery(bangLookupQuery(trigger)).catch(() => null);
+  // A slow lookup must not undo a newer choice.
+  const latestInsert = useRef(0);
 
   function activateChip(bang: Bang | null, rest: string) {
     setChip(bang);
@@ -343,12 +352,21 @@ export function SearchBox({
   }
 
   useImperativeHandle(ref, () => ({
-    clearBang: () => activateChip(null, withoutBang(typed)),
+    clearBang: () => {
+      latestInsert.current++;
+      activateChip(null, withoutBang(typed));
+    },
     insertBang: (trigger) => {
-      const rest = withoutBang(typed);
+      const insert = ++latestInsert.current;
       void resolveBang(trigger).then((bang) => {
-        if (bang) activateChip(bang, rest);
-        else update(`!${trigger} ${rest}`);
+        if (insert !== latestInsert.current) return;
+        const rest = withoutBang(inputRef.current?.value ?? "");
+        if (bang) {
+          activateChip(bang, rest);
+          return;
+        }
+        update(`!${trigger} ${rest}`);
+        inputRef.current?.focus();
       });
     },
     focus: () => {

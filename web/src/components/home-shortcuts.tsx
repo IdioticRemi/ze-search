@@ -80,7 +80,7 @@ export function HomeShortcuts({
             className={`${item} ${idle}`}
           >
             {label}
-            <span className="max-w-1/2 shrink-0 truncate font-mono text-[0.8rem] text-muted group-hover:text-link">
+            <span className="max-w-1/2 shrink-0 truncate sm:max-w-none sm:shrink font-mono text-[0.8rem] text-muted group-hover:text-link">
               !{s.trigger}
             </span>
           </button>

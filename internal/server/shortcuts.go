@@ -14,7 +14,7 @@ const (
 	maxShortcuts          = 8
 	maxShortcutLabelRunes = 40
 	maxShortcutTrigger    = 32
-	maxShortcutURLBytes   = 2048
+	maxShortcutURLRunes   = 2048
 )
 
 // cleanShortcuts returns the list normalized for storage, or why it is
@@ -67,7 +67,7 @@ func validShortcutTrigger(t string) bool {
 // server never fetches it, so private and plain-http hosts are fine.
 func shortcutURLProblem(raw string) string {
 	const invalid = "enter a full http:// or https:// address"
-	if len(raw) > maxShortcutURLBytes {
+	if utf8.RuneCountInString(raw) > maxShortcutURLRunes {
 		return "shortcut addresses can be at most 2048 characters"
 	}
 	u, err := url.Parse(raw)

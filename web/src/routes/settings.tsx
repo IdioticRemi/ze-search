@@ -199,8 +199,11 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
   // Links such as /settings#shortcuts scroll there; keyboard focus must follow.
   useEffect(() => {
     const id = window.location.hash.slice(1);
-    if (sections.some((s) => s.id === id))
-      document.getElementById(id)?.focus({ preventScroll: true });
+    const section = sections.some((s) => s.id === id) && document.getElementById(id);
+    if (!section) return;
+    // On a cold load the browser looked for the hash before the page existed.
+    if (window.scrollY === 0) section.scrollIntoView();
+    section.focus({ preventScroll: true });
   }, [sections]);
   useEffect(() => {
     document.title = "Settings – ze-search";

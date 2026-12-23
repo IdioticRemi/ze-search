@@ -28,6 +28,7 @@ export function ShortcutsSection() {
   const { data: prefs, isError } = useQuery(prefsQuery);
   const save = useUpdatePrefs();
   const [last, setLast] = useState<Shortcut[]>([]);
+  const [adding, setAdding] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const [kind, setKind] = useState<Kind>("bang");
   const list = useRef<HTMLUListElement>(null);
@@ -38,6 +39,7 @@ export function ShortcutsSection() {
 
   function update(next: Shortcut[], message: string, onSaved?: () => void) {
     setLast(next);
+    setAdding(false);
     setAnnouncement(message);
     save.mutate({ shortcuts: next }, { onSuccess: onSaved });
   }
@@ -67,11 +69,17 @@ export function ShortcutsSection() {
     );
   }
 
+  // An add that fills the list keeps the form until it is saved, so a refused
+  // link keeps its draft and focus.
   const full = shortcuts.length >= MAX_SHORTCUTS;
+  const showAdd = !full || (adding && save.isPending);
   function add(s: Shortcut, onSaved?: () => void) {
-    // The last one that fits hides the form, and with it the focused control.
-    if (shortcuts.length === MAX_SHORTCUTS - 1) document.getElementById("shortcuts")?.focus();
-    update([...shortcuts, s], `${s.label} added`, onSaved);
+    if (full) return;
+    update([...shortcuts, s], `${s.label} added`, () => {
+      onSaved?.();
+      if (shortcuts.length + 1 >= MAX_SHORTCUTS) document.getElementById("shortcuts")?.focus();
+    });
+    setAdding(true);
   }
 
   return (
@@ -144,13 +152,8 @@ export function ShortcutsSection() {
               Not saved: {rejected}.
             </p>
           )}
-          {full && (
-            <p className="py-4 text-sm text-muted">
-              That's the maximum of {MAX_SHORTCUTS} shortcuts. Remove one to add another.
-            </p>
-          )}
           {/* Stays mounted when full, so a refused link keeps its draft. */}
-          <div hidden={full} className="pb-4">
+          <div hidden={!showAdd} className="pb-4">
             <Segmented<Kind>
               label="Add a shortcut"
               value={kind}
@@ -165,6 +168,11 @@ export function ShortcutsSection() {
             {kind === "lens" && <AddLens onAdd={add} />}
             {kind === "link" && <AddLink onAdd={add} />}
           </div>
+          {!showAdd && (
+            <p className="py-4 text-sm text-muted">
+              That's the maximum of {MAX_SHORTCUTS} shortcuts. Remove one to add another.
+            </p>
+          )}
         </>
       )}
     </Section>

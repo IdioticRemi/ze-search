@@ -132,6 +132,7 @@ test("an emptied list stays empty and a refused link explains why", async ({ pag
   await then("it is refused and my typing is kept", async () => {
     await expect(editor(page).getByRole("alert")).toContainText("username and password");
     await expect(editor(page).getByLabel("Link name")).toHaveValue("Router");
+    await expect(editor(page).getByRole("button", { name: "Add", exact: true })).toBeFocused();
     expect(await names(page)).toHaveLength(7);
   });
   await when("I remove every shortcut", async () => {
