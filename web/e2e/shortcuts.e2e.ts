@@ -100,6 +100,8 @@ test("I choose, rename, reorder and use a bang, a lens and a link", async ({ pag
   await then("the bang becomes a chip and the lens searches its sites", async () => {
     await row(page).getByRole("button", { name: "C plus plus" }).click();
     await expect(page.getByRole("button", { name: /Bang active/ })).toBeVisible();
+    // Focus follows a frame after the chip.
+    await expect(page.getByRole("combobox")).toBeFocused();
     await page.keyboard.type("axum");
     await row(page).getByRole("button", { name: "Rust docs" }).click();
     await expect(page.getByRole("button", { name: /Bang active/ })).toHaveCount(0);
