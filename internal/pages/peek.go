@@ -143,7 +143,7 @@ func (p *Peeker) fetch(ctx context.Context, raw string) (*api.PeekArticle, error
 	}
 	// Some publishers send the whole article and hide it in the browser. Peek
 	// must not become a way around that.
-	gated, err := paywall.Gated(ctx, body, res.Header.Get("Content-Type"), res.FinalURL)
+	gated, err := paywall.Gated(ctx, body, res.Header.Get("Content-Type"), raw, res.FinalURL)
 	if err != nil {
 		return nil, err
 	}

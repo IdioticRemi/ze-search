@@ -8,47 +8,59 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/search/urlnorm"
 )
 
-// maxGateURLs bounds how many addresses of one article are compared.
-const maxGateURLs = 16
+const (
+	// maxGateURLs and maxGateURL bound the addresses compared per article.
+	maxGateURLs = 16
+	maxGateURL  = 2048
+)
 
 // Gated reports whether a page declares its article as restricted, for
 // showing the article's text rather than labelling a result. Classify needs
 // strong evidence before it puts a label on a site; here a miss would reveal
-// text the publisher hides, so one restricted article is enough unless it
-// clearly names another page. pageURL is where the page was served from.
-func Gated(ctx context.Context, body []byte, contentType, pageURL string) (bool, error) {
-	base, err := url.Parse(pageURL)
-	if err != nil {
-		return false, err
+// text the publisher hides. So a restricted article counts unless it names
+// another page and the page also describes its own, unrestricted article.
+// pageURLs are the addresses the page is known by, the one it was served
+// from last.
+func Gated(ctx context.Context, body []byte, contentType string, pageURLs ...string) (bool, error) {
+	var base *url.URL
+	pages := map[string]bool{}
+	for _, raw := range pageURLs {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return false, err
+		}
+		base, pages[pageKey(u)] = u, true
 	}
-	page := pageKey(base)
-	articles, elsewhere := 0, 0
+	restrictedElsewhere, ownIsOpen := false, false
 	for _, raw := range extractJSONLD(decodeReader(body, contentType, true)) {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		doc, err := decodeJSONLD(raw)
 		if err != nil {
 			continue
 		}
 		for _, node := range withMainEntities(topLevelNodes(doc)) {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
 			if !hasSchemaType(node["@type"], isGatedKind) {
 				continue
 			}
-			if !hasSchemaType(node["@type"], func(name string) bool { return name == "WebPage" }) {
-				articles++
+			own := !namesAnotherPage(node, base, pages)
+			if ctx.Err() != nil {
+				return false, ctx.Err()
 			}
-			if v := nodeVerdict(node); v != articleRestricted && v != articleConflict {
-				continue
+			verdict := nodeVerdict(node)
+			restricted := verdict == articleRestricted || verdict == articleConflict
+			switch {
+			case restricted && own:
+				return true, nil
+			case restricted:
+				restrictedElsewhere = true
+			case own && hasSchemaType(node["@type"], func(name string) bool { return name != "WebPage" && isGatedKind(name) }):
+				ownIsOpen = true
 			}
-			if !namesAnotherPage(ctx, node, base, page) {
-				return true, ctx.Err()
-			}
-			elsewhere++
 		}
 	}
-	// A page's only article is its own, whatever address it gives.
-	return articles == 1 && elsewhere == 1, ctx.Err()
+	return restrictedElsewhere && !ownIsOpen, ctx.Err()
 }
 
 func withMainEntities(nodes []map[string]any) []map[string]any {
@@ -72,13 +84,13 @@ func isGatedKind(name string) bool {
 	return name == "WebPage" || name == "Report" || strings.HasSuffix(name, "Article") || strings.HasSuffix(name, "BlogPosting")
 }
 
-// namesAnotherPage reports whether node gives addresses and none is page.
-// References like "#article" are not addresses. Comparing stops early, on the
-// cautious side, for an article with too many of them.
-func namesAnotherPage(ctx context.Context, node map[string]any, base *url.URL, page string) bool {
+// namesAnotherPage reports whether node gives addresses and none is in pages.
+// References like "#article" are not addresses. An article with too many or
+// too long ones is taken as this page's.
+func namesAnotherPage(node map[string]any, base *url.URL, pages map[string]bool) bool {
 	named := false
 	for i, raw := range collectIdentifiers(node) {
-		if i == maxGateURLs || ctx.Err() != nil {
+		if i == maxGateURLs || len(raw) > maxGateURL {
 			return false
 		}
 		if strings.HasPrefix(raw, "#") {
@@ -89,7 +101,7 @@ func namesAnotherPage(ctx context.Context, node map[string]any, base *url.URL, p
 			continue
 		}
 		key := pageKey(base.ResolveReference(ref))
-		if key == page {
+		if pages[key] {
 			return false
 		}
 		named = named || key != ""

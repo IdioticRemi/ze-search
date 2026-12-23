@@ -188,7 +188,7 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 			for i := len(stack) - 1; i > 0 && (ends != nil || alsoEnds != nil); i-- {
 				if last := stack[i].Data; slices.Contains(ends, last) || slices.Contains(alsoEnds, last) {
 					popTo(i)
-				} else if !formatting[last] && (last != "a" || !endsLinks[tag]) {
+				} else if !formatting[last] && (last != "a" || (!endsLinks[tag] && dropDepth == 0)) {
 					break
 				}
 			}
@@ -217,16 +217,16 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 		case html.EndTagToken:
 			name, _ := z.TagName()
 			tag := string(name)
-			inline, crossed := formatting[tag], false
+			inline, crossed := formatting[tag] || (tag == "a" && dropDepth > 0), false
 			for i := len(stack) - 1; i > 0; i-- {
 				if stack[i].Data == tag {
 					// A left-out icon must end, or it hides the rest of the page.
 					if !crossed || stack[i].drop {
 						popTo(i)
+						break
 					}
-					break
 				}
-				crossed = crossed || (inline && articleBlocks[stack[i].Data])
+				crossed = crossed || (inline && (articleBlocks[stack[i].Data] || stack[i].Data == "td" || stack[i].Data == "th"))
 				if crossed && dropDepth == 0 {
 					break
 				}
