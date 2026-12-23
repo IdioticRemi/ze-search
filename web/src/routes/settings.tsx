@@ -508,7 +508,7 @@ function SearchSection() {
       />
       <Switch
         label="Search suggestions"
-        description="Unfinished queries are sent to SearXNG autocomplete while you type (when SearXNG is enabled)."
+        description="Unfinished queries are sent to SearXNG autocomplete while you type (when SearXNG is enabled), except text that looks like a password or key."
         checked={prefs.suggestions}
         onChange={(v) => update({ suggestions: v })}
       />

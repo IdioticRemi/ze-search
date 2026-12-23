@@ -336,6 +336,27 @@ test("history on with remote suggestions off shows recent and prefix matches wit
   });
 });
 
+test("a pasted credential never reaches autocomplete, and suggestions resume for ordinary text", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  qc.setQueryData(prefsQuery.queryKey, { ...DEFAULT_PREFS, favicons: false, suggestions: true });
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  await typeInto(input, `401 with ghp_${"F".repeat(24)}`);
+  await act(async () => vi.advanceTimersByTime(300));
+  expect(fetchSuggestions).not.toHaveBeenCalled();
+
+  await typeInto(input, "401 unauthorized");
+  await act(async () => vi.advanceTimersByTime(300));
+  expect(vi.mocked(fetchSuggestions).mock.calls.map((c) => c[0])).toEqual(["401 unauthorized"]);
+});
+
 test("merges labeled local history and remote suggestions without duplicates and supports remove/clear", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const owner = "none";

@@ -552,7 +552,7 @@ func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 							list = append(list, "!"+b.Trigger)
 						}
 					}
-				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions {
+				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions && !looksSensitive(q) {
 					if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
 						list = got
 					}
