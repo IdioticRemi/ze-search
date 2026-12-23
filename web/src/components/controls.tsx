@@ -170,3 +170,25 @@ export function SelectRow({
     </div>
   );
 }
+
+export function IconButton(props: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  expanded?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={props.label}
+      title={props.label}
+      aria-expanded={props.expanded}
+      disabled={props.disabled}
+      onClick={props.onClick}
+      className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent pointer-coarse:size-11"
+    >
+      {props.children}
+    </button>
+  );
+}

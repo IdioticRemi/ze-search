@@ -3,8 +3,9 @@ import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import type { Bang } from "../gen/api";
 import { DEFAULT_PREFS, prefsQuery, ratesQuery } from "../lib/queries";
-import { fetchSuggestions, getRates } from "../lib/api";
+import { fetchSuggestions, getRates, lookupBang } from "../lib/api";
 import {
   clearInMemorySearchHistory,
   getHistoryState,
@@ -19,6 +20,7 @@ vi.mock("../lib/api", async (original) => ({
   ...(await original<typeof import("../lib/api")>()),
   fetchSuggestions: vi.fn(() => Promise.resolve([])),
   getRates: vi.fn(() => new Promise(() => {})),
+  lookupBang: vi.fn(),
 }));
 vi.mock("../lib/instant", async (original) => ({
   ...(await original<typeof import("../lib/instant")>()),
@@ -703,4 +705,35 @@ test("hover highlights without overwriting input or hijacking Enter, submit butt
   await act(async () => input.blur());
   await act(async () => input.focus());
   expect(input.value).toBe("ru");
+});
+
+test("a failed bang lookup keeps the bang as text, and a late one can't undo a newer choice", async () => {
+  const ref = createRef<SearchBoxHandle>();
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox ref={ref} />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  vi.stubGlobal("requestAnimationFrame", (run: () => void) => (run(), 0));
+  const bang = { name: "Bang", domain: "example.com", url: "", source: "custom" };
+  vi.mocked(lookupBang).mockResolvedValueOnce({ ...bang, trigger: "old" });
+  await act(async () => ref.current!.insertBang("old"));
+  expect(container.querySelector('[aria-label^="Bang active"]')).not.toBeNull();
+  await typeInto(input, "css !important rules");
+  vi.mocked(lookupBang).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => ref.current!.insertBang("zz"));
+  expect(input.value).toBe("!zz css !important rules");
+  expect(container.querySelector('[aria-label^="Bang active"]')).toBeNull();
+  expect(document.activeElement).toBe(input);
+
+  let finish!: (bang: Bang) => void;
+  vi.mocked(lookupBang).mockReturnValueOnce(new Promise((done) => (finish = done)));
+  await act(async () => ref.current!.insertBang("late"));
+  await act(async () => ref.current!.clearBang());
+  await act(async () => finish({ ...bang, trigger: "late" }));
+  expect(input.value).toBe("css !important rules");
+  expect(container.querySelector('[aria-label^="Bang active"]')).toBeNull();
 });

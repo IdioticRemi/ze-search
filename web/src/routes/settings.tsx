@@ -22,6 +22,7 @@ import {
   Check,
   Circle,
   Copy,
+  LayoutGrid,
   Monitor,
   Moon,
   Sun,
@@ -39,6 +40,7 @@ import { HistorySection } from "../components/history-section";
 import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
 import { SaveStatus, Section } from "../components/settings-section";
+import { ShortcutsSection } from "../components/shortcuts-section";
 import { TabsSection } from "../components/tabs-section";
 import type { DomainAction } from "../gen/api";
 import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
@@ -70,6 +72,7 @@ import { DEFAULT_PREFS, prefsQuery, useUpdatePrefs, type PrefsPatch } from "../l
 const NONE_SECTIONS = [
   { id: "appearance", icon: Palette, label: "Appearance" },
   { id: "search", icon: Search, label: "Search" },
+  { id: "shortcuts", icon: LayoutGrid, label: "Home shortcuts" },
   { id: "history", icon: History, label: "Search history" },
   { id: "providers", icon: Server, label: "Providers" },
   { id: "tabs", icon: PanelsTopLeft, label: "Search tabs" },
@@ -84,6 +87,7 @@ const KEY_SECTIONS = [
   { id: "account", icon: UserRound, label: "Account" },
   { id: "appearance", icon: Palette, label: "Appearance" },
   { id: "search", icon: Search, label: "Search" },
+  { id: "shortcuts", icon: LayoutGrid, label: "Home shortcuts" },
   { id: "history", icon: History, label: "Search history" },
   { id: "ai", icon: Sparkles, label: "AI answers" },
   { id: "domains", icon: ListFilter, label: "Site rules" },
@@ -192,6 +196,15 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           : "smooth",
       });
   }, [active]);
+  // Links such as /settings#shortcuts scroll there; keyboard focus must follow.
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    const section = sections.some((s) => s.id === id) && document.getElementById(id);
+    if (!section) return;
+    // On a cold load the browser looked for the hash before the page existed.
+    if (window.scrollY === 0) section.scrollIntoView();
+    section.focus({ preventScroll: true });
+  }, [sections]);
   useEffect(() => {
     document.title = "Settings – ze-search";
     let frame = 0;
@@ -306,6 +319,7 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           {keyMode && <AccountSection />}
           <AppearanceSection />
           <SearchSection />
+          <ShortcutsSection />
           <HistorySection keyMode={keyMode} />
           {!keyMode && <ProvidersSection />}
           {!keyMode && <TabsSection />}

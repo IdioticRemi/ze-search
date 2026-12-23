@@ -1,16 +1,12 @@
-import { useEffect, useRef } from "react";
+import { Link } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import { SessionErrorScreen, SignInGate } from "../components/auth-views";
 import { AlertsLink, Logo, SavedLink, SettingsLink } from "../components/chrome";
+import { HomeShortcuts } from "../components/home-shortcuts";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
+import type { Shortcut } from "../gen/api";
 import { useAuthSession } from "../lib/auth";
-import { historyOwnerFromSession } from "../lib/history";
-
-const SHORTCUTS = [
-  { trigger: "w", name: "Wikipedia" },
-  { trigger: "yt", name: "YouTube" },
-  { trigger: "gh", name: "GitHub" },
-  { trigger: "r", name: "Reddit" },
-];
+import { historyOwnerFromSession, type HistoryOwner } from "../lib/history";
 
 export function HomePage() {
   const {
@@ -23,7 +19,6 @@ export function HomePage() {
     isFetching,
     refetch,
   } = useAuthSession();
-  const box = useRef<SearchBoxHandle>(null);
   useEffect(() => {
     document.title = "ze-search";
   }, []);
@@ -53,36 +48,55 @@ export function HomePage() {
           <Logo size="lg" wordmark="always" />
         </div>
         <div className="w-full max-w-[40rem]">
-          <SearchBox
-            ref={box}
-            size="lg"
-            autoFocus
-            historyOwner={historyOwnerFromSession(session)}
-          />
-          <nav
-            aria-label="Bang shortcuts"
-            className="mx-auto mt-5 grid max-w-sm grid-cols-2 gap-2 sm:flex sm:max-w-none sm:justify-center"
-          >
-            {SHORTCUTS.map((s) => (
-              <button
-                key={s.trigger}
-                type="button"
-                onClick={() => box.current?.insertBang(s.trigger)}
-                className="group inline-flex min-h-11 items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 text-sm text-fg-soft hover:border-line-strong hover:bg-hover hover:text-fg sm:min-h-9 pointer-coarse:min-h-11"
-              >
-                {s.name}
-                <span className="font-mono text-[0.8rem] text-muted group-hover:text-link">
-                  !{s.trigger}
-                </span>
-              </button>
-            ))}
-          </nav>
+          <SearchWithShortcuts historyOwner={historyOwnerFromSession(session)} />
           <p className="mt-3 text-center text-sm text-muted">
             Type <kbd className="font-mono font-medium text-fg">!</kbd> to search other sites
-            directly.
+            directly.{" "}
+            <Link
+              to="/settings"
+              hash="shortcuts"
+              aria-label="Edit shortcuts"
+              className="relative ml-1 whitespace-nowrap text-link hover:underline pointer-coarse:before:absolute pointer-coarse:before:-inset-x-3 pointer-coarse:before:-inset-y-3"
+            >
+              Edit
+            </Link>
           </p>
         </div>
       </main>
     </div>
+  );
+}
+
+/** Mounted per profile, so a selected lens never carries over to another one. */
+function SearchWithShortcuts({ historyOwner }: { historyOwner: HistoryOwner | null }) {
+  const box = useRef<SearchBoxHandle>(null);
+  const [lens, setLens] = useState<Shortcut | null>(null);
+  return (
+    <>
+      <SearchBox
+        ref={box}
+        size="lg"
+        autoFocus
+        lens={lens?.lensId?.toString()}
+        lensName={lens?.label}
+        historyOwner={historyOwner}
+      />
+      <HomeShortcuts
+        activeLens={lens?.lensId}
+        onBang={(trigger) => {
+          setLens(null);
+          box.current?.insertBang(trigger);
+        }}
+        onLens={(shortcut) => {
+          if (shortcut.lensId === lens?.lensId) {
+            setLens(null);
+            box.current?.focus({ select: false });
+            return;
+          }
+          setLens(shortcut);
+          box.current?.clearBang();
+        }}
+      />
+    </>
   );
 }

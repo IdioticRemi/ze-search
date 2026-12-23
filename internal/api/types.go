@@ -232,6 +232,29 @@ type Prefs struct {
 	// ArticlePaywallCheck controls opt-in per-article paywall metadata checks
 	// ("off", "news", or "web_and_news"). Off by default.
 	ArticlePaywallCheck ArticlePaywallCheck `json:"articlePaywallCheck"`
+	// Shortcuts are shown under the home page search box, in order. An empty
+	// list hides the row.
+	Shortcuts []Shortcut `json:"shortcuts"`
+}
+
+type ShortcutKind string
+
+const (
+	ShortcutKindBang ShortcutKind = "bang"
+	ShortcutKindLens ShortcutKind = "lens"
+	ShortcutKindLink ShortcutKind = "link"
+)
+
+// Shortcut is one home page shortcut. Only the field its kind uses is set. A
+// bang or lens may since have been deleted; clients then hide the shortcut.
+type Shortcut struct {
+	Kind    ShortcutKind `json:"kind"`
+	Label   string       `json:"label"`
+	Trigger string       `json:"trigger,omitempty"`
+	LensID  int64        `json:"lensId,omitempty"`
+	// URL is opened by the browser and never fetched by the server, so private
+	// and plain-http addresses are allowed.
+	URL string `json:"url,omitempty"`
 }
 
 // ArticlePaywallCheck controls which verticals run opt-in per-article paywall checks.

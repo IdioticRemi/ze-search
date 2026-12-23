@@ -35,7 +35,7 @@ import {
   updateProvider,
 } from "../lib/api";
 import { formatPublished } from "../lib/format";
-import { Switch, SwitchButton } from "./controls";
+import { IconButton, Switch, SwitchButton } from "./controls";
 import { Section } from "./settings-section";
 
 export type ProvidersApi = {
@@ -691,28 +691,6 @@ function StatusDot({
       <span aria-hidden className={`size-2.5 rounded-full ${base.dot}`} />
       <span className="sr-only">{label}</span>
     </span>
-  );
-}
-
-function IconButton(props: {
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-  expanded?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={props.label}
-      title={props.label}
-      aria-expanded={props.expanded}
-      disabled={props.disabled}
-      onClick={props.onClick}
-      className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent pointer-coarse:size-11"
-    >
-      {props.children}
-    </button>
   );
 }
 

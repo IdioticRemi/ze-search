@@ -444,7 +444,26 @@ func DefaultPrefs() api.Prefs {
 		// Reputation lists are other people's judgements: all off until chosen.
 		TagLists:            []string{},
 		ArticlePaywallCheck: api.ArticlePaywallCheckOff,
+		Shortcuts: []api.Shortcut{
+			{Kind: api.ShortcutKindBang, Label: "Wikipedia", Trigger: "w"},
+			{Kind: api.ShortcutKindBang, Label: "YouTube", Trigger: "yt"},
+			{Kind: api.ShortcutKindBang, Label: "GitHub", Trigger: "gh"},
+			{Kind: api.ShortcutKindBang, Label: "Reddit", Trigger: "r"},
+		},
 	}
+}
+
+// decodePrefs unmarshals data over defaults, so fields added since it was
+// stored get sane values.
+func decodePrefs(data []byte, defaults api.Prefs) (api.Prefs, error) {
+	p := defaults
+	// Decoding into a non-empty slice reuses its elements, so stored shortcuts
+	// would inherit fields from the default at the same position.
+	p.Shortcuts = nil
+	if err := json.Unmarshal(data, &p); err != nil {
+		return p, err
+	}
+	return normalizePrefs(p), nil
 }
 
 func normalizePrefs(p api.Prefs) api.Prefs {
@@ -453,6 +472,9 @@ func normalizePrefs(p api.Prefs) api.Prefs {
 	}
 	if p.TagLists == nil {
 		p.TagLists = []string{}
+	}
+	if p.Shortcuts == nil {
+		p.Shortcuts = DefaultPrefs().Shortcuts
 	}
 	switch p.ArticlePaywallCheck {
 	case api.ArticlePaywallCheckOff, api.ArticlePaywallCheckNews, api.ArticlePaywallCheckWebAndNews:
@@ -479,11 +501,11 @@ func readPrefs(ctx context.Context, db policyReader, userID int64) (api.Prefs, e
 	if err != nil {
 		return p, err
 	}
-	// Unmarshal over defaults so newly added fields get sane values.
-	if err := json.Unmarshal([]byte(data), &p); err != nil {
+	p, err = decodePrefs([]byte(data), p)
+	if err != nil {
 		return DefaultPrefs(), nil
 	}
-	return normalizePrefs(p), nil
+	return p, nil
 }
 
 func readEncryptedPrefs(ctx context.Context, db policyReader, kr *secrets.Keyring, userID int64) (api.Prefs, error) {
@@ -503,11 +525,11 @@ func readEncryptedPrefs(ctx context.Context, db policyReader, kr *secrets.Keyrin
 	if err != nil {
 		return api.Prefs{}, fmt.Errorf("decrypt prefs: %w", err)
 	}
-	p := NewMemberPrefs()
-	if err := json.Unmarshal(pt, &p); err != nil {
+	p, err := decodePrefs(pt, NewMemberPrefs())
+	if err != nil {
 		return api.Prefs{}, fmt.Errorf("decode prefs: %w", err)
 	}
-	return normalizePrefs(p), nil
+	return p, nil
 }
 
 func writeEncryptedPrefsTx(ctx context.Context, tx *immediateTx, kr *secrets.Keyring, userID int64, profileID string, p api.Prefs) error {
@@ -527,15 +549,31 @@ func writeEncryptedPrefsTx(ctx context.Context, tx *immediateTx, kr *secrets.Key
 }
 
 func (s *Store) SetPrefs(ctx context.Context, userID int64, p api.Prefs) error {
-	_, err := s.UpdatePrefs(ctx, userID, p, false, false)
+	_, err := s.UpdatePrefs(ctx, userID, p, PreservePrefs{})
 	return err
 }
 
-// UpdatePrefs persists p atomically. When preserveTagLists or
-// preservePaywallCheck is true, those omitted fields are copied from the
-// latest stored row inside the same write transaction so concurrent or
+// PreservePrefs marks fields an update omitted, which keep their stored value.
+type PreservePrefs struct {
+	TagLists, ArticlePaywallCheck, Shortcuts bool
+}
+
+func (k PreservePrefs) apply(p *api.Prefs, current api.Prefs) {
+	if k.TagLists {
+		p.TagLists = current.TagLists
+	}
+	if k.ArticlePaywallCheck {
+		p.ArticlePaywallCheck = current.ArticlePaywallCheck
+	}
+	if k.Shortcuts {
+		p.Shortcuts = current.Shortcuts
+	}
+}
+
+// UpdatePrefs persists p atomically. Fields marked in preserve are copied from
+// the latest stored row inside the same write transaction so concurrent or
 // cross-device updates cannot overwrite an opt-out.
-func (s *Store) UpdatePrefs(ctx context.Context, userID int64, p api.Prefs, preserveTagLists, preservePaywallCheck bool) (api.Prefs, error) {
+func (s *Store) UpdatePrefs(ctx context.Context, userID int64, p api.Prefs, preserve PreservePrefs) (api.Prefs, error) {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
 
@@ -549,17 +587,12 @@ func (s *Store) UpdatePrefs(ctx context.Context, userID int64, p api.Prefs, pres
 		if err != nil {
 			return p, err
 		}
-		if preserveTagLists || preservePaywallCheck {
+		if preserve != (PreservePrefs{}) {
 			current, err := readEncryptedPrefs(ctx, tx, s.keyring, userID)
 			if err != nil {
 				return p, err
 			}
-			if preserveTagLists {
-				p.TagLists = current.TagLists
-			}
-			if preservePaywallCheck {
-				p.ArticlePaywallCheck = current.ArticlePaywallCheck
-			}
+			preserve.apply(&p, current)
 		}
 		if err := writeEncryptedPrefsTx(ctx, tx, s.keyring, userID, pid, p); err != nil {
 			return p, err
@@ -576,17 +609,12 @@ func (s *Store) UpdatePrefs(ctx context.Context, userID int64, p api.Prefs, pres
 	}
 	defer tx.Rollback()
 
-	if preserveTagLists || preservePaywallCheck {
+	if preserve != (PreservePrefs{}) {
 		current, err := readPrefs(ctx, tx, userID)
 		if err != nil {
 			return p, err
 		}
-		if preserveTagLists {
-			p.TagLists = current.TagLists
-		}
-		if preservePaywallCheck {
-			p.ArticlePaywallCheck = current.ArticlePaywallCheck
-		}
+		preserve.apply(&p, current)
 	}
 
 	b, err := json.Marshal(p)

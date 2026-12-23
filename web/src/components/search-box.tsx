@@ -14,13 +14,7 @@ import {
   type Ref,
 } from "react";
 import type { Bang } from "../gen/api";
-import {
-  boundSearchURL,
-  fetchSuggestions,
-  lookupBang,
-  searchBangs,
-  searchQueryString,
-} from "../lib/api";
+import { boundSearchURL, fetchSuggestions, searchBangs, searchQueryString } from "../lib/api";
 import { hasBang } from "../lib/format";
 import {
   clearSearchHistory,
@@ -35,14 +29,17 @@ import {
 import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
 import { convert } from "../lib/instant/currency";
 import { prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
+import { bangLookupQuery } from "../lib/shortcuts";
 import { hasOpenModal } from "../lib/overlays";
 import { Favicon } from "./favicon";
 
 export type SearchBoxHandle = {
   /** Activates a bang (shown as a chip) and focuses the field. */
   insertBang: (trigger: string) => void;
+  /** Drops any bang, keeps the query and focuses the field. */
+  clearBang: () => void;
   /** Focuses and selects the search input so the user can edit the query. */
-  focus: () => void;
+  focus: (options?: { select: boolean }) => void;
 };
 
 type Props = {
@@ -52,6 +49,8 @@ type Props = {
   /** Vertical kept when searching again (e.g. from the images tab). */
   type?: VerticalId;
   lens?: string;
+  /** Names the lens in the field when nothing else on the page does. */
+  lensName?: string;
   /** Strict per-device owner for local search history; null/omitted keeps history disabled. */
   historyOwner?: HistoryOwner | null;
   /** Suppresses upstream /suggest calls (e.g. Compare mode before explicit Run). */
@@ -75,6 +74,12 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /** The bang being typed at the end of the input ("rust !y" → "y"), if any. */
 const bangToken = (s: string) => /(?:^|\s)!([^\s!]*)$/.exec(s)?.[1];
+/** Drops a first or last word that is a bang; elsewhere "!" is query text. */
+const withoutBang = (s: string) =>
+  s
+    .trim()
+    .replace(/^![^\s!]*(\s+|$)/, "")
+    .replace(/(^|\s+)![^\s!]*$/, "");
 /** A completed leading bang ("!yt cats" → "yt"), confirmed once a space follows. */
 const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
 
@@ -92,6 +97,7 @@ export function SearchBox({
   autoFocus,
   type,
   lens,
+  lensName,
   historyOwner = null,
   disableSuggest = false,
   ref,
@@ -287,14 +293,14 @@ export function SearchBox({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Unresolved bangs stay as text, which the server resolves on submit.
   const resolveBang = (trigger: string) =>
-    qc.fetchQuery({
-      queryKey: ["bangs", "lookup", trigger.toLowerCase()],
-      queryFn: ({ signal }) => lookupBang(trigger, signal),
-      staleTime: 10 * 60_000,
-    });
+    qc.fetchQuery(bangLookupQuery(trigger)).catch(() => null);
+  // A slow lookup must not undo a newer choice.
+  const latestInsert = useRef(0);
 
-  function activateChip(bang: Bang, rest: string) {
+  function activateChip(bang: Bang | null, rest: string) {
+    latestInsert.current++;
     setChip(bang);
     setValue(rest);
     setTyped(rest);
@@ -347,16 +353,19 @@ export function SearchBox({
   }
 
   useImperativeHandle(ref, () => ({
+    clearBang: () => activateChip(null, withoutBang(typed)),
     insertBang: (trigger) => {
-      const rest = typed.replace(/(^|\s)![^\s!]*/g, " ").trim();
+      const insert = ++latestInsert.current;
       void resolveBang(trigger).then((bang) => {
-        if (bang) activateChip(bang, rest);
-        else update(`!${trigger} ${rest}`);
+        if (insert !== latestInsert.current) return;
+        const rest = withoutBang(inputRef.current?.value ?? "");
+        activateChip(bang, bang ? rest : `!${trigger} ${rest}`);
       });
     },
-    focus: () => {
+    focus: ({ select } = { select: true }) => {
       inputRef.current?.focus();
-      inputRef.current?.select();
+      if (select) inputRef.current?.select();
+      else inputRef.current?.setSelectionRange(displayedValue.length, displayedValue.length);
     },
   }));
 
@@ -487,7 +496,8 @@ export function SearchBox({
 
   const lg = size === "lg";
   const showList = open && (options.length > 0 || instant !== null || historyError !== null);
-  const placeholder = chip ? `Search ${chip.name}` : lg ? "Search the web" : "Search";
+  const target = chip ? `Search ${chip.name}` : lensName ? `Search in ${lensName}` : null;
+  const placeholder = target ?? (lg ? "Search the web" : "Search");
 
   return (
     <form
@@ -545,7 +555,7 @@ export function SearchBox({
           name="q"
           rows={1}
           role="combobox"
-          aria-label={chip ? `Search ${chip.name}` : "Search"}
+          aria-label={target ?? "Search"}
           aria-keyshortcuts="/"
           aria-expanded={showList && options.length > 0}
           aria-controls={listId}

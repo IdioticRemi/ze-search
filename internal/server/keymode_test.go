@@ -412,7 +412,18 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	prefsA := store.NewMemberPrefs()
 	prefsA.ArticlePaywallCheck = api.ArticlePaywallCheckWebAndNews
 	prefsA.HomeArea = &api.HomeArea{Label: "SecretTownA", Lat: 50.12345, Lon: 4.56789, CountryCode: "be"}
+	prefsA.Shortcuts = []api.Shortcut{{Kind: api.ShortcutKindLink, Label: "SecretNAS", URL: "http://nas-a/"}}
 	env.do("PUT", "/api/prefs", prefsA, []*http.Cookie{cookieA}, hdrA)
+
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		want   bool
+	}{{cookieA, true}, {cookieB, false}} {
+		body := env.do("GET", "/api/prefs", nil, []*http.Cookie{tc.cookie}, nil).Body.String()
+		if strings.Contains(body, "SecretNAS") != tc.want || strings.Contains(body, "Wikipedia") == tc.want {
+			t.Fatalf("A's shortcut visible = %v, want %v: %s", !tc.want, tc.want, body)
+		}
+	}
 
 	// Profile B cannot read, modify, or delete Profile A's guessed IDs!
 	if rec := env.do("DELETE", fmt.Sprintf("/api/domain-rules/%d", ruleA.ID), nil, []*http.Cookie{cookieB}, hdrB); rec.Code != http.StatusNotFound {
@@ -605,7 +616,7 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 	for _, secret := range []string{
 		testKeyModeMaster, issuedA.AccountKey, issuedB.AccountKey, mgmtKey,
 		cookieA.Value, cookieB.Value, mgmtCookie.Value,
-		"SecretTownA", "50.12345", "4.56789", "sharedquery", "private-a.example", "SecretLens",
+		"SecretTownA", "50.12345", "4.56789", "sharedquery", "private-a.example", "SecretLens", "SecretNAS",
 	} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("canary %q leaked into server logs:\n%s", secret, logs)
