@@ -182,6 +182,8 @@ test("a saved item shown in one profile's results never appears for another prof
     await page.getByRole("button", { name: "Edit axum - Rust - Docs.rs" }).click();
     await page.getByRole("textbox", { name: "Notes" }).fill("Owner's private note");
     await page.getByRole("button", { name: "Save", exact: true }).click();
+    // The open editor also contains the note, so wait until it has been saved.
+    await expect(page.getByRole("textbox", { name: "Notes" })).toHaveCount(0);
     await expect(page.getByText("Owner's private note")).toBeVisible();
     await page.goBack();
     await expect(block).toContainText("Owner's private note");
