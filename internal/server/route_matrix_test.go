@@ -169,6 +169,7 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "GET /api/verticals", class: routeProfile},
 		{pattern: "GET /api/rates", class: routeProfile},
 		{pattern: "POST /api/define", class: routeProfile},
+		{pattern: "POST /api/japanese", class: routeProfile},
 		{pattern: "GET /api/tiles/{z}/{x}/{y}", path: "/api/tiles/0/0/0", class: routeProfile},
 		{pattern: "GET /api/prefs", class: routeProfile},
 		{pattern: "PUT /api/prefs", class: routeProfile},
@@ -221,6 +222,8 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "POST /manage/api/ai/models", class: routeManage},
 		{pattern: "GET /manage/api/tabs", class: routeManage},
 		{pattern: "PUT /manage/api/tabs", class: routeManage},
+		{pattern: "GET /manage/api/japanese", class: routeManage},
+		{pattern: "PUT /manage/api/japanese", class: routeManage},
 
 		// Legacy single-owner installation routes (registered only in none mode; 404 in key mode).
 		{pattern: "GET /api/ai/config", class: routeLegacyInstall},
@@ -234,6 +237,8 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "POST /api/providers/test", class: routeLegacyInstall},
 		{pattern: "GET /api/tabs", class: routeLegacyInstall},
 		{pattern: "PUT /api/tabs", class: routeLegacyInstall},
+		{pattern: "GET /api/japanese/settings", class: routeLegacyInstall},
+		{pattern: "PUT /api/japanese/settings", class: routeLegacyInstall},
 
 		// First-run setup routes (404 once setup is complete in both auth modes).
 		{pattern: "POST /setup/api/session", class: routeSetupClosed},

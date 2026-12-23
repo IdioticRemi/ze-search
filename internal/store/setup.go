@@ -109,6 +109,10 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 	return err
 }
 
+// japaneseSettingKey belongs to internal/japanese: whether its dictionary is
+// on and when it was last checked for updates.
+const japaneseSettingKey = "japanese"
+
 const tabsSettingKey = "tabs"
 
 type tabsSetting struct {

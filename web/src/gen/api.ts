@@ -107,6 +107,86 @@ export interface CompareResponse {
 }
 
 //////////
+// source: japanese.go
+
+/**
+ * JapaneseRequest carries the whole search query: the server decides whether
+ * it asks for a Japanese word.
+ */
+export interface JapaneseRequest {
+  text: string;
+}
+/**
+ * JapaneseAnswer has no entries when the query doesn't ask for a Japanese
+ * word, the dictionary doesn't have it, or the feature is off.
+ */
+export interface JapaneseAnswer {
+  entries: JapaneseEntry[];
+}
+/**
+ * JapaneseEntry is one word or set phrase.
+ */
+export interface JapaneseEntry {
+  /**
+   * Kanji is empty for words written in kana only.
+   */
+  kanji?: string;
+  kana: string;
+  /**
+   * Romaji is generated from Kana.
+   */
+  romaji: string;
+  /**
+   * UsuallyKana marks words normally written in kana despite having kanji.
+   */
+  usuallyKana?: boolean;
+  /**
+   * OtherReadings are further kana readings of Kanji.
+   */
+  otherReadings: string[];
+  senses: JapaneseSense[];
+}
+export interface JapaneseSense {
+  partsOfSpeech: string[];
+  meanings: string[];
+  /**
+   * Notes say how the word is used, e.g. "polite" or "slang".
+   */
+  notes: string[];
+}
+export type JapaneseProblem = string;
+export const JapaneseProblemNetwork: JapaneseProblem = "network";
+export const JapaneseProblemInvalid: JapaneseProblem = "invalid";
+export const JapaneseProblemStorage: JapaneseProblem = "storage";
+/**
+ * JapaneseStatus describes the optional Japanese dictionary download.
+ */
+export interface JapaneseStatus {
+  enabled: boolean;
+  /**
+   * Updating is true while a download or a check for a newer one runs.
+   */
+  updating: boolean;
+  /**
+   * Installed is true when lookups work, also after a failed update.
+   */
+  installed: boolean;
+  /**
+   * Date is the day the installed dictionary was made, YYYY-MM-DD.
+   */
+  date?: string;
+  words?: number /* int */;
+  sizeBytes?: number /* int64 */;
+  /**
+   * Problem says why the last attempt failed; empty after a success.
+   */
+  problem?: JapaneseProblem;
+}
+export interface JapaneseSettingsInput {
+  enabled: boolean;
+}
+
+//////////
 // source: types.go
 /*
 Package api holds the JSON wire types shared with the web frontend.

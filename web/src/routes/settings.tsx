@@ -22,6 +22,7 @@ import {
   Check,
   Circle,
   Copy,
+  Languages,
   LayoutGrid,
   Monitor,
   Moon,
@@ -41,6 +42,7 @@ import { LensesSection } from "../components/lenses-section";
 import { ProvidersSection } from "../components/providers-section";
 import { SaveStatus, Section } from "../components/settings-section";
 import { ShortcutsSection } from "../components/shortcuts-section";
+import { JapaneseSection } from "../components/japanese-section";
 import { TabsSection } from "../components/tabs-section";
 import type { DomainAction } from "../gen/api";
 import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
@@ -76,6 +78,7 @@ const NONE_SECTIONS = [
   { id: "history", icon: History, label: "Search history" },
   { id: "providers", icon: Server, label: "Providers" },
   { id: "tabs", icon: PanelsTopLeft, label: "Search tabs" },
+  { id: "japanese", icon: Languages, label: "Japanese" },
   { id: "ai", icon: Sparkles, label: "AI answers" },
   { id: "domains", icon: ListFilter, label: "Site rules" },
   { id: "lenses", icon: ScanSearch, label: "Lenses" },
@@ -323,6 +326,7 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           <HistorySection keyMode={keyMode} />
           {!keyMode && <ProvidersSection />}
           {!keyMode && <TabsSection />}
+          {!keyMode && <JapaneseSection />}
           <AISection />
           <DomainsSection />
           <LensesSection />

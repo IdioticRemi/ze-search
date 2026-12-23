@@ -25,6 +25,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/config"
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
+	"github.com/IdioticRemi/ze-search/internal/japanese"
 	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/paywall"
 	"github.com/IdioticRemi/ze-search/internal/rates"
@@ -56,6 +57,7 @@ type Server struct {
 	tabsOff     atomic.Pointer[[]api.Vertical] // installation-wide disabled tabs
 	tabsMu      sync.Mutex
 	alerts      alertsRuntime
+	japanese    *japanese.Service // nil in tests that don't need it
 }
 
 func New(cfg *config.Config, st *store.Store, box *secrets.Box, sr *search.Service, fav *favicon.Service, aiSvc *ai.Service, images *imgproxy.Service, rs *rates.Service, pg *pages.Reader, pw *paywall.Service, assets fs.FS) (*Server, error) {
@@ -161,6 +163,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 	mux.HandleFunc("PUT /api/bangs/custom", s.requireProfile(s.handlePutCustomBang))
 	mux.HandleFunc("DELETE /api/bangs/custom/{trigger}", s.requireProfile(s.handleDeleteCustomBang))
 	s.registerAlertRoutes(mux)
+	s.registerJapaneseRoutes(mux)
 
 	// Installation management API (scoped under /manage so the management
 	// cookie with Path=/manage is only ever sent here).

@@ -38,6 +38,7 @@ const noneSavedViews = viewsInGroup(selectedViews, "none-saved");
 const noneCompareViews = viewsInGroup(selectedViews, "none-compare");
 const noneAlertsViews = viewsInGroup(selectedViews, "none-alerts");
 const noneShortcutsViews = viewsInGroup(selectedViews, "none-shortcuts");
+const noneJapaneseViews = viewsInGroup(selectedViews, "none-japanese");
 const keyViews = viewsInGroup(selectedViews, "key");
 const setupViews = viewsInGroup(selectedViews, "setup");
 
@@ -394,6 +395,44 @@ test.describe("shots: none auth", () => {
           if (view === "history-suggestions" || view === "settings-history") {
             await page.evaluate(() => localStorage.removeItem("ze.history.v1.none"));
           }
+        }
+      }
+    }
+  });
+});
+
+test.describe("shots: Japanese dictionary", () => {
+  test.skip(noneJapaneseViews.length === 0, "no Japanese dictionary views selected");
+
+  test("capture Japanese dictionary views", async ({ page, stack }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    // A base binary from before the feature has neither the setting nor cards.
+    const settings = `${stack.url}/api/japanese/settings`;
+    const on = await page.request.put(settings, { data: { enabled: true } });
+    if (on.ok()) {
+      await expect
+        .poll(async () => (await (await page.request.get(settings)).json()).installed)
+        .toBe(true);
+    }
+    await page.goto("/");
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        for (const view of noneJapaneseViews) {
+          if (view === "settings-japanese") {
+            await openSettingsSection(page, on.ok() ? "japanese" : "tabs");
+          } else {
+            const q = view === "japanese" ? "辛い" : "good morning in japanese";
+            await page.goto(`/search?q=${encodeURIComponent(q)}`);
+            await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
+            if (on.ok()) {
+              await expect(page.getByRole("region", { name: "Japanese dictionary" })).toBeVisible();
+            }
+          }
+          await capture(page, outDir, view, theme, vp.name);
         }
       }
     }

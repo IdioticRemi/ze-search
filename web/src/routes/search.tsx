@@ -64,6 +64,7 @@ import {
 } from "../components/results";
 import { SavedMatchesCard } from "../components/saved-matches";
 import { DefinitionCard, NoDefinition } from "../components/definition-card";
+import { JapaneseCard } from "../components/japanese-card";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
@@ -73,6 +74,7 @@ import {
   deviceContext,
   instantAnswer,
 } from "../lib/instant";
+import { japaneseQuery, mayAskForJapanese } from "../lib/japanese";
 import {
   DEFAULT_LANGUAGE_VALUE,
   LANGUAGES,
@@ -471,6 +473,11 @@ function AuthenticatedSearchPage({
   const ratesQ = useQuery({ ...ratesQuery, enabled: !!currency && currencyOn === true });
   const defineWord = local?.define ?? null;
   const definitionQ = useQuery({ ...definitionQuery(defineWord ?? ""), enabled: !!defineWord });
+  // The server decides whether q asks for a Japanese word.
+  const japaneseQ = useQuery({
+    ...japaneseQuery(q),
+    enabled: !!local && mayAskForJapanese(q),
+  });
   const isLocal =
     !lens && web && !page && !compare && !showAI && params.ai !== "1" && localIntent(q);
   const lookup = isLocal && prefsQ.data?.placesInWeb === true && available.includes("maps");
@@ -1084,6 +1091,12 @@ function AuthenticatedSearchPage({
                         <NoDefinition word={defineWord} />
                       </div>
                     )}
+
+                  {!!local && !!japaneseQ.data?.entries.length && (
+                    <div className="mb-6">
+                      <JapaneseCard key={q} entries={japaneseQ.data.entries} />
+                    </div>
+                  )}
 
                   {showAI && (
                     <AIAnswer

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/IdioticRemi/ze-search/internal/japanese/japanesetest"
 )
 
 // braveFixtures maps Brave API endpoints to the adapter's own fixtures, so a
@@ -25,7 +27,8 @@ var braveFixtures = map[string]string{
 
 // fetchStub answers the untrusted fetches ze-search would otherwise make to
 // the internet (ZE_FETCH_STUB): ECB rates, favicons, result images, and
-// article pages for AI reading and paywall checks, plus the APIs of hosted
+// article pages for AI reading and paywall checks, a sample of the Japanese
+// dictionary, plus the APIs of hosted
 // providers (only Brave has fixtures here). Images are generated, one colour
 // per URL, so screenshots show distinct thumbnails.
 func fetchStub(root string) http.Handler {
@@ -36,6 +39,21 @@ func fetchStub(root string) http.Handler {
 		case host == "tile.openstreetmap.org":
 			w.Header().Set("Content-Type", "image/png")
 			png.Encode(w, streetTile(path))
+			return
+		case strings.Contains(path, "scriptin/jmdict-simplified/"):
+			dictionary, err := os.ReadFile(filepath.Join(root, "internal/japanese/testdata/jmdict-eng-sample.json"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			description, archive := japanesetest.Release("3.6.2", dictionary)
+			if host == "api.github.com" {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write(description)
+			} else {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Write(archive)
+			}
 			return
 		case host == "api.search.brave.com":
 			name, ok := braveFixtures[path]

@@ -27,6 +27,9 @@ import type {
   DomainTags,
   ErrorResponse,
   IssuedKeyResponse,
+  JapaneseAnswer,
+  JapaneseSettingsInput,
+  JapaneseStatus,
   Lens,
   LensInput,
   ManagementSession,
@@ -302,6 +305,10 @@ export const manageDiscoverAIModels = (r: AIModelsRequest) =>
 export const manageGetTabs = () => request<TabSettings>("/manage/api/tabs");
 export const managePutTabs = (t: TabSettingsInput) =>
   request<TabSettings>("/manage/api/tabs", { method: "PUT", body: JSON.stringify(t) });
+
+export const manageGetJapanese = () => request<JapaneseStatus>("/manage/api/japanese");
+export const managePutJapanese = (s: JapaneseSettingsInput) =>
+  request<JapaneseStatus>("/manage/api/japanese", { method: "PUT", body: JSON.stringify(s) });
 
 // ---- first-run setup (/setup/api/*) ----
 
@@ -580,6 +587,14 @@ export const putPrefs = (p: PrefsUpdate, profileHeaderOverride?: string | null) 
 export const getDefinition = (word: string, signal?: AbortSignal) =>
   request<Definition>("/api/define", { method: "POST", body: JSON.stringify({ word }), signal });
 
+/** Looks a query up in the server's Japanese dictionary; no entries when it isn't a request for one. */
+export const lookupJapanese = (text: string, signal?: AbortSignal) =>
+  request<JapaneseAnswer>("/api/japanese", {
+    method: "POST",
+    body: JSON.stringify({ text }),
+    signal,
+  });
+
 /** ECB reference rates, downloaded by the server; 404 rates_disabled when turned off. */
 export const getRates = (signal?: AbortSignal) => request<Rates>("/api/rates", { signal });
 
@@ -625,6 +640,11 @@ export const testProvider = (p: ProviderInput & { id?: number }) =>
 export const getTabs = () => request<TabSettings>("/api/tabs");
 export const putTabs = (t: TabSettingsInput) =>
   request<TabSettings>("/api/tabs", { method: "PUT", body: JSON.stringify(t) });
+
+/** The optional Japanese dictionary (none mode; key mode uses /manage). */
+export const getJapaneseSettings = () => request<JapaneseStatus>("/api/japanese/settings");
+export const putJapaneseSettings = (s: JapaneseSettingsInput) =>
+  request<JapaneseStatus>("/api/japanese/settings", { method: "PUT", body: JSON.stringify(s) });
 
 /** Resolves an exact bang trigger (or alias); null when unknown. */
 export async function lookupBang(trigger: string, signal?: AbortSignal): Promise<Bang | null> {

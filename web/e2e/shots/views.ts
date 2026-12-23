@@ -15,6 +15,7 @@ export type ViewGroup =
   | "none-compare"
   | "none-alerts"
   | "none-shortcuts"
+  | "none-japanese"
   | "key"
   | "setup";
 
@@ -81,6 +82,11 @@ export const VIEW_DEFS = [
   // Home shortcuts: one of each kind plus a deleted lens.
   { name: "home-shortcuts", group: "none-shortcuts", core: false },
   { name: "settings-shortcuts", group: "none-shortcuts", core: false },
+
+  // Japanese dictionary, downloaded from the stub.
+  { name: "japanese", group: "none-japanese", core: false },
+  { name: "japanese-phrase", group: "none-japanese", core: false },
+  { name: "settings-japanese", group: "none-japanese", core: false },
 
   // Private profile / key mode views.
   { name: "sign-in", group: "key", core: false },
