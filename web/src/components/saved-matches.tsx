@@ -28,7 +28,7 @@ export function SavedMatchesCard({ matches, newTab }: { matches: SavedMatches; n
         {matches.items.map((it) => (
           <li
             key={it.id}
-            className="relative -mx-2 flex min-h-8 flex-col justify-center rounded-lg px-2 py-1 hover:bg-hover has-[[data-result-link]:focus-visible]:bg-hover pointer-coarse:min-h-11"
+            className="relative -mx-2 flex min-h-8 flex-col justify-center rounded-lg px-2 py-1 hover:bg-hover has-[[data-result-link]:focus-visible]:bg-hover pointer-coarse:min-h-11 before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-accent before:opacity-0 has-[[data-result-link]:focus-visible]:before:opacity-100"
           >
             <div className="flex min-w-0 items-baseline gap-2">
               {/* j/k step through these rows before the web results below. */}

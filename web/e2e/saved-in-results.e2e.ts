@@ -100,7 +100,7 @@ test("a saved item with a note shows above matching web results and never reache
     await then("an unrelated search, a bang, a lens and page two leave it out", async () => {
       await search(page, "tokio");
       await expect(block(page)).toHaveCount(0);
-      await search(page, "axum !nosuchbang");
+      await search(page, "axum !extractors");
       await expect(block(page)).toHaveCount(0);
 
       const lens = await page.request.post("/api/lenses", {

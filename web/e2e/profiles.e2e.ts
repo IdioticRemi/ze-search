@@ -164,6 +164,7 @@ test("switching to another profile in a second tab stops the first tab's search,
 test("a saved item shown in one profile's results never appears for another profile", async ({
   page,
   newContext,
+  context,
   stack,
 }) => {
   const block = page.getByRole("region", { name: "From your library" });
@@ -187,9 +188,13 @@ test("a saved item shown in one profile's results never appears for another prof
   });
   const b = await inviteSecondProfile(newContext, stack);
   await b.context.close();
-  await when("this browser switches to the other profile and searches again", async () => {
-    await page.goto(`/access#k=${b.key}`);
-    await page.getByRole("button", { name: "Switch profile" }).click();
+  await when("a second tab switches profile and this one, never reloaded, searches", async () => {
+    const tab2 = await context.newPage();
+    await tab2.goto(`/access#k=${b.key}`);
+    await tab2.getByRole("button", { name: "Switch profile" }).click();
+    await expect(searchBox(tab2)).toBeVisible();
+    await page.bringToFront();
+    await page.getByRole("link", { name: "Back to home" }).click();
     await search(page, "rust axum");
     await expect(docsRs(page)).toBeVisible();
     await search(page, "axum");

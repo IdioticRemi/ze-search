@@ -1,5 +1,5 @@
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Result, SavedInput, SavedItem, SavedKind, SavedLibrary, SavedRef } from "../gen/api";
 import {
   ApiError,
@@ -364,7 +364,7 @@ export function savedTitle(it: SavedItem): string {
 // ---- matches on the results page ----
 
 const OPERATORS =
-  /(^|\s)(?:-"[^"]*"|-\S+|-?(?:site|inurl|allinurl|intitle|allintitle|intext|allintext|filetype|ext|lang|before|after|related|cache):(?:"[^"]*"|\S*))/gi;
+  /(^|\s)(?:-?(?:site|inurl|allinurl|intitle|allintitle|intext|allintext|filetype|ext|lang|before|after|related|cache):(?:"[^"]*"|\S*)|-"[^"]*"|-\S+)/gi;
 
 // Words a question adds around its subject; the item rarely repeats them.
 const FILLER = new Set(
@@ -379,15 +379,21 @@ export function savedQueryTerms(q: string): string[] {
     .replace(OPERATORS, " ")
     .split(/\s+/)
     .map((w) => w.toLowerCase().replace(/^[+#"'“”‘’()[\].,;:?!]+|["'“”‘’()[\].,;:?!]+$/g, ""))
-    .filter((w) => w && !FILLER.has(w) && (w.length > 2 || !CASED.test(w)));
+    .map((w) => w.replace(/['’]s$/, ""))
+    .filter((w) => /[\p{L}\p{N}]/u.test(w) && !FILLER.has(w))
+    .filter((w) => w.length > (CASED.test(w) ? 2 : 1));
   return [...new Set(words)];
 }
 
-/** Same page, ignoring what the server's saved identity ignores most often. */
+const TRACKING = /^(?:utm_.*|(?:fb|g|d|y)clid|msclkid|mc_[ce]id|igshid|ref_src)$/i;
+
+/** Mirrors the server's saved identity (urlnorm.Parse), to spot a page already in the results. */
 function pageKey(raw: string): string {
   try {
     const u = new URL(raw);
-    return u.host.replace(/^www\./, "") + u.pathname.replace(/\/+$/, "") + u.search;
+    for (const k of [...u.searchParams.keys()]) if (TRACKING.test(k)) u.searchParams.delete(k);
+    u.searchParams.sort();
+    return `${u.host.replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "")}?${u.searchParams}`;
   } catch {
     return raw;
   }
@@ -417,11 +423,12 @@ export function findSavedMatches(
     .filter(
       (it) =>
         // Its save toggle already shows it is saved; only a note adds something.
-        (it.notes.trim() || !visible.has(pageKey(it.url))) &&
+        (it.notes.trim() || !visible.has(pageKey(it.image?.originalUrl ?? it.url))) &&
         !omitted.some((h) => it.host === h || it.host.endsWith(`.${h}`)) &&
         matchesSavedQuery(
           savedSearchText(
-            it,
+            // Otherwise "https" would match everything.
+            { ...it, url: it.url.replace(/^https?:\/\/(www\.)?/i, "") },
             it.collectionIds.map((id) => names.get(id) ?? ""),
           ),
           query,
@@ -440,8 +447,8 @@ export function findSavedMatches(
 
 /**
  * Library matches for the results on screen. They are decided once, when a
- * search's results first render, so a library that loads or changes later
- * never moves results under the pointer.
+ * search's results first render, so a library or switch that changes later
+ * (even in another tab) never moves results under the pointer.
  */
 export function useSavedMatches({
   searchKey,
@@ -460,9 +467,13 @@ export function useSavedMatches({
   placeholder: boolean;
   omittedHosts: string[];
 }): SavedMatches | null {
-  const on = useSavedInResults();
-  const enabled = on && eligible;
+  const qc = useQueryClient();
+  const enabled = useSavedInResults() && eligible;
   const library = useQuery({ ...savedLibraryQuery, enabled });
+  // The observer outlives a search, so each one retries a failed or stale library.
+  useEffect(() => {
+    if (enabled) void qc.prefetchQuery(savedLibraryQuery);
+  }, [qc, enabled, searchKey]);
   const [shown, setShown] = useState<{ key: string | null; matches: SavedMatches | null }>({
     key: null,
     matches: null,
@@ -476,5 +487,5 @@ export function useSavedMatches({
   } else if (!results && !placeholder && shown.key !== null) {
     setShown({ key: null, matches: null });
   }
-  return on ? shown.matches : null;
+  return shown.matches;
 }
