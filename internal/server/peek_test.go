@@ -107,7 +107,9 @@ func TestPeekEndpoint(t *testing.T) {
 	if rec := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto","peek":false}`, sameOriginHdr); rec.Code != http.StatusOK {
 		t.Fatalf("opt out: %d", rec.Code)
 	}
-	do(h, "PUT", "/api/prefs", `{"safeSearch":1,"language":"auto"}`, sameOriginHdr)
+	if rec := do(h, "PUT", "/api/prefs", `{"safeSearch":1,"language":"auto"}`, sameOriginHdr); rec.Code != http.StatusOK {
+		t.Fatalf("older tab: %d", rec.Code)
+	}
 	if rec := do(h, "POST", "/api/peek", peekBody(web.URL, web.Peek), sameOriginHdr); responseErrorCode(rec) != "peek_disabled" || get.calls != calls {
 		t.Errorf("turned off: %d %s", rec.Code, rec.Body)
 	}

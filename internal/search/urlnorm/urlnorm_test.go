@@ -1,6 +1,9 @@
 package urlnorm
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestKeyIgnoresNoiseButKeepsMeaningfulParams(t *testing.T) {
 	a, err := Parse("https://www.Example.com/watch/?v=abc&utm_source=x#t=10")
@@ -47,5 +50,13 @@ func TestDisplay(t *testing.T) {
 func TestHostMatches(t *testing.T) {
 	if !HostMatches("docs.example.com", "example.com") || HostMatches("badexample.com", "example.com") {
 		t.Fatal("HostMatches wrong")
+	}
+}
+
+// IDNA encoding is quadratic; a hostile page's metadata can name any host.
+func TestOverlongHostIsNotEncoded(t *testing.T) {
+	host := strings.Repeat("日本語", 200) + ".example"
+	if got := ASCIIHost(host); got != host {
+		t.Errorf("encoded an overlong host to %d bytes", len(got))
 	}
 }

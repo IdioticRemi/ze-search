@@ -286,8 +286,10 @@ export function useUpdatePrefs() {
         };
       }
       showPendingPrefs(qc, st);
-      // Shortcuts are the only preference that can't change results.
-      if (saved && Object.keys(patch).some((k) => k !== "shortcuts")) invalidateResults(qc);
+      // Shortcuts and Peek are the only preferences that can't change results.
+      if (saved && Object.keys(patch).some((k) => k !== "shortcuts" && k !== "peek")) {
+        invalidateResults(qc);
+      }
     },
   });
   return {
