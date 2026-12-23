@@ -21,6 +21,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/favicon"
 	"github.com/IdioticRemi/ze-search/internal/fetch"
 	"github.com/IdioticRemi/ze-search/internal/imgproxy"
+	"github.com/IdioticRemi/ze-search/internal/japanese"
 	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/paywall"
 	_ "github.com/IdioticRemi/ze-search/internal/providers/brave"
@@ -190,6 +191,19 @@ func run() error {
 		stop()
 		<-alertsDone
 	}()
+	// The Japanese dictionary is an optional download. While it is off, this
+	// reads one setting and does nothing else.
+	jaOptions := japanese.Options{Dir: cfg.DataDir, Store: st}
+	if cfg.FetchStub != nil {
+		jaOptions.MinWords = 1 // the stub serves a small sample
+	}
+	ja, err := japanese.New(ctx, jaOptions)
+	if err != nil {
+		return err
+	}
+	srv.SetJapanese(ja)
+	ja.Start()
+	defer ja.Close()
 	if plan.setup {
 		srv.EnableSetup(server.SetupOptions{DataDir: cfg.DataDir, AuthFromEnv: plan.authFromEnv})
 	}

@@ -4,6 +4,7 @@ import { Eye, EyeOff, KeyRound, Loader2, LogOut, Shield } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { AIAdminSection } from "../components/ai-section";
 import { Logo } from "../components/chrome";
+import { JapaneseSection } from "../components/japanese-section";
 import { ProvidersSection } from "../components/providers-section";
 import { TabsSection } from "../components/tabs-section";
 import {
@@ -15,9 +16,11 @@ import {
   manageDeleteProvider,
   manageDiscoverAIModels,
   manageGetAIConfig,
+  manageGetJapanese,
   manageGetTabs,
   manageListProviders,
   managePutAIConfig,
+  managePutJapanese,
   managePutTabs,
   manageReorderProviders,
   manageTestProvider,
@@ -41,6 +44,12 @@ const manageTabsApi = {
   queryKey: ["manage", "tabs"] as const,
   get: manageGetTabs,
   put: managePutTabs,
+};
+
+const manageJapaneseApi = {
+  queryKey: ["manage", "japanese"] as const,
+  get: manageGetJapanese,
+  put: managePutJapanese,
 };
 
 const manageAIApi = {
@@ -284,6 +293,7 @@ export function ManagePage() {
           api={manageTabsApi}
           description="Turned-off tabs are hidden for every profile. Each device can still hide more."
         />
+        <JapaneseSection api={manageJapaneseApi} />
         <AIAdminSection
           api={manageAIApi}
           description="Shared OpenAI-compatible AI endpoint available to profiles that choose to use AI answers. Never exposes profile searches or personal settings."

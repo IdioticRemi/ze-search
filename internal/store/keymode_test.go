@@ -197,6 +197,9 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if _, err := legacy.SetDisabledVerticals(ctx, []api.Vertical{api.VerticalNews}); err != nil {
 			t.Fatal(err)
 		}
+		if err := legacy.SetSetting(ctx, japaneseSettingKey, map[string]any{"enabled": true}); err != nil {
+			t.Fatal(err)
+		}
 		if err := legacy.MarkSetupCompleted(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -282,6 +285,10 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		// Installation tabs and the setup marker survive the upgrade.
 		if off, err := converted.DisabledVerticals(ctx); err != nil || len(off) != 1 || off[0] != api.VerticalNews {
 			t.Fatalf("migrated tabs = %v %v", off, err)
+		}
+		var ja struct{ Enabled bool }
+		if err := converted.Setting(ctx, japaneseSettingKey, &ja); err != nil || !ja.Enabled {
+			t.Fatalf("migrated Japanese dictionary setting = %+v %v", ja, err)
 		}
 		// Legacy favicon cache excluded.
 		if _, err := converted.Favicon(ctx, canaryFaviconHost); !errors.Is(err, ErrNotFound) {
