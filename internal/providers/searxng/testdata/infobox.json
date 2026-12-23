@@ -1,0 +1,114 @@
+{
+  "query": "cairo",
+  "number_of_results": 0,
+  "results": [],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [
+    {
+      "infobox": "Cairo",
+      "id": "https://en.wikipedia.org/wiki/Cairo",
+      "content": "Cairo is the capital and largest city of Egypt and the Cairo Governorate, being home to more than 10 million people. It is also part of the largest urban agglomeration in Africa, the Arab world and the Middle East.",
+      "img_src": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c2/Cairo_skyline.jpg/500px-Cairo_skyline.jpg",
+      "urls": [
+        {
+          "title": "Wikipedia",
+          "url": "https://en.wikipedia.org/wiki/Cairo"
+        },
+        {
+          "title": "Official website",
+          "url": "http://www.cairo.gov.eg/",
+          "official": true
+        },
+        {
+          "title": "OpenStreetMap",
+          "url": "https://www.openstreetmap.org/?lat=30.044&lon=31.235&zoom=11&layers=M",
+          "entity": "P625"
+        },
+        {
+          "title": "Wikidata",
+          "url": "http://www.wikidata.org/entity/Q85"
+        }
+      ],
+      "attributes": [
+        {
+          "label": "Inception",
+          "value": "969",
+          "entity": "P571"
+        },
+        {
+          "label": "Country",
+          "value": "Egypt",
+          "entity": "P17"
+        },
+        {
+          "label": "Head of government",
+          "value": "Ibrahim Saber Khalil",
+          "entity": "P6"
+        },
+        {
+          "label": "Official language",
+          "value": "Arabic",
+          "entity": "P37"
+        },
+        {
+          "label": "Population",
+          "value": "10230350",
+          "entity": "P1082"
+        },
+        {
+          "label": "Area",
+          "value": "606 square kilometre",
+          "entity": "P2046"
+        },
+        {
+          "label": "Postal code",
+          "value": "11511–11938",
+          "entity": "P281"
+        },
+        {
+          "label": "Coordinates",
+          "value": {
+            "latitude": 30.044,
+            "longitude": 31.235,
+            "globe": "http://www.wikidata.org/entity/Q405"
+          },
+          "entity": "P625"
+        },
+        {
+          "label": "Native name",
+          "value": "القاهرة (al-Qāhirah)"
+        },
+        {
+          "label": null,
+          "value": "unlabelled"
+        },
+        {
+          "label": "Elevation",
+          "value": ""
+        },
+        {
+          "label": "Demonym",
+          "value": null
+        },
+        {
+          "label": "country",
+          "value": "Egypt"
+        },
+        {
+          "label": "Twinned with",
+          "value": "Amman, Baghdad, Beijing, Damascus, East Jerusalem, Istanbul, Kairouan, Khartoum, Muscat, Palermo, Rabat, Sanaa, Seoul, Stuttgart, Tashkent, Tbilisi, Tokyo, Tripoli, New York City, Frankfurt am Main, Xi'an, Isfahan, Minsk, Ljubljana, Houston, Barcelona"
+        }
+      ],
+      "engine": "wikidata",
+      "engines": [
+        "wikidata",
+        "wikipedia",
+        "duckduckgo definitions"
+      ],
+      "category": "general"
+    }
+  ],
+  "suggestions": [],
+  "unresponsive_engines": []
+}

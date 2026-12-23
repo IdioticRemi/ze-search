@@ -393,3 +393,84 @@ test("an image link opened in a new tab shows that image, and closing it stays o
     await expect(tab2.getByRole("dialog")).toHaveCount(0);
   });
 });
+
+test("a topic summary shows a photo and key facts, on wide screens and phones", async ({
+  page,
+}) => {
+  // One copy of the card is hidden at each width, and role queries skip it.
+  const card = page.getByRole("complementary", { name: "Cairo" });
+  const photo = card.getByRole("img", { name: "Photo of Cairo" });
+  const facts = card.getByRole("term");
+  const photoRequests: string[] = [];
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/img") photoRequests.push(r.url());
+  });
+  await given("a wide screen and a search with a rich topic summary", async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/search?q=zz-infobox");
+  });
+  await then("the photo loads once, through ze-search, and links to its page", async () => {
+    await expect
+      .poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(0);
+    expect(photoRequests).toHaveLength(1);
+    await expect(card.getByRole("link", { name: "Photo of Cairo" })).toHaveAttribute(
+      "href",
+      "https://en.wikipedia.org/wiki/Cairo",
+    );
+  });
+  await then("six facts show until I ask for more", async () => {
+    await expect(facts).toHaveCount(6);
+    await card.getByRole("button", { name: "Show more" }).click();
+    await expect(facts).toHaveCount(9);
+    await expect(card).toContainText("القاهرة");
+  });
+  await when("I open the same search on a phone", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+  });
+  await then("the card stays compact, with facts after expanding", async () => {
+    await expect(photo).toBeVisible();
+    await expect(facts).toHaveCount(0);
+    await card.getByRole("button", { name: "Show more" }).click();
+    await expect(facts).toHaveCount(9);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow).toBe(0);
+  });
+});
+
+test("a topic photo never moves the page, and a broken one disappears", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const card = page.getByRole("complementary", { name: "Cairo" });
+  const photo = card.getByRole("img", { name: "Photo of Cairo" });
+  let answer = () => {};
+  const held = new Promise<void>((done) => (answer = done));
+  let before: number;
+  await given("a photo that is slow to arrive", async () => {
+    await page.route("**/img?*", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto("/search?q=zz-infobox");
+    await expect(photo).toBeVisible();
+    before = (await card.boundingBox())!.height;
+  });
+  await then("the card keeps its height when the photo loads", async () => {
+    answer();
+    await expect
+      .poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(0);
+    expect((await card.boundingBox())!.height).toBe(before);
+  });
+  await when("the photo can't be fetched", async () => {
+    await page.unrouteAll({ behavior: "wait" });
+    await page.route("**/img?*", (route) => route.fulfill({ status: 404 }));
+    await page.reload();
+  });
+  await then("the card shows without it", async () => {
+    await expect(card).toContainText("capital and largest city");
+    await expect(photo).toHaveCount(0);
+  });
+});

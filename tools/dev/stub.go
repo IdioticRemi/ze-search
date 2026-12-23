@@ -30,12 +30,14 @@ var stubCategories = map[string]string{
 //	zz-paywall   the first result moves to paywall.example, whose articles are restricted
 //	zz-fresh     the first result becomes https://fresh.example/<n>, where n counts
 //	             requests for that exact query, so each alert poll finds one new link
+//	zz-infobox   the topic summary gains a photo and facts
 const (
 	scenarioEmpty   = "zz-empty"
 	scenarioDown    = "zz-down"
 	scenarioHang    = "zz-hang"
 	scenarioPaywall = "zz-paywall"
 	scenarioFresh   = "zz-fresh"
+	scenarioInfobox = "zz-infobox"
 )
 
 // stubHandler serves everything a dev or e2e stack reaches out to: the
@@ -93,6 +95,14 @@ func stubHandler(root string) http.Handler {
 					u.Host, u.Path, u.RawQuery = "fresh.example", "/"+strconv.Itoa(n), ""
 				}
 			})
+		}
+		if strings.Contains(q, scenarioInfobox) {
+			rich, err := os.ReadFile(filepath.Join(searxng, "infobox.json"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			body = replaceInfoboxes(body, rich)
 		}
 		if strings.Contains(q, scenarioPaywall) {
 			body = rewriteResults(body, func(i int, u *url.URL) {
@@ -190,6 +200,20 @@ func rewriteResults(body []byte, edit func(i int, u *url.URL)) []byte {
 			}
 		}
 	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// replaceInfoboxes swaps body's infoboxes for those of another response.
+func replaceInfoboxes(body, from []byte) []byte {
+	var doc, src map[string]json.RawMessage
+	if json.Unmarshal(body, &doc) != nil || json.Unmarshal(from, &src) != nil {
+		return body
+	}
+	doc["infoboxes"] = src["infoboxes"]
 	out, err := json.Marshal(doc)
 	if err != nil {
 		return body

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
 	"github.com/IdioticRemi/ze-search/internal/provider"
@@ -329,6 +332,67 @@ func TestSearchMapsFixture(t *testing.T) {
 	}
 	if resp.Next != "3" || resp.Prev != "1" {
 		t.Errorf("cursors next=%q prev=%q", resp.Next, resp.Prev)
+	}
+}
+
+func TestInfoboxPhotoAndFacts(t *testing.T) {
+	body, err := os.ReadFile("testdata/infobox.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := fixtureServer(t, 200, string(body)).Search(context.Background(), provider.Query{Text: "cairo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := resp.Infobox
+	if box == nil || !strings.HasPrefix(box.Image, "https://upload.wikimedia.org/") || box.URL != "https://en.wikipedia.org/wiki/Cairo" {
+		t.Fatalf("infobox = %+v", box)
+	}
+	var labels []string
+	for _, f := range box.Facts {
+		labels = append(labels, f.Label)
+	}
+	// Non-string, empty, unlabelled and repeated attributes are dropped.
+	want := []string{"Inception", "Country", "Head of government", "Official language", "Population", "Area", "Postal code", "Native name", "Twinned with"}
+	if !slices.Equal(labels, want) {
+		t.Errorf("labels = %q, want %q", labels, want)
+	}
+	if long := box.Facts[8].Value; utf8.RuneCountInString(long) > maxFactValue || !strings.HasSuffix(long, "…") {
+		t.Errorf("long value not clipped: %q", long)
+	}
+}
+
+func TestInfoboxVariants(t *testing.T) {
+	var many []string
+	for i := range 40 {
+		many = append(many, fmt.Sprintf(`{"label":"L%d","value":"v"}`, i))
+	}
+	for name, tc := range map[string]struct {
+		fields string
+		image  string
+		facts  int
+	}{
+		"unchanged":       {`"content":"c"`, "", 0},
+		"photo only":      {`"img_src":"https://img.example/p.jpg"`, "https://img.example/p.jpg", 0},
+		"facts only":      {`"img_src":null,"attributes":[{"label":" A ","value":"\ue0001\ue001"}]`, "", 1},
+		"http photo":      {`"img_src":"http://img.example/p.jpg"`, "", 0},
+		"capped":          {`"attributes":[` + strings.Join(many, ",") + `]`, "", maxFacts},
+		"malformed extra": {`"img_src":{"a":1},"attributes":{"a":1}`, "", 0},
+		"unsafe page":     {`"id":"javascript:alert(1)"`, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := fixtureServer(t, 200, `{"infoboxes":[{"infobox":"T",`+tc.fields+`}]}`).Search(context.Background(), provider.Query{Text: "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			box := resp.Infobox
+			if box == nil || box.Title != "T" || box.Image != tc.image || len(box.Facts) != tc.facts || box.URL != "" {
+				t.Fatalf("infobox = %+v", box)
+			}
+			if name == "facts only" && box.Facts[0] != (api.Fact{Label: "A", Value: "1"}) {
+				t.Errorf("fact not cleaned: %+v", box.Facts[0])
+			}
+		})
 	}
 }
 

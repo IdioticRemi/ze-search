@@ -807,6 +807,55 @@ func TestKeyModeProfileLifecycleAIStatusAndHeaders(t *testing.T) {
 	}
 }
 
+// The photo is signed on a copy: a second profile gets its own signature, and
+// a repeat search never wraps an already signed URL.
+func TestInfoboxPhotoIsSignedPerProfile(t *testing.T) {
+	env := newKeyModeEnv(t, "https://search.example")
+	const raw = "https://img.example.com/cairo.png"
+	env.prov.infobox = &api.Infobox{Title: "Cairo", URL: "https://en.wikipedia.org/wiki/Cairo", Image: raw, Facts: []api.Fact{{Label: "Country", Value: "Egypt"}}}
+
+	redeem := func(kind, token string) (*http.Cookie, string) {
+		rec := env.do("POST", "/api/auth/claim/redeem", api.ClaimRedeemRequest{Kind: kind, Token: token}, nil, nil)
+		var issued api.IssuedKeyResponse
+		json.Unmarshal(rec.Body.Bytes(), &issued)
+		return findCookie(rec.Result().Cookies(), profileCookieHTTPS), issued.ProfileID
+	}
+	invite, _, _ := env.st.CreateInvite(context.Background())
+	cookieA, idA := redeem(secrets.ClaimKindOwner, env.boot.OwnerClaimToken)
+	cookieB, idB := redeem(secrets.ClaimKindInvite, invite)
+
+	photo := func(c *http.Cookie, id string) string {
+		rec := env.do("GET", "/api/search?q=cairo", nil, []*http.Cookie{c}, map[string]string{profileHeaderName: id})
+		var resp api.SearchResponse
+		if json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || resp.Infobox == nil || len(resp.Infobox.Facts) != 1 {
+			t.Fatalf("search: %d %s", rec.Code, rec.Body)
+		}
+		if u, _ := url.Parse(resp.Infobox.Image); u.Path != imgproxy.Path || u.Query().Get("u") != raw {
+			t.Fatalf("photo not proxied exactly once: %q", resp.Infobox.Image)
+		}
+		return resp.Infobox.Image
+	}
+	a, b := photo(cookieA, idA), photo(cookieB, idB)
+	if a == b || photo(cookieA, idA) != a {
+		t.Fatalf("signatures: a=%q b=%q", a, b)
+	}
+	if env.prov.infobox.Image != raw {
+		t.Fatalf("shared infobox was mutated: %q", env.prov.infobox.Image)
+	}
+	for _, c := range []struct {
+		target string
+		cookie *http.Cookie
+		code   int
+	}{{a, cookieA, 200}, {b, cookieB, 200}, {a, cookieB, 403}, {b, cookieA, 403}} {
+		if rec := env.do("GET", c.target, nil, []*http.Cookie{c.cookie}, nil); rec.Code != c.code {
+			t.Errorf("GET photo = %d, want %d", rec.Code, c.code)
+		}
+	}
+	if env.prov.calls != 2 {
+		t.Errorf("provider calls = %d, want 2 (A's repeat search is cached)", env.prov.calls)
+	}
+}
+
 func TestKeyModeMediaAIStreamSuggestAndLogRedaction(t *testing.T) {
 	env := newKeyModeEnv(t, "https://search.example")
 	ctx := context.Background()

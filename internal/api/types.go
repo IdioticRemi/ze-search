@@ -146,6 +146,16 @@ type Infobox struct {
 	Content string `json:"content"`
 	URL     string `json:"url,omitempty"`
 	Links   []Link `json:"links,omitempty"`
+	// Image is a photo of the subject; URL is its source page. Browsers only
+	// ever get a signed proxy path.
+	Image string `json:"image,omitempty"`
+	Facts []Fact `json:"facts,omitempty"`
+}
+
+// Fact is one labelled detail in an infobox, e.g. "Population": "10,230,350".
+type Fact struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
 // Degraded reports a provider or upstream engine that failed or was slow.

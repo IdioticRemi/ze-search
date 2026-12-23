@@ -272,6 +272,19 @@ export interface Infobox {
   content: string;
   url?: string;
   links?: Link[];
+  /**
+   * Image is a photo of the subject; URL is its source page. Browsers only
+   * ever get a signed proxy path.
+   */
+  image?: string;
+  facts?: Fact[];
+}
+/**
+ * Fact is one labelled detail in an infobox, e.g. "Population": "10,230,350".
+ */
+export interface Fact {
+  label: string;
+  value: string;
 }
 /**
  * Degraded reports a provider or upstream engine that failed or was slow.

@@ -86,6 +86,7 @@ func TestStubServesFixtures(t *testing.T) {
 		{"/search?q=zz-paywall&format=json&categories=news", 200, "https://paywall.example/"},
 		{"/search?q=zz-fresh&format=json&categories=general", 200, "https://fresh.example/1"},
 		{"/search?q=zz-fresh&format=json&categories=general", 200, "https://fresh.example/2"},
+		{"/search?q=zz-infobox&format=json&categories=general", 200, `"img_src"`},
 		{"/autocompleter?q=x", 200, ""},
 		{"/v1/models", 200, ""},
 		{"/fetch/paywall.example/a/b", 200, `"https://paywall.example/a/b"`},

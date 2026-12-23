@@ -1348,9 +1348,11 @@ function AuthenticatedSearchPage({
         </div>
         {(infobox || webPlaces.visible) && web && !compare && (
           <aside className="hidden w-80 shrink-0 pt-14 xl:block">
-            <div className="sticky top-24 space-y-6">
+            <div className="sticky top-24 max-h-[calc(100dvh-7rem)] space-y-6 overflow-y-auto">
               {webPlaces.visible && placeCard}
-              {infobox && <InfoboxCard box={infobox} newTab={prefs.openInNewTab} />}
+              {infobox && (
+                <InfoboxCard key={decisionKey} box={infobox} newTab={prefs.openInNewTab} />
+              )}
             </div>
           </aside>
         )}

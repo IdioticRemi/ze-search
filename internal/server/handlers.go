@@ -440,6 +440,7 @@ func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
 	if in.vertical == provider.VerticalVideos {
 		resp = s.proxyVideos(resp, scope)
 	}
+	resp = s.proxyInfobox(resp, scope)
 	if s.paywalls != nil && (in.vertical == provider.VerticalWeb || in.vertical == provider.VerticalNews) {
 		resp = s.paywalls.AttachHandlesScoped(s.userID(r), scope, in.vertical, resp, policy)
 	}
@@ -486,6 +487,18 @@ func (s *Server) proxyVideos(resp *api.SearchResponse, scope string) *api.Search
 		video.Thumbnail = s.images.URLScoped(scope, imgproxy.Thumb, video.Thumbnail)
 		cp.Results[i].Video = &video
 	}
+	return &cp
+}
+
+// proxyInfobox signs the infobox photo for this profile, on a copy like
+// proxyVideos.
+func (s *Server) proxyInfobox(resp *api.SearchResponse, scope string) *api.SearchResponse {
+	if resp.Infobox == nil || resp.Infobox.Image == "" {
+		return resp
+	}
+	cp, box := *resp, *resp.Infobox
+	box.Image = s.images.URLScoped(scope, imgproxy.Thumb, box.Image)
+	cp.Infobox = &box
 	return &cp
 }
 
