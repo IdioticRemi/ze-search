@@ -415,7 +415,7 @@ test("a topic summary shows a photo and key facts, on wide screens and phones", 
       .toBeGreaterThan(0);
     expect(photoRequests).toHaveLength(1);
     expect(new URL(photoRequests[0]!).origin).toBe(new URL(page.url()).origin);
-    await expect(card.getByRole("link", { name: "Image of Cairo" })).toHaveAttribute(
+    await expect(card.getByRole("link", { name: "Image of Cairo, source page" })).toHaveAttribute(
       "href",
       "https://en.wikipedia.org/wiki/Cairo",
     );
