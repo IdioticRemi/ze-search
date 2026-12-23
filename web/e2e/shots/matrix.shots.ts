@@ -176,6 +176,21 @@ async function captureNoneView(page: Page, view: ViewName) {
       await expect(page.getByRole("listbox")).toBeVisible();
       break;
     }
+    // Neither waits for the card itself, so they also run against a base binary.
+    case "definition": {
+      await page.goto("/search?q=define+run");
+      await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      break;
+    }
+    case "definition-suggestions": {
+      await page.goto("/");
+      const box = page.getByRole("combobox", { name: "Search" });
+      await box.fill("define ephemeral");
+      await expect(page.getByRole("option").first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      break;
+    }
     case "history-suggestions": {
       await page.goto("/");
       await page.evaluate(() => {

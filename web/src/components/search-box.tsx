@@ -26,11 +26,18 @@ import {
   useSearchHistory,
   type HistoryOwner,
 } from "../lib/history";
-import { currencyCandidate, deviceContext, instantAnswer } from "../lib/instant";
+import {
+  currencyCandidate,
+  definitionCandidate,
+  deviceContext,
+  instantAnswer,
+} from "../lib/instant";
 import { convert } from "../lib/instant/currency";
-import { prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
+import { definitionSummary } from "../lib/instant/define";
+import { definitionQuery, prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
 import { bangLookupQuery } from "../lib/shortcuts";
 import { hasOpenModal } from "../lib/overlays";
+import { DefinitionCard } from "./definition-card";
 import { Favicon } from "./favicon";
 
 export type SearchBoxHandle = {
@@ -205,9 +212,30 @@ export function SearchBox({
             detail: undefined,
           }
         : null);
+  const defineWord =
+    local ||
+    currency ||
+    chip ||
+    bangMode ||
+    hasBang(typed) ||
+    (initial.trim() !== "" && typed.trim() === initial.trim())
+      ? null
+      : definitionCandidate(typed);
+  // Looked up once typing pauses; the card is only ever for the current text.
+  const settledWord = useDebounced(defineWord, 120);
+  const { data: defined } = useQuery({
+    ...definitionQuery(settledWord ?? ""),
+    enabled: open && !!defineWord && settledWord === defineWord,
+  });
+  const definition =
+    defineWord && settledWord === defineWord && defined?.groups.length ? defined : null;
   // Announce settled answers only, not one per keystroke.
   const announced = useDebounced(
-    open && instant ? `= ${instant.result}${instant.detail ? `. ${instant.detail}` : ""}` : "",
+    open && instant
+      ? `= ${instant.result}${instant.detail ? `. ${instant.detail}` : ""}`
+      : open && definition
+        ? definitionSummary(definition)
+        : "",
     500,
   );
 
@@ -495,7 +523,9 @@ export function SearchBox({
   }
 
   const lg = size === "lg";
-  const showList = open && (options.length > 0 || instant !== null || historyError !== null);
+  const showList =
+    open &&
+    (options.length > 0 || instant !== null || definition !== null || historyError !== null);
   const target = chip ? `Search ${chip.name}` : lensName ? `Search in ${lensName}` : null;
   const placeholder = target ?? (lg ? "Search the web" : "Search");
 
@@ -650,6 +680,15 @@ export function SearchBox({
         {historyError && (
           <div role="alert" className={`pb-1 text-[0.75rem] text-danger ${lg ? "px-5" : "px-3.5"}`}>
             {historyError}
+          </div>
+        )}
+        {definition && (
+          // Buttons keep the focus in the input, so the list stays open.
+          <div
+            onMouseDown={(e) => e.preventDefault()}
+            className={`mb-1 border-b border-line py-2 ${lg ? "mx-5" : "mx-3.5"}`}
+          >
+            <DefinitionCard key={defineWord} definition={definition} compact />
           </div>
         )}
         {historyOptions.length > 0 && (

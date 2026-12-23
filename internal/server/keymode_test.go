@@ -211,6 +211,7 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 		{"GET", "/api/bangs/custom", http.StatusUnauthorized},
 		{"GET", "/api/verticals", http.StatusUnauthorized},
 		{"GET", "/api/rates", http.StatusUnauthorized},
+		{"GET", "/api/define?word=run", http.StatusUnauthorized},
 		{"GET", "/api/ai/status", http.StatusUnauthorized},
 		{"GET", "/api/ai/answer?q=why?", http.StatusUnauthorized},
 		{"POST", "/api/paywall-checks", http.StatusUnauthorized},

@@ -128,6 +128,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 	mux.HandleFunc("POST /api/paywall-checks", s.requireProfile(s.handlePaywallChecks))
 	mux.HandleFunc("GET /api/verticals", s.requireProfile(s.handleVerticals))
 	mux.HandleFunc("GET /api/rates", s.requireProfile(s.handleRates))
+	mux.HandleFunc("GET /api/define", s.requireProfile(s.handleDefine))
 	mux.HandleFunc("GET /api/tiles/{z}/{x}/{y}", s.requireProfile(s.handleTile))
 	mux.HandleFunc("GET /api/prefs", s.requireProfile(s.handleGetPrefs))
 	mux.HandleFunc("PUT /api/prefs", s.requireProfile(s.handlePutPrefs))

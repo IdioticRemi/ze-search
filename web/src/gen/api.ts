@@ -644,6 +644,35 @@ export interface Rates {
   rates: { [key: string]: number /* float64 */};
 }
 /**
+ * Definition answers a dictionary lookup. It has no groups when the dictionary
+ * doesn't know the word.
+ */
+export interface Definition {
+  /**
+   * InflectedForm is the looked-up text when the groups define the word it is
+   * a form of, e.g. "mice" for "mouse".
+   */
+  inflectedForm?: string;
+  groups: DefinitionGroup[];
+}
+/**
+ * DefinitionGroup is one word used as one part of speech. A lookup can match
+ * several words, e.g. "polish" and "Polish".
+ */
+export interface DefinitionGroup {
+  word: string;
+  /**
+   * PartOfSpeech is "noun", "verb", "adjective" or "adverb".
+   */
+  partOfSpeech: string;
+  senses: DefinitionSense[];
+}
+export interface DefinitionSense {
+  definition: string;
+  example?: string;
+  synonyms: string[];
+}
+/**
  * HomeArea is the owner's reference place for near-me searches and distances.
  * Coordinates stay on the server and in the browser.
  */

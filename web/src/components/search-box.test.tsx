@@ -3,9 +3,9 @@ import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import type { Bang } from "../gen/api";
+import type { Bang, Definition } from "../gen/api";
 import { DEFAULT_PREFS, prefsQuery, ratesQuery } from "../lib/queries";
-import { fetchSuggestions, getRates, lookupBang } from "../lib/api";
+import { fetchSuggestions, getDefinition, getRates, lookupBang } from "../lib/api";
 import {
   clearInMemorySearchHistory,
   getHistoryState,
@@ -21,6 +21,7 @@ vi.mock("../lib/api", async (original) => ({
   fetchSuggestions: vi.fn(() => Promise.resolve([])),
   getRates: vi.fn(() => new Promise(() => {})),
   lookupBang: vi.fn(),
+  getDefinition: vi.fn(),
 }));
 vi.mock("../lib/instant", async (original) => ({
   ...(await original<typeof import("../lib/instant")>()),
@@ -211,6 +212,69 @@ test.each(["cached", "loading", "disabled", "failed"])("currency dropdown: %s", 
   if (state === "disabled" || state === "failed") expect(row()).toBeNull();
   await typeInto(input, "cats");
   expect(row()).toBeNull();
+});
+
+test("a definition appears once typing pauses, and never for older text", async () => {
+  vi.useFakeTimers();
+  qc.setQueryData(["bangs", "lookup", "w"], null);
+  const pending = new Map<string, (d: Definition) => void>();
+  vi.mocked(getDefinition)
+    .mockReset()
+    .mockImplementation((word) => new Promise((resolve) => pending.set(word, resolve)));
+  const entry = (word: string): Definition => ({
+    groups: [
+      {
+        word,
+        partOfSpeech: "noun",
+        senses: [{ definition: `what ${word} means`, synonyms: ["other"] }],
+      },
+    ],
+  });
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <SearchBox />
+      </QueryClientProvider>,
+    ),
+  );
+  const input = container.querySelector("textarea")!;
+  const card = () => container.querySelector('[aria-label="Definition"]');
+  const settle = () => act(async () => vi.advanceTimersByTime(150));
+  await act(async () => input.focus());
+
+  for (const text of ["define c", "define ca", "define cat"]) await typeInto(input, text);
+  expect(getDefinition).not.toHaveBeenCalled();
+  await settle();
+  expect([...pending.keys()]).toEqual(["cat"]);
+
+  // The answer for "cat" arrives after the text moved on.
+  await typeInto(input, "define dog");
+  await act(async () => pending.get("cat")!(entry("cat")));
+  expect(card()).toBeNull();
+  await settle();
+  expect(card()).toBeNull();
+  await act(async () => pending.get("dog")!(entry("dog")));
+  expect(card()?.textContent).toContain("what dog means");
+  expect(card()!.closest("[hidden]")).toBeNull();
+
+  // A synonym needs no submitted search and leaves the text alone.
+  await act(async () => card()!.querySelector<HTMLButtonElement>("li button")!.click());
+  await act(async () => pending.get("other")!(entry("other")));
+  expect(card()?.textContent).toContain("what other means");
+  expect(input.value).toBe("define dog");
+  expect(navigate).not.toHaveBeenCalled();
+
+  // An unknown word shows nothing; other text asks nothing.
+  await typeInto(input, "define function in python");
+  await settle();
+  await act(async () => pending.get("function in python")!({ groups: [] }));
+  expect(card()).toBeNull();
+  for (const text of ["dog", "define dog !w", "!w define dog"]) {
+    await typeInto(input, text);
+    await settle();
+    expect(card(), text).toBeNull();
+  }
+  expect(getDefinition).toHaveBeenCalledTimes(4);
 });
 
 test("the instant answer opens the list without suggestions and is hidden with a bang", async () => {
