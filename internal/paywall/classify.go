@@ -54,7 +54,7 @@ func Classify(body []byte, contentType string, candidateURLs []string, truncated
 	if len(body) == 0 || len(candidateURLs) == 0 {
 		return false
 	}
-	base, targets := prepareTargets(candidateURLs)
+	base, targets := prepareTargets(candidateURLs, normalizeComparableURL)
 	if base == nil || len(targets) == 0 {
 		return false
 	}
@@ -75,7 +75,7 @@ func Classify(body []byte, contentType string, candidateURLs []string, truncated
 			if !hasArticleType(node["@type"]) {
 				continue
 			}
-			hasID, matched := matchArticle(node, base, targets)
+			hasID, matched := matchArticle(node, base, targets, normalizeComparableURL)
 			articles = append(articles, articleNode{
 				hasIdentifier: hasID,
 				matchesURL:    matched,
@@ -429,7 +429,7 @@ func parseAccess(raw any) accessValue {
 	return accessUnset
 }
 
-func prepareTargets(candidateURLs []string) (*url.URL, map[string]struct{}) {
+func prepareTargets(candidateURLs []string, normalize func(*url.URL) string) (*url.URL, map[string]struct{}) {
 	var base *url.URL
 	targets := make(map[string]struct{}, len(candidateURLs))
 	for _, raw := range candidateURLs {
@@ -438,14 +438,14 @@ func prepareTargets(candidateURLs []string) (*url.URL, map[string]struct{}) {
 			continue
 		}
 		base = u
-		if norm := normalizeComparableURL(u); norm != "" {
+		if norm := normalize(u); norm != "" {
 			targets[norm] = struct{}{}
 		}
 	}
 	return base, targets
 }
 
-func matchArticle(node map[string]any, base *url.URL, targets map[string]struct{}) (hasID bool, matched bool) {
+func matchArticle(node map[string]any, base *url.URL, targets map[string]struct{}, normalize func(*url.URL) string) (hasID bool, matched bool) {
 	// Any non-nil identifier field (even an unrecognized shape) disables the
 	// identifier-less single-article fallback.
 	for _, key := range []string{"url", "@id", "mainEntityOfPage"} {
@@ -469,7 +469,7 @@ func matchArticle(node map[string]any, base *url.URL, targets map[string]struct{
 			continue
 		}
 		resolved := base.ResolveReference(ref)
-		if norm := normalizeComparableURL(resolved); norm != "" {
+		if norm := normalize(resolved); norm != "" {
 			if _, ok := targets[norm]; ok {
 				return true, true
 			}

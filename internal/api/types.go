@@ -316,7 +316,7 @@ type PeekBlock struct {
 	// Level is a heading's level (1-6) or a list item's nesting depth (from 1).
 	Level int `json:"level,omitempty"`
 	// Number is set for items of numbered lists.
-	Number int        `json:"number,omitempty"`
+	Number *int       `json:"number,omitempty"`
 	Spans  []PeekSpan `json:"spans"`
 }
 

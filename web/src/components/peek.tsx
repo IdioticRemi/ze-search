@@ -256,8 +256,11 @@ export function PeekText({ blocks, newTab }: { blocks: PeekBlock[]; newTab: bool
               dir="auto"
               className={`flex gap-2.5 ${INDENT[Math.min((item.level ?? 1) - 1, INDENT.length - 1)]}`}
             >
-              <span aria-hidden={!item.number} className="shrink-0 text-muted tabular-nums">
-                {item.number ? `${item.number}.` : "•"}
+              <span
+                aria-hidden={item.number === undefined}
+                className="shrink-0 text-muted tabular-nums"
+              >
+                {item.number === undefined ? "•" : `${item.number}.`}
               </span>
               <span className="min-w-0 whitespace-pre-line">
                 <Spans spans={item.spans} newTab={newTab} />

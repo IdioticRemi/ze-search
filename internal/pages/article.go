@@ -88,6 +88,15 @@ var formatting = map[string]bool{
 	"span": true, "strike": true, "strong": true, "sub": true, "sup": true, "tt": true, "u": true,
 }
 
+// What each start tag ends besides closes, which "Go deeper" shares. Long
+// menus without </option> would otherwise look like hostile nesting.
+var articleCloses = map[string][]string{
+	"a": {"a"}, "option": {"option"}, "optgroup": {"option", "optgroup"},
+	"rt": {"rt", "rp"}, "rp": {"rt", "rp"},
+	"tbody": {"td", "th", "tr", "thead", "tbody", "p"}, "tfoot": {"td", "th", "tr", "thead", "tbody", "p"},
+	"hr": {"p"}, "figure": {"p"}, "fieldset": {"p"}, "details": {"p"}, "address": {"p"},
+}
+
 // The attributes articleWriter reads; the tree keeps no others.
 var keptAttrs = map[string]bool{
 	"href": true, "start": true, "reversed": true, "value": true, "content": true, "datetime": true,
@@ -107,14 +116,17 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 		drop bool // this element, and so its subtree, is left out
 	}
 	stack := []open{{Node: doc}}
-	dropDepth, containers := 0, 0
+	dropDepth, containers, foreign := 0, 0, 0 // open elements of each kind
 	popTo := func(n int) {
 		for _, o := range stack[n:] {
 			if o.drop {
 				dropDepth--
 			}
-			if o.Data == "article" || o.Data == "main" {
+			switch o.Data {
+			case "article", "main":
 				containers--
+			case "svg", "math":
+				foreign--
 			}
 		}
 		stack = stack[:n]
@@ -164,16 +176,22 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 					el.Attr = append(el.Attr, html.Attribute{Key: key, Val: string(v)})
 				}
 			}
-			for len(stack) > 1 {
-				if last := stack[len(stack)-1].Data; !slices.Contains(closes[tag], last) && (tag != "a" || last != "a") {
+			// Optional end tags. Formatting and links left open inside the
+			// element that ends here end with it.
+			for i := len(stack) - 1; i > 0; i-- {
+				if last := stack[i].Data; slices.Contains(closes[tag], last) || slices.Contains(articleCloses[tag], last) {
+					popTo(i)
+				} else if !formatting[last] && last != "a" {
 					break
 				}
-				popTo(len(stack) - 1)
 			}
 			if dropDepth == 0 && !drop {
 				stack[len(stack)-1].AppendChild(el)
 			}
-			if (tt == html.SelfClosingTagToken && !rawText[tag]) || voids[tag] {
+			if foreign > 0 || tag == "svg" || tag == "math" {
+				z.NextIsNotRawText() // <title/> and <style/> are ordinary there
+			}
+			if (tt == html.SelfClosingTagToken && (foreign > 0 || !rawText[tag])) || voids[tag] {
 				continue
 			}
 			if len(stack) > maxDepth {
@@ -183,18 +201,24 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 			if drop {
 				dropDepth++
 			}
-			if tag == "article" || tag == "main" {
+			switch tag {
+			case "article", "main":
 				containers++
+			case "svg", "math":
+				foreign++
 			}
 		case html.EndTagToken:
 			name, _ := z.TagName()
 			tag := string(name)
+			// Inside a left-out element any end tag may close it, or a stray
+			// one would hide the rest of the page.
+			inline := formatting[tag] && dropDepth == 0
 			for i := len(stack) - 1; i > 0; i-- {
 				if stack[i].Data == tag {
 					popTo(i)
 					break
 				}
-				if formatting[tag] && articleBlocks[stack[i].Data] {
+				if inline && articleBlocks[stack[i].Data] {
 					break
 				}
 			}
@@ -203,8 +227,21 @@ func parseTree(ctx context.Context, r io.Reader) (doc *html.Node, truncated bool
 }
 
 func hidesElement(style string) bool {
-	css := strings.ToLower(strings.Join(strings.Fields(style), ""))
-	return strings.Contains(css, "display:none") || strings.Contains(css, "visibility:hidden")
+	for decl := range strings.SplitSeq(strings.ToLower(style), ";") {
+		name, value, _ := strings.Cut(decl, ":")
+		value = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "!important"))
+		switch strings.TrimSpace(name) {
+		case "display":
+			if value == "none" {
+				return true
+			}
+		case "visibility":
+			if value == "hidden" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // contentRoot picks the main element if it holds most of the page's text, and
@@ -232,10 +269,13 @@ func contentRoot(doc *html.Node) *html.Node {
 		return total
 	}
 	root, total := doc, visit(doc)
-	for _, tag := range []string{"main", "article"} {
-		if size[tag]*2 > total {
-			root, total = best[tag], size[tag]
-		}
+	if size["main"]*2 > total {
+		root, total = best["main"], size["main"]
+		clear(size) // from here on, only articles inside main count
+		visit(root)
+	}
+	if size["article"]*2 > total {
+		root = best["article"]
 	}
 	return root
 }
@@ -274,10 +314,12 @@ type articleWriter struct {
 	raw     string // the open link's address, resolved once it has text
 	href    string
 	heading int
-	pre     int // open <pre> elements
-	quote   int // open <blockquote> elements
-	cell    bool
-	lists   []list
+	// permalink: inside a heading's link to itself that has words in it.
+	permalink bool
+	pre       int // open <pre> elements
+	quote     int // open <blockquote> elements
+	cell      bool
+	lists     []list
 	// item is the list item the next block belongs to: its first block is
 	// the item, later paragraphs join it as line breaks.
 	item *api.PeekBlock
@@ -305,10 +347,13 @@ func (w *articleWriter) walk(n *html.Node) {
 		w.raw, w.href = attr(n, "href"), ""
 		if w.heading > 0 && strings.HasPrefix(w.raw, "#") {
 			w.raw = "" // a permalink to this heading
-			if !strings.ContainsFunc(nodeText(n), func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+			// Only the outermost link is checked, so each node is read once.
+			if !w.permalink && !hasWord(n) {
 				w.raw, w.href = raw, href
-				return // only "#" or "¶"
+				return // just "#" or "¶"
 			}
+			defer func(outer bool) { w.permalink = outer }(w.permalink)
+			w.permalink = true
 		}
 		w.children(n)
 		w.raw, w.href = raw, href
@@ -373,10 +418,11 @@ func (w *articleWriter) walk(n *html.Node) {
 		outer := w.item
 		w.item = &api.PeekBlock{Kind: api.PeekItem, Level: max(1, len(w.lists))}
 		if i := len(w.lists) - 1; i >= 0 && w.lists[i].ordered {
-			if v, err := strconv.Atoi(attr(n, "value")); err == nil {
+			if v, ok := listNumber(attr(n, "value")); ok {
 				w.lists[i].next = v
 			}
-			w.item.Number = w.lists[i].next
+			number := w.lists[i].next
+			w.item.Number = &number
 			w.lists[i].next += w.lists[i].step
 		}
 		w.children(n)
@@ -405,21 +451,27 @@ func newList(n *html.Node) list {
 			}
 		}
 	}
-	if start, err := strconv.Atoi(attr(n, "start")); err == nil {
+	if start, ok := listNumber(attr(n, "start")); ok {
 		l.next = start
 	}
 	return l
 }
 
-func nodeText(n *html.Node) string {
-	if n.Type == html.TextNode {
-		return n.Data
+func listNumber(s string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	return n, err == nil && n > -1_000_000 && n < 1_000_000
+}
+
+func hasWord(n *html.Node) bool {
+	if strings.ContainsFunc(n.Data, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) && n.Type == html.TextNode {
+		return true
 	}
-	var b strings.Builder
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		b.WriteString(nodeText(c))
+		if hasWord(c) {
+			return true
+		}
 	}
-	return b.String()
+	return false
 }
 
 func (w *articleWriter) children(n *html.Node) {

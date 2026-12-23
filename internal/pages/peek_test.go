@@ -34,8 +34,8 @@ func outline(a *api.PeekArticle) string {
 		if bl.Level > 0 {
 			fmt.Fprint(&b, bl.Level)
 		}
-		if bl.Number > 0 {
-			fmt.Fprintf(&b, "(%d)", bl.Number)
+		if bl.Number != nil {
+			fmt.Fprintf(&b, "(%d)", *bl.Number)
 		}
 		b.WriteString(": ")
 		for _, s := range bl.Spans {
@@ -97,6 +97,13 @@ func TestExtractArticleOrdinaryLayouts(t *testing.T) {
 		"blocks in a heading":         {`<h1><div>Foo</div><div>Bar</div></h1><p>` + story, "heading1: Foo Bar\n", ""},
 		"misnested formatting":        {`<b><p>Bold</b> and plain. ` + story + `</p>`, "Bold and plain.", ""},
 		"numbered backwards":          {`<ol reversed><li>c</li><li value="7">b</li><li>a</li></ol><p>` + story, "item1(3): c\nitem1(7): b\nitem1(6): a\n", ""},
+		"numbered from zero":          {`<ol start="0"><li>c</li></ol><p>` + story, "item1(0): c\n", ""},
+		"article outside main":        {`<main><p>` + story + `</p></main><article><p>` + story[:400] + `Unrelated.</p></article>`, "harbour floods", "Unrelated"},
+		"open formatting":             {strings.Repeat(`<p><font size=2><a name=s>Paragraph text.`, 200), "Paragraph text.\nparagraph", ""},
+		"long open menu":              {`<select>` + strings.Repeat(`<option>UTC`, 300) + `</select><p>` + story, "harbour floods", "UTC"},
+		"hidden icon":                 {`<span aria-hidden="true"><p>Icon</span><article><p>` + story + `</p></article>`, "harbour floods", "Icon"},
+		"animated text":               {`<div style="backface-visibility: hidden"><p>` + story + `</p></div><p style="display:none !important">Gone</p>`, "harbour floods", "Gone"},
+		"icon with a style":           {`<svg><title/><style/><path/></svg><p>` + story, "harbour floods", ""},
 		"unusable date":               {`<meta name="date" content="9999-12-31T23:59:59-01:00"><p>` + story, "harbour floods", ""},
 	} {
 		a, err := ExtractArticle(t.Context(), []byte(c.body), "text/html", final)
@@ -143,21 +150,25 @@ func TestExtractArticleHostileInput(t *testing.T) {
 	if _, err := ExtractArticle(t.Context(), fixture(t, "shell.html"), "text/html", final); !errors.Is(err, ErrUnreadable) {
 		t.Errorf("client-rendered page: %v", err)
 	}
-	// Unclosed formatting elements must not multiply (html.Parse rebuilds them
-	// in every block, turning this page into about a gigabyte).
+	// Small pages must not multiply in memory: html.Parse rebuilds unclosed
+	// formatting in every block, and nested links could re-read a long heading.
 	var attrs strings.Builder
 	for i := range 30_000 {
 		fmt.Fprintf(&attrs, " a%d", i)
 	}
-	bomb := []byte("<p><b" + attrs.String() + ">" + strings.Repeat("<p>a", 15_000))
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	if _, err := ExtractArticle(t.Context(), bomb, "text/html", final); err != nil {
-		t.Errorf("formatting bomb: %v", err)
-	}
-	runtime.ReadMemStats(&after)
-	if used := after.TotalAlloc - before.TotalAlloc; used > 64<<20 {
-		t.Errorf("formatting bomb allocated %d MiB", used>>20)
+	for name, bomb := range map[string]string{
+		"formatting": "<p><b" + attrs.String() + ">" + strings.Repeat("<p>a", 15_000),
+		"permalinks": "<h1>" + strings.Repeat(`<a href="#"><i><q>`, 80) + strings.Repeat("- ", 700_000) + "x</h1>" + filler,
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if _, err := ExtractArticle(t.Context(), []byte(bomb), "text/html", final); err != nil {
+			t.Errorf("%s bomb: %v", name, err)
+		}
+		runtime.ReadMemStats(&after)
+		if used := after.TotalAlloc - before.TotalAlloc; used > 64<<20 {
+			t.Errorf("%s bomb allocated %d MiB", name, used>>20)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
