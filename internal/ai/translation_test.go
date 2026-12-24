@@ -47,9 +47,10 @@ func TestTranslationLanguage(t *testing.T) {
 // still shown and cached.
 func TestTokenLimit(t *testing.T) {
 	for name, reply := range map[string]struct{ kind, body, text string }{
-		"stream":     {"text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n", "a"},
-		"json":       {"application/json", `{"choices":[{"message":{"content":"a"},"finish_reason":"length"}]}`, "a"},
-		"empty json": {"application/json", `{"choices":[{"message":{"content":null},"finish_reason":"length"}]}`, ""},
+		"stream":        {"text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n", "a"},
+		"json":          {"application/json", `{"choices":[{"message":{"content":"a"},"finish_reason":"length"}]}`, "a"},
+		"second choice": {"application/json", `{"choices":[{"message":{"content":null},"finish_reason":"length"},{"message":{"content":"a"},"finish_reason":"length"}]}`, "a"},
+		"empty json":    {"application/json", `{"choices":[{"message":{"content":null},"finish_reason":"length"}]}`, ""},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", reply.kind)

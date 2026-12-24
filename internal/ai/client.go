@@ -187,20 +187,19 @@ func (c *Client) Stream(ctx context.Context, opts ChatOptions, msgs []Message, o
 		if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&full); err != nil {
 			return err
 		}
+		truncated := false
 		for _, ch := range full.Choices {
-			t := ch.Message.Content
-			if t != "" {
+			// A model can spend all its tokens on reasoning and write nothing.
+			truncated = ch.FinishReason != nil && *ch.FinishReason == finishLength
+			if t := ch.Message.Content; t != "" {
 				if err := onDelta(t); err != nil {
 					return err
 				}
+				break
 			}
-			// A model can spend all its tokens on reasoning and write nothing.
-			if ch.FinishReason != nil && *ch.FinishReason == finishLength {
-				return ErrTruncated
-			}
-			if t != "" {
-				return nil
-			}
+		}
+		if truncated {
+			return ErrTruncated
 		}
 		return nil
 	}
