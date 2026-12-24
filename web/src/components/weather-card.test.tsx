@@ -2,7 +2,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vite-plus/test";
 import type { Weather } from "../gen/api";
-import type { WeatherWhen } from "../lib/instant/weather";
+import { weatherView, type WeatherWhen } from "../lib/instant/weather";
 import { sampleWeather } from "../lib/weather-sample";
 import { WeatherCard } from "./weather-card";
 
@@ -11,9 +11,11 @@ const NOW = new Date("2026-12-23T14:20Z");
 
 function text(when: WeatherWhen, overrides?: Partial<Weather>, deviceZone = "Europe/Brussels") {
   const el = document.createElement("div");
+  const forecast = sampleWeather(FIRST, NOW, overrides);
   el.innerHTML = renderToStaticMarkup(
     <WeatherCard
-      forecast={sampleWeather(FIRST, NOW, overrides)}
+      forecast={forecast}
+      view={weatherView(forecast, when)!}
       when={when}
       locale="en-GB"
       deviceZone={deviceZone}
@@ -54,5 +56,7 @@ test("units, the zone and missing values come from the forecast", () => {
   expect(card).toContain("9°F");
   expect(card).toContain("0.25 in expected");
   expect(card).toContain("No sunrise or sunset (local time in Ghent)");
-  expect(text("today", { timeZone: "Mars/Olympus" })).toBe("The weather is unavailable right now.");
+  // 0.1 mm is less than a hundredth of an inch.
+  const trace = days.map((d) => ({ ...d, precipitation: 0.0039 }));
+  expect(text("today", { imperial: true, days: trace })).not.toContain("expected");
 });

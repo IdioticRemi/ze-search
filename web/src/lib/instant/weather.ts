@@ -88,15 +88,21 @@ export function weatherQuery(q: string): WeatherWhen | null {
 
 const HOUR = 3600;
 
+export type WeatherView = { day: WeatherDay; hours: WeatherHour[] };
+
 /**
  * The day to show and its hours: the next 12 for today, all of them for
- * tomorrow. Null if the forecast doesn't reach that far. Days are those of the
- * home area, whatever the zone of the device.
+ * tomorrow. Null if the forecast doesn't reach that far, or if this browser
+ * doesn't know its zone. Days are those of the home area, whatever the zone of
+ * the device.
  */
-export function weatherView(
-  f: Weather,
-  when: WeatherWhen,
-): { day: WeatherDay; hours: WeatherHour[] } | null {
+export function weatherView(f: Weather, when: WeatherWhen): WeatherView | null {
+  try {
+    zonedParts(0, f.timeZone);
+  } catch (e) {
+    if (e instanceof RangeError) return null;
+    throw e;
+  }
   const date = (t: number) => zonedParts(t * 1000, f.timeZone);
   const today = date(f.now);
   const wanted = when === "today" ? 0 : 1;

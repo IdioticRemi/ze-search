@@ -913,7 +913,7 @@ test("the weather holds its place above the results, then shows the asked day", 
   ).toBeTruthy();
 });
 
-test("a failed forecast is one line, and the next search tries again", async () => {
+test("a failed forecast is one line, and Try again or the next search asks again", async () => {
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
   qc.setQueryData(prefsQuery.queryKey, weatherOn);
   mocks.params = { q: "weather" };
@@ -923,12 +923,19 @@ test("a failed forecast is one line, and the next search tries again", async () 
   expect(container.textContent).toContain("The weather is unavailable right now.");
   expect(getWeather).toHaveBeenCalledOnce();
 
-  vi.mocked(getWeather).mockResolvedValueOnce(
+  vi.mocked(getWeather).mockResolvedValue(
     sampleWeather(new Date("2026-11-16T23:00Z"), new Date("2026-11-17T12:00Z")),
   );
+  const again = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Try again",
+  );
+  await act(async () => again!.click());
+  expect(getWeather).toHaveBeenCalledTimes(2);
+  expect(weatherCard()?.textContent).toContain("Ghent");
+
   mocks.params = { q: "weather today" }; // in the same page, without a reload
   await render();
-  expect(getWeather).toHaveBeenCalledTimes(2);
+  expect(getWeather).toHaveBeenCalledTimes(3);
   expect(weatherCard()?.textContent).toContain("Ghent");
 });
 

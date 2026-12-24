@@ -320,8 +320,8 @@ func parse(body []byte, now time.Time) (*api.Weather, error) {
 		}
 		// Near the poles the sun can stay up or down all day. Open-Meteo then
 		// gives two equal times, or times a whole day apart.
-		if up := d.Sunset[i] - d.Sunrise[i]; up > 0 && up < 24*hour && d.Sunrise[i] > t-24*hour && d.Sunset[i] < t+48*hour {
-			day.Sunrise, day.Sunset = d.Sunrise[i], d.Sunset[i]
+		if rise, down := d.Sunrise[i], d.Sunset[i]; t-24*hour < rise && rise < down && down < t+48*hour && down-rise < 24*hour {
+			day.Sunrise, day.Sunset = rise, down
 		}
 		w.Days = append(w.Days, day)
 	}

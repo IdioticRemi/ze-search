@@ -76,6 +76,7 @@ import {
   instantAnswer,
   weatherCandidate,
 } from "../lib/instant";
+import { weatherView } from "../lib/instant/weather";
 import { japaneseQuery, mayAskForJapanese } from "../lib/japanese";
 import {
   DEFAULT_LANGUAGE_VALUE,
@@ -485,7 +486,10 @@ function AuthenticatedSearchPage({
     enabled: !!weather && !!prefsQ.data?.homeArea,
   });
   const weatherCode = weatherQ.error instanceof ApiError ? weatherQ.error.code : undefined;
-  const weatherAnswers = !!weather && !!prefsQ.data?.homeArea && !weatherQ.isError;
+  const weatherShown =
+    weather && weatherQ.data && !weatherQ.isError ? weatherView(weatherQ.data, weather) : null;
+  const weatherAnswers =
+    weatherShown !== null || (!!weather && !!prefsQ.data?.homeArea && weatherQ.isPending);
   // The server decides whether q asks for a Japanese word.
   const japaneseQ = useQuery({
     ...japaneseQuery(q),
@@ -1111,17 +1115,18 @@ function AuthenticatedSearchPage({
                     <div className="mb-6">
                       {!prefsQ.data?.homeArea || weatherCode === "home_area_required" ? (
                         <WeatherNote reason="home" />
-                      ) : weatherQ.isError ? (
-                        <WeatherNote reason="unavailable" />
-                      ) : weatherQ.data ? (
+                      ) : weatherShown && weatherQ.data ? (
                         <WeatherCard
                           forecast={weatherQ.data}
+                          view={weatherShown}
                           when={weather}
                           locale={local.ctx.locale}
                           deviceZone={local.ctx.timeZone}
                         />
-                      ) : (
+                      ) : weatherQ.isPending ? (
                         <WeatherSkeleton />
+                      ) : (
+                        <WeatherNote reason="unavailable" onRetry={() => void weatherQ.refetch()} />
                       )}
                     </div>
                   )}

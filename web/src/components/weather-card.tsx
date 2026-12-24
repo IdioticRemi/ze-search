@@ -18,7 +18,7 @@ import {
 import { createElement } from "react";
 import type { Weather } from "../gen/api";
 import { offsetMinutes } from "../lib/instant/dates";
-import { conditionLabel, weatherView, type WeatherWhen } from "../lib/instant/weather";
+import { conditionLabel, type WeatherView, type WeatherWhen } from "../lib/instant/weather";
 
 const SOURCE = "https://open-meteo.com/";
 const LICENCE = "https://creativecommons.org/licenses/by/4.0/";
@@ -45,17 +45,17 @@ const frame = "rounded-xl border border-line bg-surface px-5 py-4";
 /** The forecast for the home area. Times are the home area's, in the device's format. */
 export function WeatherCard({
   forecast: f,
+  view,
   when,
   locale,
   deviceZone,
 }: {
   forecast: Weather;
+  view: WeatherView;
   when: WeatherWhen;
   locale: string;
   deviceZone: string;
 }) {
-  const view = safeView(f, when);
-  if (!view) return <WeatherNote reason="unavailable" />;
   const { day, hours } = view;
   const degrees = (t: number) => `${Math.round(t)}°`;
   const unit = f.imperial ? "F" : "C";
@@ -72,14 +72,15 @@ export function WeatherCard({
     offsetMinutes(t * 1000, f.timeZone) % 60 === 0 && t % 3600 === 0 ? wholeHour(t) : time(t);
   const amount = new Intl.NumberFormat(locale, { maximumFractionDigits: f.imperial ? 2 : 1 });
 
+  const precipitation = amount.format(day.precipitation);
+
   const now = when === "today";
   const code = now ? f.current.code : day.code;
   const elsewhere =
     offsetMinutes(f.now * 1000, f.timeZone) !== offsetMinutes(f.now * 1000, deviceZone);
   const rain = [
     day.rainChance !== undefined && `${day.rainChance}% chance of rain or snow`,
-    day.precipitation > 0 &&
-      `${amount.format(day.precipitation)} ${f.imperial ? "in" : "mm"} expected`,
+    precipitation !== amount.format(0) && `${precipitation} ${f.imperial ? "in" : "mm"} expected`,
   ].filter(Boolean);
 
   return (
@@ -189,18 +190,14 @@ export function WeatherCard({
   );
 }
 
-/** A zone that this browser doesn't know is no forecast, not a broken page. */
-function safeView(f: Weather, when: WeatherWhen) {
-  try {
-    return weatherView(f, when);
-  } catch (e) {
-    if (e instanceof RangeError) return null;
-    throw e;
-  }
-}
-
 /** One line instead of a forecast. */
-export function WeatherNote({ reason }: { reason: "home" | "unavailable" }) {
+export function WeatherNote({
+  reason,
+  onRetry,
+}: {
+  reason: "home" | "unavailable";
+  onRetry?: () => void;
+}) {
   return (
     <p className="text-sm text-muted">
       {reason === "home" ? (
@@ -212,7 +209,18 @@ export function WeatherNote({ reason }: { reason: "home" | "unavailable" }) {
           to see its weather here.
         </>
       ) : (
-        "The weather is unavailable right now."
+        <>
+          The weather is unavailable right now.{" "}
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="text-link hover:underline pointer-coarse:min-h-11"
+            >
+              Try again
+            </button>
+          )}
+        </>
       )}
     </p>
   );

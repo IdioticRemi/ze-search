@@ -107,6 +107,12 @@ test.each([
   expect(zonedParts((next.days[2].time + 12 * 3600) * 1000, f.timeZone).d).toBe(d2);
 });
 
+test("a zone that the browser doesn't know has no view, rather than an error", () => {
+  const now = new Date("2026-12-23T12:00Z");
+  const f = sampleWeather(new Date("2026-12-22T23:00Z"), now, { timeZone: "Mars/Olympus" });
+  expect(weatherView(f, "today")).toBeNull();
+});
+
 test("days are those of a home area in another time zone", () => {
   // It is still the 23rd in Brussels, and already the 24th in Tokyo.
   const f = sampleWeather(new Date("2026-12-23T15:00Z"), new Date("2026-12-23T16:30Z"), {

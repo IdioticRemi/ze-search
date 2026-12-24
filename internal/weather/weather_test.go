@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
@@ -31,8 +32,7 @@ type fakeGetter struct {
 	body []byte
 	err  error
 	urls []string
-	// With wait, Get reports on entered and blocks until wait closes.
-	entered, wait chan struct{}
+	wait chan struct{} // if set, Get blocks until it closes
 }
 
 func (f *fakeGetter) Get(ctx context.Context, rawURL string) ([]byte, http.Header, error) {
@@ -41,7 +41,6 @@ func (f *fakeGetter) Get(ctx context.Context, rawURL string) ([]byte, http.Heade
 	body, err := f.body, f.err
 	f.mu.Unlock()
 	if f.wait != nil {
-		f.entered <- struct{}{}
 		<-f.wait
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
@@ -210,28 +209,29 @@ func TestFailureThenSuccess(t *testing.T) {
 }
 
 func TestConcurrentCallersShareOneRequest(t *testing.T) {
-	g := &fakeGetter{body: fixture(t, "paris.json"), entered: make(chan struct{}, 8), wait: make(chan struct{})}
-	s := New(g, (&clock{recorded}).now)
-	first, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	call := func(ctx context.Context) {
-		wg.Go(func() {
-			if _, err := s.Get(ctx, "a", home); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	call(first)
-	<-g.entered
-	for range 7 {
-		call(context.Background())
-	}
-	cancel() // the caller that started the request leaving doesn't end it
-	close(g.wait)
-	wg.Wait()
-	if len(g.urls) != 1 {
-		t.Errorf("%d requests, want 1", len(g.urls))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		g := &fakeGetter{body: fixture(t, "paris.json"), wait: make(chan struct{})}
+		s := New(g, (&clock{recorded}).now)
+		first, cancel := context.WithCancel(context.Background())
+		call := func(ctx context.Context) {
+			go func() {
+				if _, err := s.Get(ctx, "a", home); err != nil {
+					t.Error(err)
+				}
+			}()
+			synctest.Wait() // until it waits for the request
+		}
+		call(first)
+		for range 7 {
+			call(context.Background())
+		}
+		cancel() // the caller that started the request leaving doesn't end it
+		close(g.wait)
+		synctest.Wait()
+		if len(g.urls) != 1 {
+			t.Errorf("%d requests, want 1", len(g.urls))
+		}
+	})
 }
 
 func TestRejectsInvalidForecasts(t *testing.T) {
