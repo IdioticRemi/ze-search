@@ -24,8 +24,8 @@ type Answers = Partial<Record<TranslationAction, TranslationAnswer>>;
 /**
  * Asks the AI about one translation, only when `ask` is called, with one
  * request per call. Answers live in this component: unmount it, or give it
- * another key, when the translation changes. Only the readings of finished
- * Japanese are kept for longer, in the memory of the tab (readingsQuery).
+ * another key, when the translation changes. Only finished Japanese and its
+ * readings are kept for longer, in the memory of the tab (readingsQuery).
  */
 export function useAITranslation(translation: TranslationForAI, onSettled: () => void) {
   const [answers, setAnswers] = useState<Answers>({});

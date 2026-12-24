@@ -188,13 +188,17 @@ func (c *Client) Stream(ctx context.Context, opts ChatOptions, msgs []Message, o
 			return err
 		}
 		for _, ch := range full.Choices {
-			if t := ch.Message.Content; t != "" {
+			t := ch.Message.Content
+			if t != "" {
 				if err := onDelta(t); err != nil {
 					return err
 				}
-				if ch.FinishReason != nil && *ch.FinishReason == finishLength {
-					return ErrTruncated
-				}
+			}
+			// A model can spend all its tokens on reasoning and write nothing.
+			if ch.FinishReason != nil && *ch.FinishReason == finishLength {
+				return ErrTruncated
+			}
+			if t != "" {
 				return nil
 			}
 		}

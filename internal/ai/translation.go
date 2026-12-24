@@ -60,8 +60,8 @@ func TranslationLanguage(in api.AITranslationRequest) string {
 }
 
 // BuildTranslation has nothing but the four values from the browser. They are
-// JSON, so that no text can end the field it is in. It also has "<" escaped,
-// which the control tokens of many models start with.
+// JSON, so that no text can end the field it is in. It also has "<" and "["
+// escaped, which the control tokens of many models start with.
 func BuildTranslation(in api.AITranslationRequest) []Message {
 	name := func(code, otherwise string) string {
 		if n := languageNames[code]; n != "" {
@@ -84,7 +84,7 @@ func BuildTranslation(in api.AITranslationRequest) []Message {
 	}{in.Phrase, name(in.From, "unknown"), in.Translation, name(in.To, "")})
 	return []Message{
 		{Role: "system", Content: translationPrompt + task + translationFormat},
-		{Role: "user", Content: string(data)},
+		{Role: "user", Content: strings.ReplaceAll(string(data), "[", `\u005b`)},
 	}
 }
 
