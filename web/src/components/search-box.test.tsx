@@ -453,10 +453,19 @@ test("held text never leaves through a debounce or a bang lookup", async () => {
   expect(container.textContent).not.toContain("Search for just the error?");
 
   // Replacing text that starts the same hides part of what was inserted.
-  await typeInto(input, "Error: ab");
-  await typeInto(input, "Error: /home/alice/app.js");
+  await typeInto(input, "Error: ENOENT ");
+  await typeInto(input, "Error: ENOENT /tmp/db");
   await wait();
   expect(container.textContent).toContain("Search for just the error?");
+  // Once declined, more words typed in one go don't ask again.
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === "Keep original")!
+      .click(),
+  );
+  await typeInto(input, "Error: ENOENT /tmp/db undefined");
+  await wait();
+  expect(container.textContent).not.toContain("Search for just the error?");
   await typeInto(input, "cats");
 
   // An ordinary paste that shares a word with it brings nothing back.

@@ -90,6 +90,26 @@ Node.js v22.11.0`,
     "Error: Version=8.0.0.0 needs >=1.2.3.4 at and https://corp.test/x host=",
   ],
   [
+    "a Python trace without indentation",
+    'Traceback (most recent call last):\nFile "/home/alice/app.py", line 7, in <module>\nrun()\nRuntimeError: bad /home/alice/private.txt',
+    "RuntimeError: bad private.txt",
+  ],
+  [
+    "a folder with a long name",
+    "Error: ENOENT /home/alice/Project Files/Private Client Documents/report.pdf @scope/pkg missing",
+    "Error: ENOENT report.pdf @scope/pkg missing",
+  ],
+  [
+    "a bare Windows home folder",
+    String.raw`Error: C:\Users\jane permission denied`,
+    "Error: permission denied",
+  ],
+  [
+    "names that only look like credentials",
+    "Error: set (tokenizer.pad_token = tokenizer.eos_token) with version (>= 2.1.0.5) from ssh://git@github.com/foo/bar.git in /srv/a.py",
+    "Error: set (tokenizer.pad_token = tokenizer.eos_token) with version (>= 2.1.0.5) from ssh://git@github.com/foo/bar.git in a.py",
+  ],
+  [
     "git's hints",
     "error: failed to push some refs\nhint: Updates were rejected",
     "error: failed to push some refs",

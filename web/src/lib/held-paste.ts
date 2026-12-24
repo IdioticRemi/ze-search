@@ -1,8 +1,8 @@
-import { boundPaste, cleanPaste, type CleanedPaste } from "./clean-paste";
-import { looksSensitiveQuery } from "./sensitive";
+import { boundPaste, cleanPaste, looksPrivate, type CleanedPaste } from "./clean-paste";
+import { looksSensitiveQuery, sensitiveParts } from "./sensitive";
 
 /**
- * A pasted error or credential. While any piece of it is in the search box,
+ * A pasted error, credential or other private-looking text. While any piece of it is in the search box,
  * the text isn't used for suggestions or lookups. Kept in memory only.
  */
 export type HeldPaste = {
@@ -17,14 +17,13 @@ export type Insertion = { text: string; before: string; after: string };
 const MAX_COMPARED = 16_000;
 /** Shorter pieces are too common to say anything about the paste. */
 const PIECE = 6;
-/** A pasted password can be shorter than that. */
+/** For credentials, which can be shorter than that. */
 const SHORT_PIECE = 3;
 
-function piecesOf(text: string): Set<string> | null {
+function piecesOf(text: string, size: number): Set<string> | null {
   if (text.length > MAX_COMPARED) return null;
   const shown = text.replace(/[\r\n]+/g, " ");
   const pieces = new Set<string>();
-  const size = shown.length < PIECE ? SHORT_PIECE : PIECE;
   for (let i = 0; i + size <= shown.length; i++) pieces.add(shown.slice(i, i + size));
   return pieces;
 }
@@ -34,13 +33,17 @@ export function pasteToHold(paste: Insertion, earlier: HeldPaste | null): HeldPa
   // "!gh Error: ..." is a bang and an error.
   const bang = /^\s*![^\s!]{1,64}\s+/.exec(paste.text)?.[0] ?? "";
   const offer = cleanPaste(paste.text.slice(bang.length), paste.before + bang, paste.after);
-  if (!offer) {
-    // The words around it can show that it's a credential: "password: " and then a paste.
-    const { before, after } = paste;
-    const inPlace = `${before.slice(-MAX_COMPARED)}${boundPaste(paste.text)}${after.slice(0, MAX_COMPARED)}`;
-    if (!looksSensitiveQuery(boundPaste(paste.text)) && !looksSensitiveQuery(inPlace)) return null;
+  // The words around it can show that it's a credential: "password: " and then a paste.
+  const { before, after } = paste;
+  const bounded = boundPaste(paste.text);
+  const inPlace = `${before.slice(-MAX_COMPARED)}${bounded}${after.slice(0, MAX_COMPARED)}`;
+  const secret = looksSensitiveQuery(bounded) || looksSensitiveQuery(inPlace);
+  const own = sensitiveParts(bounded).join("\n");
+  if (!offer && !secret && !looksPrivate(paste.text)) return null;
+  const pieces = piecesOf(paste.text, PIECE);
+  if (pieces && secret) {
+    for (const piece of piecesOf(own || paste.text, SHORT_PIECE) ?? []) pieces.add(piece);
   }
-  const pieces = piecesOf(paste.text);
   if (!earlier || !pieces) return { pieces, offer };
   const both = earlier.pieces && new Set([...earlier.pieces, ...pieces]);
   return { pieces: both && both.size <= 2 * MAX_COMPARED ? both : null, offer };

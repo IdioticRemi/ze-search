@@ -26,6 +26,11 @@ test("holds a paste until no piece of it is left", () => {
   const short = pasteToHold(pasted("q4Z9p", "password: "), null)!;
   expect(stillHolds(short, "q4Z9")).toBe(true);
   expect(stillHolds(short, "cats")).toBe(false);
+  expect(stillHolds(pasteToHold(pasted("password: q4Z9p"), null)!, "q4Z9p")).toBe(true);
+  // Text that isn't a known error has no offer, but isn't used for suggestions either.
+  for (const text of ["Dear Jane,\nsee you", "open /home/alice/notes"]) {
+    expect(pasteToHold(pasted(text), null), text).toMatchObject({ offer: null });
+  }
   expect(returnedIn(huge, "an ordinary search")).toBe(false);
   expect(pasteToHold(pasted(`!gh ${error}`), null)?.offer?.query).toBe("!gh Error: boom");
   expect(pasteToHold(pasted("rust axum router"), null)).toBeNull();

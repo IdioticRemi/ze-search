@@ -12,6 +12,8 @@
     "api_key=supersecret123",
     "password:mysecretpassword",
     "DB_PASSWORD=hunter22",
+    "SERVICE_TOKEN=abc123def456",
+    "{\"password\":\"a \\\"quoted phrase\\\"\"}",
     "AWS_SECRET_ACCESS_KEY=abcdefgh",
     "{\"password\": \"hunter22\"}",
     "password=\"O'Brian example value\"",
@@ -31,6 +33,9 @@
     "user@example.com",
     "commit a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
     "sk-learn tutorial",
+    "tokenizer.pad_token = tokenizer.eos_token",
+    "from_pretrained use_auth_token=True deprecated",
+    "next_page_token=null",
     "t=5 minutes",
     "hello"
   ]

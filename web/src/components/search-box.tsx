@@ -412,8 +412,14 @@ export function SearchBox({
     // Only what was there before counts, so new text can't match by chance.
     const rest = inserted && !undone ? `${edit.before}\n${edit.after}` : v;
     const earlier = candidate && stillHolds(candidate, rest) ? candidate : null;
-    // Replacing text that starts or ends the same makes the edit look shorter than it was.
-    const whole = !paste && inserted ? { text: v, before: "", after: "" } : null;
+    // Replacing text that starts or ends the same makes the edit look shorter than it was,
+    // and a path that arrives in one go wasn't typed.
+    const replaced = edit.before.length + edit.after.length < displayedValue.length;
+    const typing = inputType === "insertCompositionText" || inputType === "insertReplacementText";
+    const whole =
+      !paste && !earlier && !typing && edit.text.length > 1 && (replaced || /[\\/]/.test(edit.text))
+        ? { text: v, before: "", after: "" }
+        : null;
     const hold =
       (inserted && pasteToHold(inserted, earlier)) ??
       (whole && pasteToHold(whole, earlier)) ??

@@ -133,9 +133,11 @@ function findHeadline(raw: string[]): Headline | null {
   const lastFrame = lines.findLastIndex((l) => PYTHON_TRACE.test(l));
   if (lastFrame >= 0) {
     const limit = indent[lastFrame] + (lines[lastFrame].startsWith("File ") ? 0 : 1);
-    const i = filled.find(
-      (j) => j > lastFrame && indent[j] < limit && /^[A-Za-z_][\w.]{0,300}(?::\s|$)/.test(lines[j]),
-    );
+    const after = filled.filter((j) => j > lastFrame);
+    const i =
+      after.find((j) => indent[j] < limit && /^[A-Za-z_][\w.]{0,300}(?::\s|$)/.test(lines[j])) ??
+      // Some log viewers strip the indentation.
+      after.findLast((j) => TYPED.test(lines[j]) || /^[A-Za-z_][\w.]{0,300}: /.test(lines[j]));
     return i === undefined ? null : at(i);
   }
 
@@ -159,7 +161,7 @@ function findHeadline(raw: string[]): Headline | null {
   if (typed !== undefined) return at(typed);
   // "error: some text" among plain "key: value" lines is a settings file.
   const rest = filled.filter((i) => !LABELLED.test(lines[i]));
-  if (!framed && rest.length > 0 && rest.every((i) => /^[\w-]{1,80}: \S+$/.test(lines[i])))
+  if (!framed && rest.length > 1 && rest.every((i) => /^[\w-]{1,80}: \S+$/.test(lines[i])))
     return null;
   const other = candidates.find(
     (i) => labelled(lines[i]) || (SOURCE_PREFIX.test(lines[i]) && isCompilerLine(lines[i])),
@@ -175,13 +177,13 @@ function isCompilerLine(line: string): boolean {
 const PATH_START = String.raw`(?<![\w./\\~@-])`;
 const NAME = String.raw`[^\s\\/:"'<>|]{1,64}`;
 /** A home folder and the folders in it may contain spaces, unlike other unquoted paths. */
-const HOME = String.raw`(?:/(?:home|Users)/${NAME}(?: ${NAME}){0,2}/|[A-Za-z]:[\\/]Users[\\/]${NAME}(?: ${NAME}){0,2}(?:[\\/]|(?=:|$)))`;
+const HOME = String.raw`(?:/(?:home|Users)/${NAME}(?: ${NAME}){0,2}/|[A-Za-z]:[\\/]Users[\\/]${NAME}(?: ${NAME}){0,2}(?:[\\/]|(?=:))|[A-Za-z]:[\\/]Users[\\/]${NAME}(?: (?=[A-Z])${NAME}){1,2}$)`;
 const ROOT = String.raw`(?:/(?=[^\s/])|~[\\/]|[A-Za-z]:[\\/]|\\\\(?=\w)|\$HOME/|%\w{1,40}%\\)`;
 const POSITION = String.raw`(?::\d+){0,2}`;
 const QUOTED_PATH_RE = new RegExp(String.raw`(["'\x60])(${ROOT}[^"'\x60]{0,1000})\1`, "g");
 const PATH_CHAR = String.raw`[^\s:"'\x60<>|()\[\],;]`;
 const PATH_RE = new RegExp(
-  String.raw`${PATH_START}(${HOME}(?:${PATH_CHAR}| (?=${NAME}[\\/])){0,1000}|${ROOT}${PATH_CHAR}{0,1000})${POSITION}`,
+  String.raw`${PATH_START}(${HOME}(?:${PATH_CHAR}|(?<!\.[A-Za-z0-9]{1,8}) (?=${NAME}(?: ${NAME}){0,2}[\\/])){0,1000}|${ROOT}${PATH_CHAR}{0,1000})${POSITION}`,
   "g",
 );
 const HOME_USER_RE = /(?:\/home\/|[\\/]Users[\\/])([\w.-]{3,64})/g;
@@ -231,7 +233,7 @@ function redact(text: string, users: string[], removed: Set<string>): string {
     ),
   );
   drop("email or login names", (s) =>
-    s.replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/@:]{1,100}@/gi, "$1"),
+    s.replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)(?!git@)[^\s/@:]{1,100}@/gi, "$1"),
   );
   drop("passwords or keys", (s) => replaceSensitive(s.replace(QUOTED_SECRET_RE, GAP), GAP));
   drop("email or login names", (s) =>
@@ -260,7 +262,7 @@ function redact(text: string, users: string[], removed: Set<string>): string {
   drop("IP addresses", (s) =>
     s
       .replace(
-        /(?:\bhttps?:\/\/)?(?<![\w.]|\bv|version[ =:]|[=<>~]=|[~^])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\.\d)(?::\d{1,5})?(?:\/[^\s"'<>():]{0,1000})?/gi,
+        /(?:\bhttps?:\/\/)?(?<![\w.]|\bv|version[ =:]{0,2}|[=<>~]= ?|[~^])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\.\d)(?::\d{1,5})?(?:\/[^\s"'<>():]{0,1000})?/gi,
         GAP,
       )
       .replace(/(?:\bhttps?:\/\/)?\[([0-9A-Fa-f:.]{3,45})\](?::\d{1,5})?/g, (all, ip: string) =>
@@ -312,6 +314,11 @@ function shorten(text: string): string {
   const cut = text.slice(0, MAX_CLEANED + 1);
   const space = cut.lastIndexOf(" ");
   return (space > MAX_CLEANED / 2 ? cut.slice(0, space) : cut.slice(0, MAX_CLEANED)).trim();
+}
+
+/** Text that isn't worth a suggestion and may be private, whether or not it's a known error. */
+export function looksPrivate(text: string): boolean {
+  return /[\r\n]/.test(text.trim()) || text.search(HOME_USER_RE) >= 0;
 }
 
 /** The part of a paste worth looking at. */
