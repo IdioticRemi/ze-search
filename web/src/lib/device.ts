@@ -82,6 +82,20 @@ const getSavedInResults = () => read("ze.saved.results", ["on", "off"], "on") ==
 export const setSavedInResults = (on: boolean) => write("ze.saved.results", on ? "on" : "off");
 export const useSavedInResults = () => useSyncExternalStore(subscribe, getSavedInResults);
 
+export type Readings = "above" | "below" | "off";
+/** Hiragana readings over or under kanji. Off until someone asks for them. */
+const getReadings = () => read<Readings>("ze.readings", ["above", "below", "off"], "off");
+export const useReadings = () => useSyncExternalStore(subscribe, getReadings);
+export function setReadings(readings: Readings) {
+  // The switch on a card brings them back where they were.
+  if (readings !== "off") write("ze.readings.place", readings);
+  write("ze.readings", readings);
+}
+export const toggleReadings = () =>
+  setReadings(
+    getReadings() === "off" ? read("ze.readings.place", ["above", "below"], "above") : "off",
+  );
+
 let hiddenSnapshot = "[]";
 let hiddenValue: VerticalId[] = [];
 export function getHiddenTabs(): VerticalId[] {

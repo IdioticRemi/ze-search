@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { JapaneseEntry } from "../gen/api";
+import { useReadings } from "../lib/device";
 import { headword } from "../lib/japanese";
+import { ReadingsSwitch, Ruby } from "./japanese-text";
 
 const SHOWN = 2;
 const JMDICT = "https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project";
@@ -49,8 +51,17 @@ export function JapaneseCard({ entries }: { entries: JapaneseEntry[] }) {
   );
 }
 
-/** The entries and their credit, for use in any card. */
-export function JapaneseEntries({ entries }: { entries: JapaneseEntry[] }) {
+/**
+ * The entries and their credit, for use in any card. The switch for readings
+ * shows when a word has any, unless readingsSwitch decides.
+ */
+export function JapaneseEntries({
+  entries,
+  readingsSwitch = entries.some((e) => e.ruby.some((r) => r.reading)),
+}: {
+  entries: JapaneseEntry[];
+  readingsSwitch?: boolean;
+}) {
   const [all, setAll] = useState(false);
   const more = entries.length - SHOWN;
   return (
@@ -70,20 +81,29 @@ export function JapaneseEntries({ entries }: { entries: JapaneseEntry[] }) {
           {all ? "Show fewer words" : `Show ${more} more ${more === 1 ? "word" : "words"}`}
         </button>
       )}
-      <p className="mt-3 text-xs text-muted">
-        <JMdictCredit />
-      </p>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted">
+          <JMdictCredit />
+        </p>
+        {readingsSwitch && <ReadingsSwitch />}
+      </div>
     </>
   );
 }
 
 function Entry({ entry: e }: { entry: JapaneseEntry }) {
   const word = headword(e);
+  const readings = useReadings();
   return (
     <div>
       <div className="flex flex-wrap items-baseline gap-x-3">
-        <h2 lang="ja" className="text-[1.625rem] leading-10 font-semibold break-words text-fg">
-          {word}
+        <h2
+          lang="ja"
+          aria-label={word}
+          data-readings={readings}
+          className={`text-[1.625rem] font-semibold break-words text-fg ${word === e.kana ? "leading-10" : "ja-readings"}`}
+        >
+          <Ruby parts={e.ruby} shown={readings !== "off"} />
         </h2>
         <p className="min-w-0 break-words text-fg-soft">
           {word !== e.kana && (

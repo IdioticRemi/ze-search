@@ -2,7 +2,15 @@ import { isAndroid, useMapsTarget, setMapsTarget } from "../lib/device";
 import { HomeAreaSetting } from "../components/home-area";
 import { useAvailableVerticals } from "../lib/available-verticals";
 import { VERTICALS } from "../lib/verticals";
-import { setSavedInResults, setTabHidden, useHiddenTabs, useSavedInResults } from "../lib/device";
+import {
+  setReadings,
+  setSavedInResults,
+  setTabHidden,
+  useHiddenTabs,
+  useReadings,
+  useSavedInResults,
+  type Readings,
+} from "../lib/device";
 import { invalidateResults } from "../lib/ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -394,6 +402,7 @@ function AppearanceSection() {
   const savedInResults = useSavedInResults();
   const theme = useTheme();
   const density = useDensity();
+  const readings = useReadings();
   return (
     <Section id="appearance" title="Appearance" description="Saved on this device only.">
       <Segmented<Theme>
@@ -460,6 +469,23 @@ function AppearanceSection() {
           { value: "compact", label: "Compact" },
         ]}
       />
+      <div>
+        <Segmented<Readings>
+          label="Hiragana over kanji"
+          value={readings}
+          onChange={setReadings}
+          options={[
+            { value: "above", label: "Above" },
+            { value: "below", label: "Below" },
+            { value: "off", label: "Off" },
+          ]}
+        />
+        <p className="-mt-1.5 pb-3 text-[0.82rem] leading-relaxed text-muted">
+          In translations and dictionary results. Readings are found automatically by this server,
+          and are sometimes wrong when they depend on the meaning: press a word in a translation for
+          its other readings and meanings. They need the Japanese dictionary of this installation.
+        </p>
+      </div>
     </Section>
   );
 }

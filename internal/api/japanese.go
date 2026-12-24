@@ -17,6 +17,8 @@ type JapaneseEntry struct {
 	// Kanji is empty for words written in kana only.
 	Kanji string `json:"kanji,omitempty"`
 	Kana  string `json:"kana"`
+	// Ruby is how the word is normally written, with the reading of its kanji.
+	Ruby []RubyText `json:"ruby"`
 	// Romaji is generated from Kana.
 	Romaji string `json:"romaji"`
 	// UsuallyKana marks words normally written in kana despite having kanji.
@@ -54,8 +56,39 @@ type JapaneseStatus struct {
 	SizeBytes int64  `json:"sizeBytes,omitempty"`
 	// Problem says why the last attempt failed; empty after a success.
 	Problem JapaneseProblem `json:"problem,omitempty"`
+	// Readings is true when the dictionary for readings above kanji is there.
+	Readings bool `json:"readings"`
+	// ReadingsProblem is like Problem, for that dictionary.
+	ReadingsProblem JapaneseProblem `json:"readingsProblem,omitempty"`
 }
 
 type JapaneseSettingsInput struct {
 	Enabled bool `json:"enabled"`
+}
+
+// RubyText is a piece of a word. Reading is hiragana to show over it, and empty
+// when Text is kana or nothing certain is known.
+type RubyText struct {
+	Text    string `json:"text"`
+	Reading string `json:"reading,omitempty"`
+}
+
+// ReadingsRequest asks how the kanji in a Japanese text are read.
+type ReadingsRequest struct {
+	Text string `json:"text"`
+}
+
+// ReadingsAnswer has the whole text, cut into words.
+type ReadingsAnswer struct {
+	// Available is false, without Words, when a dictionary for this isn't
+	// installed.
+	Available bool           `json:"available"`
+	Words     []ReadingsWord `json:"words"`
+}
+
+type ReadingsWord struct {
+	Ruby []RubyText `json:"ruby"`
+	// Lookup is the dictionary form to look the word up with. It is empty for
+	// particles, punctuation and other languages.
+	Lookup string `json:"lookup,omitempty"`
 }

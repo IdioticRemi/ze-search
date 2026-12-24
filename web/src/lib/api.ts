@@ -40,6 +40,7 @@ import type {
   ProvidersResponse,
   ProviderTestResult,
   Rates,
+  ReadingsAnswer,
   SavedCollection,
   SavedInput,
   SavedItem,
@@ -610,6 +611,14 @@ export const getDefinition = (word: string, signal?: AbortSignal) =>
 /** Looks a query up in the server's Japanese dictionary; no entries when it isn't a request for one. */
 export const lookupJapanese = (text: string, signal?: AbortSignal) =>
   request<JapaneseAnswer>("/api/japanese", {
+    method: "POST",
+    body: JSON.stringify({ text }),
+    signal,
+  });
+
+/** How the kanji in a Japanese text are read, from the server's own dictionaries. */
+export const getReadings = (text: string, signal?: AbortSignal) =>
+  request<ReadingsAnswer>("/api/japanese/readings", {
     method: "POST",
     body: JSON.stringify({ text }),
     signal,

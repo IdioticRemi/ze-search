@@ -180,6 +180,30 @@
   }
 }
 
+/* Japanese with readings. The lines always have room for them, so nothing moves
+   when they are switched on. */
+.ja-readings {
+  --reading: max(0.5em, 0.625rem); /* small kana have to stay readable */
+  line-height: calc(1.1em + 2.4 * var(--reading));
+}
+.ja-readings rt {
+  font-size: max(0.5em, 0.625rem);
+  line-height: 1.1;
+  padding-inline: 0.15em; /* keeps the readings of two words apart */
+  font-weight: 500;
+  color: var(--ze-fg-soft);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ja-readings[data-readings="below"] ruby {
+  -webkit-ruby-position: after;
+  ruby-position: under;
+}
+/* Set for a moment while copying (components/japanese-text.tsx). */
+.copy-without-readings rt {
+  display: none;
+}
+
 /* Contain modal gestures without removing the page scrollbar or moving the grid. */
 dialog:modal {
   overscroll-behavior: contain;

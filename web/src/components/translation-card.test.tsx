@@ -107,6 +107,7 @@ test("without a service, the dictionary's answer has no languages to choose", as
         {
           kanji: "猫",
           kana: "ねこ",
+          ruby: [{ text: "猫", reading: "ねこ" }],
           romaji: "neko",
           otherReadings: [],
           senses: [{ partsOfSpeech: ["noun"], meanings: ["cat"], notes: [] }],

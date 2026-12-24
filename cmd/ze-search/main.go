@@ -196,7 +196,8 @@ func run() error {
 	// reads one setting and does nothing else.
 	jaOptions := japanese.Options{Dir: cfg.DataDir, Store: st}
 	if cfg.FetchStub != nil {
-		jaOptions.MinWords = 1 // the stub serves a small sample
+		jaOptions.MinWords = 1 // the stub serves small samples
+		jaOptions.ReadingsSHA256 = japanese.SampleReadingsSHA256
 	}
 	ja, err := japanese.New(ctx, jaOptions)
 	if err != nil {

@@ -264,7 +264,7 @@ func (ix *Index) lookupIf(key string, wanted func(word) bool) ([]api.JapaneseEnt
 			return nil, err
 		}
 		if wanted(w) {
-			out = append(out, w.entry(key))
+			out = append(out, w.entry(ix, key))
 		}
 	}
 	return out, nil
@@ -389,7 +389,7 @@ const (
 func applies(list []string, text string) bool { return list == nil || slices.Contains(list, text) }
 
 // entry renders a word for the form or the meaning that was looked up.
-func (w word) entry(key string) api.JapaneseEntry {
+func (w word) entry(ix *Index, key string) api.JapaneseEntry {
 	kind, folded := key[:1], key[1:]
 	isAsked := func(s sense) bool {
 		return kind == keyEnglish && slices.ContainsFunc(s.Gloss, func(g string) bool { return slices.Contains(glossKeys(g), folded) })
@@ -433,6 +433,11 @@ func (w word) entry(key string) api.JapaneseEntry {
 	}
 	out.Romaji = w.romaji(kana)
 	out.UsuallyKana = kanji.Text != "" && len(senses) > 0 && slices.Contains(senses[0].Usage, "uk")
+	if out.Kanji != "" && !out.UsuallyKana {
+		out.Ruby = ix.ruby(out.Kanji, out.Kana)
+	} else {
+		out.Ruby = []api.RubyText{{Text: out.Kana}}
+	}
 	for _, s := range senses[:min(len(senses), maxSenses)] {
 		out.Senses = append(out.Senses, api.JapaneseSense{
 			PartsOfSpeech: labels(s.Pos, partOfSpeech),

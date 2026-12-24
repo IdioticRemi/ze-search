@@ -76,7 +76,7 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
             label="Look up Japanese words"
             checked={save.isPending ? save.variables.enabled : data.enabled}
             disabled={save.isPending}
-            description="Downloads a dictionary of about 12 MB from GitHub, which takes 17 MB of disk space, and updates it about once a month. GitHub sees this server's address. Lookups stay on this server. Clear requests that it can answer, like “cat in japanese”, aren't sent to your search providers. A word on its own is still searched as well. Turning this off deletes the dictionary."
+            description="Downloads two dictionaries of about 12 MB each from GitHub, one for words and one for readings above kanji. They take 29 MB of disk space, and the first is updated about once a month. GitHub sees this server's address. Lookups stay on this server. Clear requests that it can answer, like “cat in japanese”, aren't sent to your search providers. A word on its own is still searched as well. Showing readings takes about 100 MB of memory, until five minutes after the last use. Turning this off deletes both dictionaries."
             onChange={(enabled) => save.mutate({ enabled })}
           />
           {data.enabled && (
@@ -84,7 +84,7 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
               <div role="status" className="min-w-0 flex-1 basis-60">
                 <State status={data} />
               </div>
-              {(data.installed || data.problem || !data.updating) && (
+              {(data.installed || data.problem || data.readingsProblem || !data.updating) && (
                 // Not disabled while busy: that would drop the keyboard focus.
                 <button
                   type="button"
@@ -92,13 +92,23 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
                   onClick={() => !busy && save.mutate({ enabled: true })}
                   className="inline-flex h-9 items-center rounded-lg border border-line-strong px-3 font-medium text-fg hover:bg-raised aria-disabled:opacity-50 pointer-coarse:min-h-11"
                 >
-                  {data.problem && !data.updating ? "Try again" : "Check for updates"}
+                  {(data.problem || data.readingsProblem) && !data.updating
+                    ? "Try again"
+                    : "Check for updates"}
                 </button>
               )}
             </div>
           )}
           <p className="py-3 text-[0.82rem] text-muted">
-            Words and meanings: <JMdictCredit />. Japanese and English only.
+            Words and meanings: <JMdictCredit />. Japanese and English only. Readings:{" "}
+            <a
+              href="https://github.com/ikawaha/kagome-dict/blob/main/ipa/NOTICE.txt"
+              rel="noreferrer"
+              className="underline underline-offset-2 hover:text-fg"
+            >
+              mecab-ipadic
+            </a>
+            , by way of kagome.
           </p>
         </>
       )}
@@ -121,6 +131,9 @@ function State({ status: s }: { status: JapaneseStatus }) {
           {s.problem && "Lookups keep using the previous copy. "}
           {(s.words ?? 0).toLocaleString("en")} words, dictionary of {s.date}.
         </p>
+      )}
+      {s.readingsProblem && !s.updating && (
+        <p className="text-danger">Readings above kanji: {PROBLEMS[s.readingsProblem]}</p>
       )}
     </>
   );

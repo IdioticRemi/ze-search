@@ -66,7 +66,7 @@ func (u *upstream) count() int {
 func (u *upstream) publish(tag string, dictionary []byte) {
 	description, archive := japanesetest.Release(tag, dictionary)
 	u.set(func() {
-		u.responses = map[string][]byte{ReleaseURL: description, japanesetest.ArchiveURL(tag): archive}
+		u.responses = map[string][]byte{ReleaseURL: description, japanesetest.ArchiveURL(tag): archive, ReadingsURL: mustRead("testdata/ipadic-sample.dict")}
 		u.err, u.truncated = nil, false
 	})
 }
@@ -101,7 +101,7 @@ func (e *env) restart() {
 		e.Close()
 	}
 	now := e.now
-	s, err := New(context.Background(), Options{Dir: e.dir, Store: e.st, Release: e.up, Archive: e.up, Now: func() time.Time { return now }, MinWords: 10})
+	s, err := New(context.Background(), Options{Dir: e.dir, Store: e.st, Release: e.up, Archive: e.up, Now: func() time.Time { return now }, MinWords: 10, ReadingsSHA256: SampleReadingsSHA256})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -164,6 +164,8 @@ func (e *env) files() string {
 	return strings.Join(names, " ")
 }
 
+func installed(e *env) string { return e.readingsName() + " " + indexName }
+
 func TestOffCostsNothing(t *testing.T) {
 	e := newEnv(t)
 	// Even with a file left behind, nothing is opened.
@@ -191,12 +193,12 @@ func TestInstallLookupAndRemove(t *testing.T) {
 	if !s.Enabled || !s.Installed || s.Updating || s.Problem != "" || s.Words != e.index.foot.Words || s.Date != "2026-12-21" || s.SizeBytes == 0 {
 		t.Fatalf("status = %+v", s)
 	}
-	if e.files() != indexName {
+	if e.files() != installed(e) || !s.Readings {
 		t.Errorf("files = %s", e.files())
 	}
 	before := e.up.count()
-	if before != 2 {
-		t.Errorf("%d requests to install, want the release and the archive", before)
+	if before != 3 {
+		t.Errorf("%d requests to install, want the release, the archive and the file for readings", before)
 	}
 	if !e.finds("猫") || e.finds("unknown") {
 		t.Error("lookups don't work")
@@ -263,7 +265,7 @@ func TestFailedUpdateKeepsTheLastGoodCopy(t *testing.T) {
 			if s := e.Status(); s.Problem != tc.want || !s.Installed || s.Date != "2026-12-21" || s.Updating {
 				t.Errorf("after the failure: %+v", s)
 			}
-			if !e.finds("猫") || e.files() != indexName {
+			if !e.finds("猫") || e.files() != installed(e) {
 				t.Errorf("the last good copy is gone: %s", e.files())
 			}
 			e.restart()
@@ -276,7 +278,7 @@ func TestFailedUpdateKeepsTheLastGoodCopy(t *testing.T) {
 			if s := e.Status(); s.Problem != "" || s.Date != "2027-01-20" {
 				t.Errorf("after the retry: %+v", s)
 			}
-			if !e.finds("猫") || e.files() != indexName {
+			if !e.finds("猫") || e.files() != installed(e) {
 				t.Errorf("no lookups after the retry: %s", e.files())
 			}
 		})
@@ -392,7 +394,7 @@ func TestTurningOffDuringTheEndOfAnUpdate(t *testing.T) {
 	// is turned off.
 	e.up.set(func() { e.up.err = errors.New("no route") })
 	e.mu.Lock()
-	e.startUpdate()
+	e.startUpdate(true, false)
 	running := e.update
 	<-time.After(50 * time.Millisecond)
 	off := make(chan error)

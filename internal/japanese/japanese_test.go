@@ -154,7 +154,7 @@ func TestEntryDetails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		shown := w.entry(keyJapanese + foldJapanese(w.Kana[0].Text))
+		shown := w.entry(nil, keyJapanese+foldJapanese(w.Kana[0].Text))
 		found, err := ix.lookupRomaji(shown.Romaji, anyWord)
 		if err != nil || !slices.ContainsFunc(found, func(e api.JapaneseEntry) bool { return e.Kana == shown.Kana }) {
 			t.Errorf("%s doesn't find %s: %s, %v", shown.Romaji, shown.Kana, summary(found), err)

@@ -3,6 +3,8 @@ module github.com/IdioticRemi/ze-search
 go 1.27.4
 
 require (
+	github.com/ikawaha/kagome-dict v1.1.8
+	github.com/ikawaha/kagome/v2 v2.11.1
 	github.com/pressly/goose/v3 v3.30.1
 	golang.org/x/net v0.62.0
 	golang.org/x/sync v0.25.0
