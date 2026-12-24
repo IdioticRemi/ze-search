@@ -213,7 +213,20 @@ func (s *Server) registerRoutes(mux routeMux) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
 	})
 
-	mux.HandleFunc("/", s.handleStatic)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isSearchPath(r.URL.Path) {
+			s.handleSearchPage(w, r)
+			return
+		}
+		s.handleStatic(w, r)
+	})
+}
+
+// isSearchPath reports whether the app shows its search page for path. Its
+// router ignores letter case and trailing slashes, but the mux doesn't, so
+// "/search/" and "/Search" need handleSearchPage's checks too.
+func isSearchPath(path string) bool {
+	return strings.EqualFold(strings.TrimRight(path, "/"), "/search")
 }
 
 // ---- SPA shell & static assets ----
