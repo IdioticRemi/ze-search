@@ -948,7 +948,7 @@ function AuthenticatedSearchPage({
                   icon={<Languages aria-hidden className="size-3.5 shrink-0" />}
                   triggerClassName={
                     held
-                      ? "hidden"
+                      ? "hidden!"
                       : lang
                         ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
                         : "max-w-full text-fg-soft"

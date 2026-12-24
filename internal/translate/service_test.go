@@ -83,8 +83,10 @@ func TestFailuresThenSuccess(t *testing.T) {
 		"nothing":    {func(w http.ResponseWriter, _ *http.Request) { answer(w, " ", "EN") }, ErrFailed},
 		"a web page": {func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("<html>")) }, ErrFailed},
 		"too much":   {func(w http.ResponseWriter, _ *http.Request) { answer(w, strings.Repeat("x", maxAnswer), "EN") }, ErrFailed},
-		"a redirect": {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, 307) }, ErrFailed},
-		"a hang-up":  {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, ErrUnreachable},
+		"a redirect": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+		}, ErrFailed},
+		"a hang-up": {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, ErrUnreachable},
 	} {
 		respond.Store(tc.respond)
 		_, _, err := s.Translate(context.Background(), "en", "ja", secret)

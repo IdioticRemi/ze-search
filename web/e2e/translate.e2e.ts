@@ -62,6 +62,7 @@ test("a clear request is translated without asking anyone else", async ({ page, 
     await expect(card(page).getByText(ANSWER)).toBeVisible();
     await expect(card(page).getByText(ANSWER)).toHaveAttribute("lang", "ja");
     await expect(page.getByText("Nothing was sent to your search providers.")).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Results language" })).toHaveCount(0);
     await expect(result(page)).toHaveCount(0);
     await expect(page.getByRole("region", { name: "AI answer" })).toHaveCount(0);
   });
@@ -108,12 +109,16 @@ test("typing a request sends no suggestions, and any tab leads to the translatio
     await setUp(page, stack);
     await page.goto(at("rust", "&type=images"));
     await expect(page.locator("[data-image-id]").first()).toBeVisible();
+    // Opening the box asks for suggestions for the search that is in it.
+    const opened = page.waitForResponse((r) => r.url().includes("/suggest?q=rust"));
+    await box(page).click();
+    await opened;
   });
   const before = await reached(stack);
   await when("I type a request on the Images tab", async () => {
-    await box(page).fill("");
-    const asked = page.waitForResponse((r) => r.url().includes("/suggest?q=translate"));
-    await box(page).pressSequentially("translate where is the nearest bakery to japanese", {
+    await box(page).fill("translate w");
+    const asked = page.waitForResponse((r) => r.url().includes("/suggest?q=translate%20"));
+    await box(page).pressSequentially("here is the nearest bakery to japanese", {
       delay: 15,
     });
     await asked;
