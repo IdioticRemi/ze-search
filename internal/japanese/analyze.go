@@ -19,6 +19,7 @@ type token struct {
 	reading    string // hiragana, or empty when it isn't known
 	pos, sub   string
 	unknown    bool // not in kagome's dictionary
+	sure       bool // reading comes from correct
 }
 
 func (t token) noun() bool { return t.pos == "名詞" || t.pos == "接頭詞" }
@@ -66,7 +67,7 @@ func tokenize(t *tokenizer.Tokenizer, text string) []token {
 //
 // The texts of the result always add up to text.
 func analyze(t *tokenizer.Tokenizer, ix *Index, text string) ([]api.ReadingsWord, error) {
-	a := analysis{ix: ix, tokens: tokenize(t, text), known: map[string][][]string{}}
+	a := analysis{ix: ix, tokens: correct(tokenize(t, text)), known: map[string][][]string{}}
 	for i := 0; i < len(a.tokens); {
 		n, err := a.next(i)
 		if err != nil {
@@ -153,21 +154,16 @@ func (a *analysis) text(from, to int) string {
 // reading returns how a single token is read.
 func (a *analysis) reading(i int) (string, error) {
 	t := a.tokens[i]
-	next := ""
-	if i+1 < len(a.tokens) {
-		next = a.tokens[i+1].text
-	}
 	switch {
 	case !hasKanji(t.text):
 		return "", nil
-	case t.base == "辛い" && a.food(i):
-		return strings.Replace(t.reading, "つら", "から", 1), nil
-	case t.text == "何" && slices.Contains([]string{"です", "でし", "だ", "だっ", "で", "と", "の", "って"}, next):
-		return "なん", nil
-	case t.text == "他" && slices.Contains([]string{"の", "に", "にも"}, next):
-		return "ほか", nil
+	case t.sure:
+		return t.reading, nil
 	// Kagome cuts text around characters that it doesn't know at random.
 	case t.noun() && !t.unknown && (a.strange(i-1) || a.strange(i+1)):
+		return "", nil
+	// Names that it doesn't know become several: 翔平 is 翔 and 平.
+	case a.shortName(i) && (a.shortName(i-1) || a.shortName(i+1)):
 		return "", nil
 	case t.unknown && utf8.RuneCountInString(t.text) == 1:
 		return "", nil
@@ -199,6 +195,10 @@ func (a *analysis) strange(i int) bool {
 	return i >= 0 && i < len(a.tokens) && a.tokens[i].unknown && hasKanji(a.tokens[i].text)
 }
 
+func (a *analysis) shortName(i int) bool {
+	return i >= 0 && i < len(a.tokens) && a.tokens[i].sub == "固有名詞" && utf8.RuneCountInString(a.tokens[i].text) == 1
+}
+
 // bestReading finds the word that reading belongs to, and returns the reading
 // that is usual for it: にほん for にっぽん.
 func bestReading(known [][]string, reading string) string {
@@ -210,13 +210,56 @@ func bestReading(known [][]string, reading string) string {
 	return ""
 }
 
-// food reports whether the text around token i is about eating: 辛い is からい
-// (spicy) there, and つらい (hard to bear) elsewhere. They are written the same
-// and kagome only knows how common each is.
-func (a *analysis) food(i int) bool {
-	for _, t := range a.tokens[max(0, i-4):min(len(a.tokens), i+4)] {
-		if slices.Contains([]string{"食べる", "食う", "食べ物", "料理", "味", "カレー", "ラーメン", "スープ", "ソース", "キムチ", "唐辛子", "わさび", "胡椒", "味噌", "鍋", "麺"}, t.base) {
-			return true
+// correct fixes words that kagome reads wrong and that the words next to them
+// tell apart. It is for a few very common ones only.
+func correct(tokens []token) []token {
+	near := func(i int) token {
+		if i < 0 || i >= len(tokens) {
+			return token{}
+		}
+		return tokens[i]
+	}
+	for i := range tokens {
+		t := &tokens[i]
+		before, next := near(i-1), near(i+1)
+		reading := ""
+		switch {
+		case t.base == "辛い" && food(tokens, i):
+			reading = strings.Replace(t.reading, "つら", "から", 1)
+		case t.text == "何" && slices.Contains([]string{"です", "でし", "だ", "だっ", "で", "でも", "と", "という", "の", "な", "なの", "って"}, next.text):
+			reading = "なん"
+		case t.text == "他" && slices.Contains([]string{"の", "に", "にも"}, next.text):
+			reading = "ほか"
+		case t.text == "十分" && slices.Contains([]string{"前", "後"}, next.text):
+			reading = "じゅっぷん" // ten minutes, and otherwise enough
+		case t.text == "大勢":
+			reading = "おおぜい"
+		case t.text == "後" && slices.Contains([]string{"の", "た", "だ"}, before.text):
+			reading = "あと"
+		case t.base == "降りる" && before.text == "が" && slices.Contains([]string{"雨", "雪"}, near(i-2).text) && t.text == "降り":
+			t.base, reading = "降る", "ふり"
+		}
+		if reading != "" {
+			t.reading, t.sure = reading, true
+		}
+	}
+	return tokens
+}
+
+// food reports whether the sentence around token i is about eating: 辛い is
+// からい (spicy) there, and つらい (hard to bear) elsewhere. They are written the
+// same and kagome only knows how common each is.
+func food(tokens []token, i int) bool {
+	is := func(j int) bool {
+		// 料理の仕事 is about the work.
+		return slices.Contains([]string{"食べる", "食う", "食べ物", "料理", "味", "カレー", "ラーメン", "スープ", "ソース", "キムチ", "唐辛子", "わさび", "胡椒", "味噌", "鍋", "麺", "甘い"}, tokens[j].base) &&
+			(j+1 == len(tokens) || tokens[j+1].text != "の")
+	}
+	for _, step := range []int{-1, 1} {
+		for j := i + step; j >= 0 && j < len(tokens) && j >= i-4 && j <= i+3 && !strings.ContainsAny(tokens[j].text, "。！？!?\n"); j += step {
+			if is(j) {
+				return true
+			}
 		}
 	}
 	return false
@@ -303,6 +346,11 @@ func (a *analysis) number(i int) (int, error) {
 			continue
 		}
 		reading := known[0][0]
+		if regular, sure := a.regular(digits, end, stop, days); sure {
+			reading = regular
+		} else if best := bestReading(known, regular); best != "" {
+			reading = best
+		}
 		if counted == "日" && kanjiNumber(digits) == "一" {
 			// The first of the month, or else a day long.
 			reading = "いちにち"
@@ -349,6 +397,41 @@ func (a *analysis) number(i int) (int, error) {
 	}
 	a.add(counter.base, ruby(counter.text, count)...)
 	return end - i + 1, nil
+}
+
+// regular reads a number and what it counts by the rules. That is how words
+// like 八頭 (eight animals, or a radical) are told apart. It is sure when the
+// rules have no exceptions: 一人 is ひとり and not いちにん.
+func (a *analysis) regular(digits string, end, stop int, days bool) (reading string, sure bool) {
+	number := []rune(kanjiNumber(digits))
+	if len(number) == 0 {
+		return "", false
+	}
+	last, counter := string(number[len(number)-1]), a.tokens[end]
+	count, before := "", ""
+	switch {
+	case days:
+		count = "にち"
+	case counter.text == "月":
+		before, count, sure = map[string]string{"四": "し", "七": "しち", "九": "く"}[last], "がつ", true
+	default:
+		var known bool
+		before, count, known = countSound(last, counter.text, counter.reading)
+		sure = known && stop == end+1 && (counter.text == "位" || slices.Contains(slices.Concat(countersK, countersS, countersB, countersP), counter.text)) &&
+			string(number) != "二十" // 二十歳 is はたち
+	}
+	for i, r := range number {
+		if i == len(number)-1 && before != "" {
+			reading += before
+			break
+		}
+		reading += map[rune]string{'一': "いち", '二': "に", '三': "さん", '四': "よん", '五': "ご", '六': "ろく", '七': "なな", '八': "はち", '九': "きゅう", '十': "じゅう"}[r]
+	}
+	reading += count
+	for _, t := range a.tokens[end+1 : stop] {
+		reading += t.reading
+	}
+	return reading, sure
 }
 
 // numbered looks up a number with what it counts, also when the number is in

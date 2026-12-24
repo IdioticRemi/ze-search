@@ -216,7 +216,7 @@ export interface ReadingsRequest {
  */
 export interface ReadingsAnswer {
   /**
-   * Available is false, without Words, when the dictionary for this isn't
+   * Available is false, without Words, when a dictionary for this isn't
    * installed.
    */
   available: boolean;

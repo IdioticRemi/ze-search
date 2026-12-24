@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,7 +29,7 @@ const (
 
 	// SampleReadingsSHA256 is for testdata/ipadic-sample.dict, a small part of
 	// that dictionary for tests and the offline dev stack.
-	SampleReadingsSHA256 = "475bb15c516ce0ef84fb4af11c937c6ac29a241feb3541a7a499a9cd16d3c941"
+	SampleReadingsSHA256 = "edba1d13053d8d4f616a7cb3835c992236745ba821976eef2c3ddc1ce44b0fb0"
 
 	// maxReadingsUnpacked bounds what the file unpacks to (41 MB).
 	maxReadingsUnpacked = 256 << 20
@@ -112,7 +112,7 @@ func (r *readings) drop() {
 }
 
 // Readings cuts a text into words with the readings of their kanji. Available
-// is false when the feature is off or its dictionary isn't there yet. Nothing
+// is false when the feature is off or a dictionary isn't there yet. Nothing
 // is contacted, and the text is never logged.
 func (s *Service) Readings(ctx context.Context, text string) (api.ReadingsAnswer, error) {
 	none := api.ReadingsAnswer{Words: []api.ReadingsWord{}}
@@ -127,17 +127,24 @@ func (s *Service) Readings(ctx context.Context, text string) (api.ReadingsAnswer
 		}
 		return none, ErrBusy
 	}
+	if err := ctx.Err(); err != nil { // both were possible
+		return none, err
+	}
+	// Without the other dictionary, 一人 would be いちにん.
+	index, release, err := s.acquire()
+	if index == nil {
+		return none, err
+	}
+	release()
 	t, err := s.readings.get(s.loadReadings)
 	if t == nil {
 		return none, err
 	}
-	index, release, err := s.acquire()
-	if err != nil {
+	index, release, err = s.acquire()
+	if index == nil {
 		return none, err
 	}
-	if index != nil {
-		defer release()
-	}
+	defer release()
 	words, err := analyze(t, index, text)
 	if err != nil {
 		return none, err
@@ -158,10 +165,10 @@ func (s *Service) hasReadings() bool {
 
 // removeReadings deletes all files for readings but the one to keep.
 func (s *Service) removeReadings(keep string) error {
-	files, err := filepath.Glob(s.path("japanese-readings-*"))
+	files, err := os.ReadDir(s.o.Dir)
 	for _, f := range files {
-		if filepath.Base(f) != keep {
-			err = errors.Join(err, removeFile(f))
+		if strings.HasPrefix(f.Name(), "japanese-readings-") && f.Name() != keep {
+			err = errors.Join(err, removeFile(s.path(f.Name())))
 		}
 	}
 	return err

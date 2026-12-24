@@ -1,10 +1,10 @@
 import { Popover } from "@base-ui/react/popover";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { ReadingsWord, RubyText } from "../gen/api";
 import { toggleReadings, useReadings } from "../lib/device";
-import { japaneseQuery, readingsQuery } from "../lib/japanese";
+import { japaneseQuery, mayHaveReadings, readingsQuery } from "../lib/japanese";
 import { JapaneseEntries } from "./japanese-card";
 
 // Browsers differ in whether they copy readings, and put them on lines of their
@@ -21,6 +21,10 @@ document.addEventListener("copy", (e) => {
   root.classList.add("copy-without-readings");
   e.clipboardData.setData("text/plain", selection.toString());
   root.classList.remove("copy-without-readings");
+  const rich = document.createElement("div");
+  rich.append(selection.getRangeAt(0).cloneContents());
+  rich.querySelectorAll("rt").forEach((rt) => rt.remove());
+  e.clipboardData.setData("text/html", rich.innerHTML);
   e.preventDefault();
 });
 
@@ -61,21 +65,34 @@ export function ReadingsSwitch() {
  * Japanese text, with readings while they are switched on. Each word then opens
  * its other readings and meanings. Show a ReadingsSwitch near it.
  */
-export function JapaneseText({ text, className = "" }: { text: string; className?: string }) {
-  const readings = useReadings();
-  const on = readings !== "off";
-  const { data, isError, isFetching, refetch } = useQuery(readingsQuery(text, on));
-  const words = on && data?.available ? data.words : null;
+export function JapaneseText(props: { text: string; className?: string }) {
+  // Two components, so switching readings off also ends a request for them.
+  return useReadings() !== "off" && mayHaveReadings(props.text) ? (
+    <TextWithReadings {...props} />
+  ) : (
+    <Plain {...props}>{props.text}</Plain>
+  );
+}
+
+function Plain({ className = "", children }: { className?: string; children: ReactNode }) {
+  return (
+    <p
+      lang="ja"
+      data-readings={useReadings()}
+      className={`ja-readings [overflow-wrap:anywhere] whitespace-pre-wrap ${className}`}
+    >
+      {children}
+    </p>
+  );
+}
+
+function TextWithReadings({ text, className }: { text: string; className?: string }) {
+  const { data, isError, isFetching, refetch } = useQuery(readingsQuery(text));
+  const words = data?.available ? data.words : null;
   return (
     <>
-      <p
-        lang="ja"
-        data-readings={readings}
-        className={`ja-readings [overflow-wrap:anywhere] whitespace-pre-wrap ${className}`}
-      >
-        {words ? <Words key={text} words={words} /> : text}
-      </p>
-      {on && !words && (isError || data) && (
+      <Plain className={className}>{words ? <Words key={text} words={words} /> : text}</Plain>
+      {!words && (isError || data) && (
         <p className="text-sm text-muted">
           {isError
             ? "The readings couldn't be loaded. "

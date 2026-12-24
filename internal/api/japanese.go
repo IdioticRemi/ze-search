@@ -80,7 +80,7 @@ type ReadingsRequest struct {
 
 // ReadingsAnswer has the whole text, cut into words.
 type ReadingsAnswer struct {
-	// Available is false, without Words, when the dictionary for this isn't
+	// Available is false, without Words, when a dictionary for this isn't
 	// installed.
 	Available bool           `json:"available"`
 	Words     []ReadingsWord `json:"words"`

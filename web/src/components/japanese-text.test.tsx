@@ -61,6 +61,16 @@ test("nothing is analysed while readings are off, or without kanji", async () =>
   expect(ask).toHaveBeenCalledTimes(1);
 });
 
+test("switching readings off ends a request for them", async () => {
+  ask.mockReturnValue(new Promise(() => {}));
+  setReadings("above");
+  await render("駅は近く");
+  const signal = ask.mock.lastCall![1]!;
+  expect(signal.aborted).toBe(false);
+  await act(async () => button("Readings").click());
+  expect(signal.aborted).toBe(true);
+});
+
 test("the switch brings readings back where they were", async () => {
   ask.mockResolvedValue(words);
   setReadings("below");

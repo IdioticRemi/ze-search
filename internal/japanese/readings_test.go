@@ -117,9 +117,13 @@ func TestRubyGoesOverTheKanjiOnly(t *testing.T) {
 		{"時々", "ときどき", "{時々|ときどき}"},
 		{"三ヶ月", "さんかげつ", "{三ヶ月|さんかげつ}"},
 		{"1人", "ひとり", "{1人|ひとり}"},
-		// Not one certain way to divide these.
+		// More than one way to divide these.
+		{"飼い犬", "かいいぬ", "{飼|か}い{犬|いぬ}"},
+		{"好き嫌い", "すききらい", "{好|す}き{嫌|きら}い"},
+		{"物の怪", "もののけ", "{物|もの}の{怪|け}"},
+		{"命の恩人", "いのちのおんじん", "{命|いのち}の{恩人|おんじん}"},
+		// None.
 		{"大人", "おとな", "{大人|おとな}"},
-		{"母は歯", "はははは", "{母は歯|はははは}"},
 		{"お間違い", "おかしい", "お{間違|かし}い"},
 		{"百舌鳥", "もず", "{百舌鳥|もず}"},
 		{"取り消し", "とけし", "{取り消|とけ}し"},
@@ -212,6 +216,28 @@ func TestReadingsAreInMemoryWhileInUseOnly(t *testing.T) {
 	}
 }
 
+// Without the words, readings like いちにん for 一人 would come back.
+func TestReadingsNeedBothDictionaries(t *testing.T) {
+	e := newEnv(t)
+	var release []byte
+	e.up.set(func() {
+		release = e.up.responses[ReleaseURL]
+		delete(e.up.responses, ReleaseURL)
+	})
+	e.enable(true)
+	if s := e.Status(); s.Installed || !s.Readings {
+		t.Fatalf("status = %+v", s)
+	}
+	if e.reads("一人").Available || e.readings.loaded() {
+		t.Error("answered without the words, or loaded for nothing")
+	}
+	e.up.set(func() { e.up.responses[ReleaseURL] = release })
+	e.enable(true)
+	if got := marked(e.reads("一人").Words); got != "{一人|ひとり}" {
+		t.Errorf("got %s", got)
+	}
+}
+
 func TestReadingsRunFewAtOnce(t *testing.T) {
 	e := newEnv(t)
 	e.enable(true)
@@ -227,6 +253,11 @@ func TestReadingsRunFewAtOnce(t *testing.T) {
 		t.Error("ran beside the others")
 	}
 	<-e.readings.slots
+	for range 20 { // with a free slot too
+		if _, err := e.Readings(ctx, "猫"); !errors.Is(err, context.Canceled) || e.readings.loaded() {
+			t.Fatalf("err = %v", err)
+		}
+	}
 	if !e.reads("猫").Available {
 		t.Error("the next one doesn't run")
 	}

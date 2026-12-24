@@ -48,17 +48,17 @@ const KANJI = /[\p{Script=Han}〆]/u;
 const MAX_READINGS = 4000;
 
 export const hasKanji = (text: string) => KANJI.test(text);
+export const mayHaveReadings = (text: string) => hasKanji(text) && text.length <= MAX_READINGS;
 
 /**
  * How the kanji in a text are read. Only ask while readings are shown: the
  * server loads a dictionary for this. Kept in memory only, and not at all when
  * the server has no such dictionary (yet).
  */
-export const readingsQuery = (text: string, shown: boolean) =>
+export const readingsQuery = (text: string) =>
   queryOptions({
     queryKey: ["japanese", "readings", text],
     queryFn: ({ signal }) => getReadings(text, signal),
-    enabled: shown && hasKanji(text) && text.length <= MAX_READINGS,
     staleTime: (query) => (query.state.data?.available ? Infinity : 0),
     gcTime: 10 * 60_000,
     retry: false,

@@ -1,9 +1,11 @@
 package japanese
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/IdioticRemi/ze-search/internal/api"
 )
@@ -19,9 +21,8 @@ func hasKanji(s string) bool {
 }
 
 // ruby puts the reading of a word over its kanji only: 食べる read たべる is た
-// over 食, and べる. When there is no way or more than one way to divide the
-// reading, it goes over everything from the first to the last kanji instead of
-// a guess: 大人 has おとな as a whole.
+// over 食, and べる. When there is no way to divide the reading, it goes over
+// everything from the first to the last kanji: 大人 has おとな as a whole.
 //
 // The texts of the result always add up to word.
 func ruby(word, reading string) []api.RubyText {
@@ -40,12 +41,12 @@ func ruby(word, reading string) []api.RubyText {
 		}
 	}
 	read := []rune(hiragana(reading))
-	if ways := divide(runs, kanji, read, 2); len(ways) == 1 {
+	if way := likeliest(runs, kanji, divide(runs, kanji, read, 8)); way != nil {
 		out := make([]api.RubyText, len(runs))
 		for i, run := range runs {
 			out[i] = api.RubyText{Text: run}
 			if kanji[i] {
-				out[i].Reading = ways[0][i]
+				out[i].Reading = way[i]
 			}
 		}
 		return out
@@ -73,6 +74,27 @@ func ruby(word, reading string) []api.RubyText {
 		out = append(out, api.RubyText{Text: after})
 	}
 	return out
+}
+
+// likeliest picks one of the ways to divide a reading. One word in a thousand
+// has several: 飼い犬 is か and いぬ, or かい and ぬ. A kanji has two kana most of
+// the time. If that doesn't tell, the first い is the one that is written out,
+// but の belongs to the word before: 物の怪 is もの and け.
+func likeliest(runs []string, kanji []bool, ways [][]string) []string {
+	var best []string
+	least := math.Inf(1)
+	for _, way := range ways {
+		cost := 0.0
+		for i, run := range runs {
+			if kanji[i] {
+				cost += math.Abs(float64(utf8.RuneCountInString(way[i]))/float64(utf8.RuneCountInString(run)) - 2)
+			}
+		}
+		if cost < least || cost == least && slices.Contains(runs, "の") {
+			best, least = way, cost
+		}
+	}
+	return best
 }
 
 // divide lists the ways, up to limit, to spread a reading over the runs of a

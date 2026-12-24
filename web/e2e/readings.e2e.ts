@@ -18,6 +18,14 @@ async function setUp(page: Page, stack: Stack) {
   });
 }
 
+async function translations(stack: Stack) {
+  const counts = (await (await fetch(`${stack.stub}/stub/requests`)).json()) as Record<
+    string,
+    number
+  >;
+  return counts["/deeplx"];
+}
+
 /** Readings asked from the server, from now on. */
 function analyses(page: Page) {
   const asked: string[] = [];
@@ -58,11 +66,13 @@ test("readings show above or below the kanji of a translation", async ({ page, s
     await expect(page.locator("rt")).toHaveCount(0);
     expect(asked).toEqual([]);
   });
+  const translated = await translations(stack);
   await when("I switch them on", () => toggle(page).click());
   await then("they are over the kanji only, and no line moves", async () => {
     await expect(answer(page).locator("rt")).toHaveText(["いちばん", "ちか", "や"]);
     await expect(answer(page).locator("ruby").nth(1)).toHaveText("近ちか");
     expect(await height(page)).toBe(off);
+    expect(await translations(stack)).toBe(translated);
     const [rt, base] = await answer(page).evaluate((p) => {
       const rt = p.querySelector("rt")!;
       const range = document.createRange();
@@ -114,16 +124,12 @@ test("readings show above or below the kanji of a translation", async ({ page, s
     });
     expect(below).toBe(true);
   });
+  const again = await translations(stack);
   await when("I switch them off", () => toggle(page).click());
-  await then("only the text is left, and the service was asked once per visit", async () => {
+  await then("only the text is left, without translating again", async () => {
     await expect(page.locator("rt")).toHaveCount(0);
     expect(await height(page)).toBe(off);
-    const counts = (await (await fetch(`${stack.stub}/stub/requests`)).json()) as Record<
-      string,
-      number
-    >;
-    // The test of the service's address isn't used here: one per page load.
-    expect(counts["/deeplx"]).toBeLessThanOrEqual(2);
+    expect(await translations(stack)).toBe(again);
   });
 });
 
