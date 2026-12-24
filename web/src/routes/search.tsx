@@ -481,15 +481,14 @@ function AuthenticatedSearchPage({
   const definitionQ = useQuery({ ...definitionQuery(defineWord ?? ""), enabled: !!defineWord });
   // Off by default. The forecast is only requested for a weather query, with a home area.
   const weather = prefsQ.data?.weather ? (local?.weather ?? null) : null;
-  const weatherQ = useQuery({
-    ...weatherForecastQuery(q),
-    enabled: !!weather && !!prefsQ.data?.homeArea,
-  });
+  const weatherHome = !!weather && !!prefsQ.data?.homeArea;
+  const weatherQ = useQuery({ ...weatherForecastQuery(q), enabled: weatherHome });
   const weatherCode = weatherQ.error instanceof ApiError ? weatherQ.error.code : undefined;
   const weatherShown =
-    weather && weatherQ.data && !weatherQ.isError ? weatherView(weatherQ.data, weather) : null;
-  const weatherAnswers =
-    weatherShown !== null || (!!weather && !!prefsQ.data?.homeArea && weatherQ.isPending);
+    weatherHome && weatherQ.data && !weatherQ.isError ? weatherView(weatherQ.data, weather) : null;
+  // A retry keeps the line that offered it, so that nothing moves and focus stays.
+  const weatherLoading = weatherHome && weatherQ.isPending && weatherQ.errorUpdateCount === 0;
+  const weatherAnswers = weatherShown !== null || weatherLoading;
   // The server decides whether q asks for a Japanese word.
   const japaneseQ = useQuery({
     ...japaneseQuery(q),
@@ -1113,7 +1112,7 @@ function AuthenticatedSearchPage({
                   {/* Turned off on another device: no card, like here. */}
                   {weather && local && weatherCode !== "weather_disabled" && (
                     <div className="mb-6">
-                      {!prefsQ.data?.homeArea || weatherCode === "home_area_required" ? (
+                      {!weatherHome || weatherCode === "home_area_required" ? (
                         <WeatherNote reason="home" />
                       ) : weatherShown && weatherQ.data ? (
                         <WeatherCard
@@ -1123,10 +1122,14 @@ function AuthenticatedSearchPage({
                           locale={local.ctx.locale}
                           deviceZone={local.ctx.timeZone}
                         />
-                      ) : weatherQ.isPending ? (
+                      ) : weatherLoading ? (
                         <WeatherSkeleton />
                       ) : (
-                        <WeatherNote reason="unavailable" onRetry={() => void weatherQ.refetch()} />
+                        <WeatherNote
+                          reason="unavailable"
+                          retrying={weatherQ.isFetching}
+                          onRetry={() => void weatherQ.refetch()}
+                        />
                       )}
                     </div>
                   )}

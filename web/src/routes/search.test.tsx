@@ -929,8 +929,17 @@ test("a failed forecast is one line, and Try again or the next search asks again
   const again = [...container.querySelectorAll("button")].find(
     (b) => b.textContent === "Try again",
   );
+  let arrive!: (w: Weather) => void;
+  vi.mocked(getWeather).mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
+  again!.focus();
   await act(async () => again!.click());
   expect(getWeather).toHaveBeenCalledTimes(2);
+  // The line stays while it tries, so nothing jumps and the focus isn't lost.
+  expect(weatherCard()).toBeNull();
+  expect(document.activeElement?.textContent).toBe("Trying…");
+  await act(async () =>
+    arrive(sampleWeather(new Date("2026-11-16T23:00Z"), new Date("2026-11-17T12:00Z"))),
+  );
   expect(weatherCard()?.textContent).toContain("Ghent");
 
   mocks.params = { q: "weather today" }; // in the same page, without a reload

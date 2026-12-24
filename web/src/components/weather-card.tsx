@@ -193,13 +193,15 @@ export function WeatherCard({
 /** One line instead of a forecast. */
 export function WeatherNote({
   reason,
+  retrying = false,
   onRetry,
 }: {
   reason: "home" | "unavailable";
+  retrying?: boolean;
   onRetry?: () => void;
 }) {
   return (
-    <p className="text-sm text-muted">
+    <p role="status" className="text-sm text-muted">
       {reason === "home" ? (
         <>
           Set a{" "}
@@ -214,10 +216,10 @@ export function WeatherNote({
           {onRetry && (
             <button
               type="button"
-              onClick={onRetry}
+              onClick={retrying ? undefined : onRetry}
               className="text-link hover:underline pointer-coarse:min-h-11"
             >
-              Try again
+              {retrying ? "Trying…" : "Try again"}
             </button>
           )}
         </>
