@@ -168,6 +168,7 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "POST /api/peek", class: routeProfile},
 		{pattern: "GET /api/verticals", class: routeProfile},
 		{pattern: "GET /api/rates", class: routeProfile},
+		{pattern: "GET /api/weather", class: routeProfile},
 		{pattern: "POST /api/define", class: routeProfile},
 		{pattern: "POST /api/japanese", class: routeProfile},
 		{pattern: "GET /api/tiles/{z}/{x}/{y}", path: "/api/tiles/0/0/0", class: routeProfile},

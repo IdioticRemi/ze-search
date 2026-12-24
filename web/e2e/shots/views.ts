@@ -17,6 +17,7 @@ export type ViewGroup =
   | "none-shortcuts"
   | "none-japanese"
   | "none-frontends"
+  | "none-weather"
   | "key"
   | "setup";
 
@@ -96,6 +97,13 @@ export const VIEW_DEFS = [
   { name: "japanese", group: "none-japanese", core: false },
   { name: "japanese-phrase", group: "none-japanese", core: false },
   { name: "settings-japanese", group: "none-japanese", core: false },
+
+  // Weather for the home area, with a made-up forecast.
+  { name: "weather", group: "none-weather", core: false },
+  { name: "weather-tomorrow", group: "none-weather", core: false },
+  { name: "weather-failed", group: "none-weather", core: false },
+  { name: "weather-no-home", group: "none-weather", core: false },
+  { name: "settings-weather", group: "none-weather", core: false },
 
   // Private profile / key mode views.
   { name: "sign-in", group: "key", core: false },

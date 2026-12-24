@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, paste, test, type Stack } from "../fixtures.ts";
 import { root } from "../paths.ts";
+import { sampleWeather } from "../../src/lib/weather-sample.ts";
 import {
   ALL_THEMES,
   ALL_WIDTHS,
@@ -46,6 +47,7 @@ const noneAlertsViews = viewsInGroup(selectedViews, "none-alerts");
 const noneShortcutsViews = viewsInGroup(selectedViews, "none-shortcuts");
 const noneJapaneseViews = viewsInGroup(selectedViews, "none-japanese");
 const noneFrontendsViews = viewsInGroup(selectedViews, "none-frontends");
+const noneWeatherViews = viewsInGroup(selectedViews, "none-weather");
 const keyViews = viewsInGroup(selectedViews, "key");
 const setupViews = viewsInGroup(selectedViews, "setup");
 
@@ -452,6 +454,57 @@ test.describe("shots: Japanese dictionary", () => {
             await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
             if (on.ok()) {
               await expect(page.getByRole("region", { name: "Japanese dictionary" })).toBeVisible();
+            }
+          }
+          await capture(page, outDir, view, theme, vp.name);
+        }
+      }
+    }
+  });
+});
+
+test.describe("shots: weather", () => {
+  test.skip(noneWeatherViews.length === 0, "no weather views selected");
+
+  test("capture weather views", async ({ page }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    await page.goto("/");
+    const ghent = { label: "Ghent", lat: 51.05, lon: 3.72, countryCode: "be" };
+    const stored = (await (await page.request.get("/api/prefs")).json()) as object;
+    // A base binary from before the feature rejects the setting and has no card.
+    const save = (homeArea: typeof ghent | null) =>
+      page.request.put("/api/prefs", { data: { ...stored, weather: true, homeArea } });
+    let failing = false;
+    await page.route("**/api/weather", (route) =>
+      failing
+        ? route.fulfill({
+            status: 503,
+            json: { error: "unavailable", code: "weather_unavailable" },
+          })
+        : route.fulfill({ json: sampleWeather(new Date("2026-01-14T23:00:00Z"), FIXED_TIME) }),
+    );
+
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        for (const view of noneWeatherViews) {
+          const on = (await save(view === "weather-no-home" ? null : ghent)).ok();
+          failing = view === "weather-failed";
+          if (view === "settings-weather") {
+            await openSettingsSection(page, "search");
+            await page.getByText("Peek at results").scrollIntoViewIfNeeded();
+          } else {
+            const q = view === "weather-tomorrow" ? "weather tomorrow" : "weather";
+            await page.goto(`/search?q=${encodeURIComponent(q)}`);
+            await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
+            if (on && !failing && view !== "weather-no-home") {
+              await expect(page.getByRole("region", { name: "Weather" })).toContainText("Ghent");
+            } else if (on) {
+              await expect(
+                page.getByText(/weather is unavailable|to see its weather/),
+              ).toBeVisible();
             }
           }
           await capture(page, outDir, view, theme, vp.name);

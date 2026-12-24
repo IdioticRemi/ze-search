@@ -183,6 +183,9 @@ func stubHandler(root string) http.Handler {
 	mux.Handle("/v1/", aiStub())
 	pages := &pageLog{}
 	mux.HandleFunc("GET /stub/pages", pages.serve)
+	weather := &weatherStub{root: root}
+	mux.HandleFunc("GET /stub/weather", weather.serveQueries)
+	mux.HandleFunc("GET /fetch/api.open-meteo.com/v1/forecast", weather.serveForecast)
 	mux.Handle("GET /fetch/{host}/{path...}", pages.record(peekPages(root, fetchStub(root))))
 	return mux
 }

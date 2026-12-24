@@ -555,6 +555,12 @@ function SearchSection() {
         onChange={(v) => update({ currencyRates: v })}
       />
       <Switch
+        label="Weather for your home area"
+        description="Your server sends your home area, rounded to about 10 km, to Open-Meteo when you ask for the weather. Your search terms are not sent to Open-Meteo."
+        checked={prefs.weather}
+        onChange={(v) => update({ weather: v })}
+      />
+      <Switch
         label="Peek at results"
         description="Adds a button (and the p key) that shows a Web or News result's text without opening the site. Only when you press it, your server downloads that page. The site sees your server's IP address, not your cookies or browser."
         checked={prefs.peek}

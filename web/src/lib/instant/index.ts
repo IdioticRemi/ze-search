@@ -4,6 +4,7 @@ import { dates } from "./dates";
 import { defineQuery } from "./define";
 import { times } from "./time";
 import { convertUnits } from "./units";
+import { weatherQuery, type WeatherWhen } from "./weather";
 
 /**
  * Instant answers, computed in the browser as pure synchronous functions so
@@ -74,6 +75,12 @@ export function definitionCandidate(q: string): string | null {
   if (q.length > MAX_LENGTH) return null;
   const s = normalize(q);
   return s && !s.startsWith("!") ? defineQuery(s) : null;
+}
+
+/** The day whose weather a query asks for, or null. It needs the server too. */
+export function weatherCandidate(q: string): WeatherWhen | null {
+  if (q.length > MAX_LENGTH) return null;
+  return weatherQuery(normalize(q));
 }
 
 /** The device's clock, zone and language. The one place that reads them. */

@@ -22,10 +22,12 @@ import {
   getPrefs,
   getDefinition,
   getRates,
+  getWeather,
   putDomainTags,
 } from "../lib/api";
 import type { SearchLanguage } from "../lib/languages";
-import type { SearchResponse } from "../gen/api";
+import type { SearchResponse, Weather } from "../gen/api";
+import { sampleWeather } from "../lib/weather-sample";
 import {
   imageSearchQuery,
   videoSearchQuery,
@@ -130,6 +132,7 @@ vi.mock("../lib/api", async (importOriginal) => {
       Promise.reject(new actual.ApiError(502, "upstream_unavailable", "down")),
     ),
     getDefinition: vi.fn(() => Promise.resolve({ groups: [] })),
+    getWeather: vi.fn(() => new Promise(() => {})),
     listDomainTags: vi.fn(() => Promise.resolve([])),
     listTagLists: vi.fn(() =>
       Promise.resolve([
@@ -197,6 +200,9 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(() => new Promise(() => {}));
   vi.mocked(getRates)
+    .mockReset()
+    .mockReturnValue(new Promise(() => {}));
+  vi.mocked(getWeather)
     .mockReset()
     .mockReturnValue(new Promise(() => {}));
   vi.mocked(checkPaywalls).mockReset().mockResolvedValue({ restricted: [] });
@@ -879,6 +885,92 @@ test.each([
   qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
   await render();
   expect(getDefinition).not.toHaveBeenCalled();
+});
+
+const weatherCard = () => container.querySelector('[aria-label="Weather"]');
+const weatherOn = {
+  ...DEFAULT_PREFS,
+  weather: true,
+  homeArea: { label: "Ghent", lat: 51.05, lon: 3.72, countryCode: "be" },
+};
+
+test("the weather holds its place above the results, then shows the asked day", async () => {
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, weatherOn);
+  mocks.params = { q: "weather tomorrow" };
+  let arrive!: (w: Weather) => void;
+  vi.mocked(getWeather).mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
+  await render();
+  expect(weatherCard()?.getAttribute("aria-busy")).toBe("true");
+  expect(fetchSearch).toHaveBeenCalledOnce(); // results don't wait for it
+  await act(async () =>
+    arrive(sampleWeather(new Date("2026-11-16T23:00Z"), new Date("2026-11-17T12:00Z"))),
+  );
+  expect(weatherCard()?.textContent).toContain("Tomorrow, Wednesday, November 18");
+  const main = container.querySelector("main")!;
+  expect(
+    weatherCard()!.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+test("a failed forecast is one line, and Try again or the next search asks again", async () => {
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, weatherOn);
+  mocks.params = { q: "weather" };
+  vi.mocked(getWeather).mockRejectedValueOnce(new ApiError(503, "weather_unavailable", "down"));
+  await render();
+  expect(weatherCard()).toBeNull();
+  expect(container.textContent).toContain("The weather is unavailable right now.");
+  expect(getWeather).toHaveBeenCalledOnce();
+
+  vi.mocked(getWeather).mockResolvedValue(
+    sampleWeather(new Date("2026-11-16T23:00Z"), new Date("2026-11-17T12:00Z")),
+  );
+  const again = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Try again",
+  );
+  let arrive!: (w: Weather) => void;
+  vi.mocked(getWeather).mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
+  again!.focus();
+  await act(async () => again!.click());
+  expect(getWeather).toHaveBeenCalledTimes(2);
+  // The line stays while it tries, so nothing jumps and the focus isn't lost.
+  expect(weatherCard()).toBeNull();
+  expect(document.activeElement?.textContent).toBe("Trying…");
+  await act(async () =>
+    arrive(sampleWeather(new Date("2026-11-16T23:00Z"), new Date("2026-11-17T12:00Z"))),
+  );
+  expect(weatherCard()?.textContent).toContain("Ghent");
+
+  mocks.params = { q: "weather today" }; // in the same page, without a reload
+  await render();
+  expect(getWeather).toHaveBeenCalledTimes(3);
+  expect(weatherCard()?.textContent).toContain("Ghent");
+});
+
+test("without a home area the weather is a link to that setting", async () => {
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, { ...weatherOn, homeArea: undefined });
+  mocks.params = { q: "weather" };
+  await render();
+  const link = [...container.querySelectorAll("a")].find((a) => a.textContent === "home area");
+  expect(link?.getAttribute("href")).toBe("/settings?#search");
+  expect(getWeather).not.toHaveBeenCalled();
+});
+
+test.each([
+  [{ q: "weather" }, false],
+  [{ q: "weather paris" }, true],
+  [{ q: "define weather" }, true],
+  [{ q: "weather", page: "2" }, true],
+  [{ q: "weather", type: "images" as const }, true],
+])("%j with the weather on=%s never requests a forecast", async (params, weather) => {
+  qc.setQueryData(aiConfigQuery.queryKey, { ...config, enabled: false });
+  qc.setQueryData(prefsQuery.queryKey, { ...weatherOn, weather });
+  mocks.params = params;
+  await render();
+  expect(getWeather).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain("weather is unavailable");
 });
 
 test("an instant answer is in the first paint, above the skeletons and the AI panel", async () => {

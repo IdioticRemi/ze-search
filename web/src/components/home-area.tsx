@@ -65,9 +65,9 @@ export function HomeAreaSetting({
             Home area
           </label>
           <p id="home-area-help" className="mt-1 text-sm text-muted">
-            Used for “near me” searches and to show distances. Saved on your server. Its name is
-            sent to your SearXNG as part of “near me” searches; the coordinates are not sent
-            anywhere.
+            Used for “near me” searches, to show distances and for the weather. Saved on your
+            server. Its name is sent to your SearXNG as part of “near me” searches; the coordinates
+            are only sent, rounded, to Open-Meteo if you turn on the weather.
           </p>
           {home && (
             <div className="mt-2 flex items-center justify-between gap-2 text-sm">
