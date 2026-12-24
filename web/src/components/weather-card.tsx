@@ -161,7 +161,7 @@ export function WeatherCard({
           })}
         </ol>
       </div>
-      <p className="mt-2 text-sm text-fg-soft tabular-nums">
+      <p className="mt-2 text-sm break-words text-fg-soft tabular-nums">
         {day.sunrise && day.sunset ? (
           <>
             Sunrise {time(day.sunrise)}

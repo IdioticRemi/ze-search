@@ -109,28 +109,33 @@ test("a missing home area or forecast is one line above the results", async ({ p
   });
 });
 
-test("the weather card fits a small phone", async ({ page }) => {
-  await given("a small phone with the weather on", async () => {
-    await page.setViewportSize({ width: 320, height: 640 });
-    await setHome(page, {
-      label: "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch",
-      lat: 53.22,
-      lon: -4.2,
+test.describe("away from home", () => {
+  // Another time zone than the home area's, which adds its name to the sun times.
+  test.use({ timezoneId: "America/New_York" });
+
+  test("the weather card fits a small phone", async ({ page }) => {
+    await given("a small phone with the weather on", async () => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await setHome(page, {
+        label: "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch",
+        lat: 53.22,
+        lon: -4.2,
+      });
+      await turnOn(page);
     });
-    await turnOn(page);
-  });
-  await when("I search for the weather", async () => {
-    await page.goto("/search?q=weather");
-    await expect(card(page)).toContainText("Partly cloudy");
-  });
-  await then("only the hours scroll sideways, from the keyboard too", async () => {
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    );
-    expect(overflow).toBeLessThanOrEqual(0);
-    const hours = card(page).getByRole("region", { name: "Next 12 hours" });
-    await hours.focus();
-    await page.keyboard.press("ArrowRight");
-    await expect.poll(() => hours.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await when("I search for the weather", async () => {
+      await page.goto("/search?q=weather");
+      await expect(card(page)).toContainText("Partly cloudy");
+    });
+    await then("only the hours scroll sideways, from the keyboard too", async () => {
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+      const hours = card(page).getByRole("region", { name: "Next 12 hours" });
+      await hours.focus();
+      await page.keyboard.press("ArrowRight");
+      await expect.poll(() => hours.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    });
   });
 });
