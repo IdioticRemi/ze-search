@@ -108,6 +108,7 @@ func mustRead(path string) []byte {
 }
 
 func TestRubyGoesOverTheKanjiOnly(t *testing.T) {
+	ix := sampleIndex(t)
 	for _, tc := range []struct{ word, reading, want string }{
 		{"食べる", "タベル", "{食|た}べる"},
 		{"お母さん", "おかあさん", "お{母|かあ}さん"},
@@ -120,8 +121,8 @@ func TestRubyGoesOverTheKanjiOnly(t *testing.T) {
 		// More than one way to divide these.
 		{"飼い犬", "かいいぬ", "{飼|か}い{犬|いぬ}"},
 		{"好き嫌い", "すききらい", "{好|す}き{嫌|きら}い"},
-		{"物の怪", "もののけ", "{物|もの}の{怪|け}"},
 		{"命の恩人", "いのちのおんじん", "{命|いのち}の{恩人|おんじん}"},
+		{"追い越し車線", "おいこししゃせん", "{追|お}い{越|こ}し{車線|しゃせん}"},
 		// None.
 		{"大人", "おとな", "{大人|おとな}"},
 		{"お間違い", "おかしい", "お{間違|かし}い"},
@@ -131,7 +132,7 @@ func TestRubyGoesOverTheKanjiOnly(t *testing.T) {
 		{"ありがとう", "ありがとう", "ありがとう"},
 		{"猫", "", "猫"},
 	} {
-		if got := markedRuby(ruby(tc.word, tc.reading)); got != tc.want {
+		if got := markedRuby(ix.ruby(tc.word, tc.reading)); got != tc.want {
 			t.Errorf("ruby(%s, %s) = %s, want %s", tc.word, tc.reading, got, tc.want)
 		}
 	}

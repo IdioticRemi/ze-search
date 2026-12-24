@@ -29,7 +29,7 @@ const (
 
 	// SampleReadingsSHA256 is for testdata/ipadic-sample.dict, a small part of
 	// that dictionary for tests and the offline dev stack.
-	SampleReadingsSHA256 = "edba1d13053d8d4f616a7cb3835c992236745ba821976eef2c3ddc1ce44b0fb0"
+	SampleReadingsSHA256 = "689e69a8eb3fbf8e59a926c2981f5236679443d8b8b83087fe3284655ee351eb"
 
 	// maxReadingsUnpacked bounds what the file unpacks to (41 MB).
 	maxReadingsUnpacked = 256 << 20
@@ -66,9 +66,12 @@ func newReadings(idle time.Duration) readings {
 }
 
 // get returns the loaded dictionary, or loads it, and postpones its release.
-func (r *readings) get(load func() (*tokenizer.Tokenizer, error)) (*tokenizer.Tokenizer, error) {
+func (r *readings) get(ctx context.Context, load func() (*tokenizer.Tokenizer, error)) (*tokenizer.Tokenizer, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil { // while another one was loading
+		return nil, err
+	}
 	if r.tokenizer == nil {
 		t, err := load()
 		if t == nil {
@@ -136,7 +139,7 @@ func (s *Service) Readings(ctx context.Context, text string) (api.ReadingsAnswer
 		return none, err
 	}
 	release()
-	t, err := s.readings.get(s.loadReadings)
+	t, err := s.readings.get(ctx, s.loadReadings)
 	if t == nil {
 		return none, err
 	}

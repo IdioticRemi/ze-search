@@ -1,6 +1,7 @@
 package japanese
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ type token struct {
 	text, base string
 	reading    string // hiragana, or empty when it isn't known
 	pos, sub   string
+	given      bool // a given name
 	unknown    bool // not in kagome's dictionary
 	sure       bool // reading comes from correct
 }
@@ -34,6 +36,10 @@ func (t token) inflects() bool {
 		t.pos == "助詞" && t.sub == "接続助詞" && slices.Contains([]string{"て", "で", "ちゃ", "じゃ"}, t.text)
 }
 
+// digitByDigit matches numbers written like 二〇二六, whose digits aren't read
+// one by one.
+var digitByDigit = regexp.MustCompile(`[〇一二三四五六七八九]{2}`)
+
 const numerals = "0123456789〇一二三四五六七八九十百千万億兆"
 
 func tokenize(t *tokenizer.Tokenizer, text string) []token {
@@ -45,6 +51,7 @@ func tokenize(t *tokenizer.Tokenizer, text string) []token {
 		n := token{text: k.Surface, base: k.Surface}
 		if pos := k.POS(); len(pos) > 1 {
 			n.pos, n.sub = pos[0], pos[1]
+			n.given = pos[len(pos)-1] == "名"
 		}
 		if k.Class == tokenizer.KNOWN {
 			if b, ok := k.BaseForm(); ok && b != "*" {
@@ -108,7 +115,7 @@ func (a *analysis) next(i int) (int, error) {
 		n, reading, err := a.compound(i)
 		if n > 1 || err != nil {
 			word := a.text(i, i+n)
-			a.add(word, ruby(word, reading)...)
+			a.add(word, a.ix.ruby(word, reading)...)
 			return n, err
 		}
 	}
@@ -116,11 +123,11 @@ func (a *analysis) next(i int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	word := ruby(t.text, reading)
+	word := a.ix.ruby(t.text, reading)
 	n := 1
 	if t.pos == "動詞" || t.pos == "形容詞" {
 		for ; i+n < len(a.tokens) && a.tokens[i+n].inflects(); n++ {
-			word = append(word, ruby(a.tokens[i+n].text, a.tokens[i+n].reading)...)
+			word = append(word, a.ix.ruby(a.tokens[i+n].text, a.tokens[i+n].reading)...)
 		}
 	}
 	lookup := ""
@@ -163,7 +170,7 @@ func (a *analysis) reading(i int) (string, error) {
 	case t.noun() && !t.unknown && (a.strange(i-1) || a.strange(i+1)):
 		return "", nil
 	// Names that it doesn't know become several: 翔平 is 翔 and 平.
-	case a.shortName(i) && (a.shortName(i-1) || a.shortName(i+1)):
+	case a.brokenName(i) || a.brokenName(i-1):
 		return "", nil
 	case t.unknown && utf8.RuneCountInString(t.text) == 1:
 		return "", nil
@@ -195,8 +202,15 @@ func (a *analysis) strange(i int) bool {
 	return i >= 0 && i < len(a.tokens) && a.tokens[i].unknown && hasKanji(a.tokens[i].text)
 }
 
-func (a *analysis) shortName(i int) bool {
-	return i >= 0 && i < len(a.tokens) && a.tokens[i].sub == "固有名詞" && utf8.RuneCountInString(a.tokens[i].text) == 1
+// brokenName reports whether token i is a given name of one kanji with another
+// kanji after it. In 林修 it is the last one.
+func (a *analysis) brokenName(i int) bool {
+	if i < 0 || i+1 >= len(a.tokens) || !a.tokens[i].given {
+		return false
+	}
+	next := a.tokens[i+1]
+	return utf8.RuneCountInString(a.tokens[i].text) == 1 && utf8.RuneCountInString(next.text) == 1 &&
+		hasKanji(next.text) && next.noun() && next.sub != "接尾" && !next.number()
 }
 
 // bestReading finds the word that reading belongs to, and returns the reading
@@ -232,11 +246,11 @@ func correct(tokens []token) []token {
 			reading = "ほか"
 		case t.text == "十分" && slices.Contains([]string{"前", "後"}, next.text):
 			reading = "じゅっぷん" // ten minutes, and otherwise enough
-		case t.text == "大勢":
+		case t.text == "大勢" && (next.text == "の" || next.text == "で" || next.pos == "動詞"): // and not たいせい, the trend
 			reading = "おおぜい"
-		case t.text == "後" && slices.Contains([]string{"の", "た", "だ"}, before.text):
+		case t.text == "後" && slices.Contains([]string{"の", "た", "だ", "この", "その"}, before.text):
 			reading = "あと"
-		case t.base == "降りる" && before.text == "が" && slices.Contains([]string{"雨", "雪"}, near(i-2).text) && t.text == "降り":
+		case t.base == "降りる" && t.text == "降り" && weather(tokens, i):
 			t.base, reading = "降る", "ふり"
 		}
 		if reading != "" {
@@ -246,17 +260,30 @@ func correct(tokens []token) []token {
 	return tokens
 }
 
+const sentenceEnd = "。！？.!?\n"
+
+// weather reports whether rain or snow is what falls at token i. 降ります could
+// be おります (to get off) as well.
+func weather(tokens []token, i int) bool {
+	for j := i - 2; j >= max(0, i-4) && !strings.ContainsAny(tokens[j].text, sentenceEnd); j-- {
+		if (tokens[j].text == "雨" || tokens[j].text == "雪") && slices.Contains([]string{"が", "は", "も"}, tokens[j+1].text) {
+			return true
+		}
+	}
+	return false
+}
+
 // food reports whether the sentence around token i is about eating: 辛い is
 // からい (spicy) there, and つらい (hard to bear) elsewhere. They are written the
 // same and kagome only knows how common each is.
 func food(tokens []token, i int) bool {
 	is := func(j int) bool {
-		// 料理の仕事 is about the work.
+		// 料理の仕事は辛い is about the work.
 		return slices.Contains([]string{"食べる", "食う", "食べ物", "料理", "味", "カレー", "ラーメン", "スープ", "ソース", "キムチ", "唐辛子", "わさび", "胡椒", "味噌", "鍋", "麺", "甘い"}, tokens[j].base) &&
-			(j+1 == len(tokens) || tokens[j+1].text != "の")
+			(j > i || j+2 == i || tokens[j+1].text != "の")
 	}
 	for _, step := range []int{-1, 1} {
-		for j := i + step; j >= 0 && j < len(tokens) && j >= i-4 && j <= i+3 && !strings.ContainsAny(tokens[j].text, "。！？!?\n"); j += step {
+		for j := i + step; j >= 0 && j < len(tokens) && j >= i-4 && j <= i+3 && !strings.ContainsAny(tokens[j].text, sentenceEnd); j += step {
 			if is(j) {
 				return true
 			}
@@ -361,7 +388,7 @@ func (a *analysis) number(i int) (int, error) {
 		if days {
 			reading += "かん"
 		}
-		a.add(word, ruby(a.text(i, stop), reading)...)
+		a.add(word, a.ix.ruby(a.text(i, stop), reading)...)
 		return stop - i, nil
 	}
 
@@ -373,6 +400,7 @@ func (a *analysis) number(i int) (int, error) {
 			number, count, sure = "", "ぶん", true // 三分の一 is a third
 		}
 	}
+	digitwise := digitByDigit.MatchString(digits)
 	for j := i; j < end; j++ {
 		t := a.tokens[j]
 		reading := t.reading
@@ -387,7 +415,10 @@ func (a *analysis) number(i int) (int, error) {
 		case number != "":
 			reading = number
 		}
-		a.add("", ruby(t.text, reading)...)
+		if digitwise {
+			reading = ""
+		}
+		a.add("", a.ix.ruby(t.text, reading)...)
 	}
 	if counter.sub != "接尾" {
 		return end - i, nil
@@ -395,7 +426,7 @@ func (a *analysis) number(i int) (int, error) {
 	if !sure {
 		count = ""
 	}
-	a.add(counter.base, ruby(counter.text, count)...)
+	a.add(counter.base, a.ix.ruby(counter.text, count)...)
 	return end - i + 1, nil
 }
 
@@ -417,21 +448,36 @@ func (a *analysis) regular(digits string, end, stop int, days bool) (reading str
 	default:
 		var known bool
 		before, count, known = countSound(last, counter.text, counter.reading)
-		sure = known && stop == end+1 && (counter.text == "位" || slices.Contains(slices.Concat(countersK, countersS, countersB, countersP), counter.text)) &&
-			string(number) != "二十" // 二十歳 is はたち
+		rules := slices.Concat(countersK, countersS, countersB, countersP, []string{"位", "年", "点"})
+		sure = known && stop == end+1 && slices.Contains(rules, counter.text) &&
+			!(string(number) == "二十" && (counter.text == "歳" || counter.text == "才")) // はたち
 	}
 	for i, r := range number {
-		if i == len(number)-1 && before != "" {
-			reading += before
-			break
+		read, ok := numeralReadings[r]
+		if !ok {
+			return "", false // 一〇月
 		}
-		reading += map[rune]string{'一': "いち", '二': "に", '三': "さん", '四': "よん", '五': "ご", '六': "ろく", '七': "なな", '八': "はち", '九': "きゅう", '十': "じゅう"}[r]
+		if i > 0 {
+			read = afterNumber(string(number[i-1]), string(r), read)
+		}
+		switch {
+		case i+1 < len(number):
+			read = beforeNumber(string(r), string(number[i+1]), read)
+		case before != "":
+			read = before
+		}
+		reading += read
 	}
 	reading += count
 	for _, t := range a.tokens[end+1 : stop] {
 		reading += t.reading
 	}
 	return reading, sure
+}
+
+var numeralReadings = map[rune]string{
+	'一': "いち", '二': "に", '三': "さん", '四': "よん", '五': "ご", '六': "ろく", '七': "なな", '八': "はち", '九': "きゅう",
+	'十': "じゅう", '百': "ひゃく", '千': "せん", '万': "まん",
 }
 
 // numbered looks up a number with what it counts, also when the number is in
@@ -555,12 +601,12 @@ func afterNumber(before, unit, reading string) string {
 
 func beforeNumber(number, unit, reading string) string {
 	switch number + unit {
+	case "一千", "一兆":
+		return "いっ"
 	case "六百":
 		return "ろっ"
 	case "八百", "八千", "八兆":
 		return "はっ"
-	case "一兆":
-		return "いっ"
 	case "十兆":
 		return "じゅっ"
 	}

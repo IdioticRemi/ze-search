@@ -24,8 +24,8 @@ func hasKanji(s string) bool {
 // over 食, and べる. When there is no way to divide the reading, it goes over
 // everything from the first to the last kanji: 大人 has おとな as a whole.
 //
-// The texts of the result always add up to word.
-func ruby(word, reading string) []api.RubyText {
+// The texts of the result always add up to word. ix may be nil.
+func (ix *Index) ruby(word, reading string) []api.RubyText {
 	if !hasKanji(word) || reading == "" {
 		return []api.RubyText{{Text: word}}
 	}
@@ -41,7 +41,7 @@ func ruby(word, reading string) []api.RubyText {
 		}
 	}
 	read := []rune(hiragana(reading))
-	if way := likeliest(runs, kanji, divide(runs, kanji, read, 8)); way != nil {
+	if way := ix.likeliest(runs, kanji, divide(runs, kanji, read, 8)); way != nil {
 		out := make([]api.RubyText, len(runs))
 		for i, run := range runs {
 			out[i] = api.RubyText{Text: run}
@@ -77,24 +77,45 @@ func ruby(word, reading string) []api.RubyText {
 }
 
 // likeliest picks one of the ways to divide a reading. One word in a thousand
-// has several: 飼い犬 is か and いぬ, or かい and ぬ. A kanji has two kana most of
-// the time. If that doesn't tell, the first い is the one that is written out,
-// but の belongs to the word before: 物の怪 is もの and け.
-func likeliest(runs []string, kanji []bool, ways [][]string) []string {
+// has several: 飼い犬 is か and いぬ, or かい and ぬ. Words that the dictionary has
+// decide, then what is usual: two kana for a kanji.
+func (ix *Index) likeliest(runs []string, kanji []bool, ways [][]string) []string {
+	if len(ways) == 1 {
+		return ways[0]
+	}
 	var best []string
 	least := math.Inf(1)
 	for _, way := range ways {
 		cost := 0.0
 		for i, run := range runs {
-			if kanji[i] {
-				cost += math.Abs(float64(utf8.RuneCountInString(way[i]))/float64(utf8.RuneCountInString(run)) - 2)
+			if !kanji[i] {
+				continue
+			}
+			cost += math.Abs(float64(utf8.RuneCountInString(way[i]))/float64(utf8.RuneCountInString(run)) - 2)
+			if ix.reads(run, way[i]) {
+				cost -= 10
 			}
 		}
-		if cost < least || cost == least && slices.Contains(runs, "の") {
+		if cost < least {
 			best, least = way, cost
 		}
 	}
 	return best
+}
+
+// reads reports whether the dictionary has a word with this reading.
+func (ix *Index) reads(text, reading string) bool {
+	if ix == nil {
+		return false
+	}
+	numbers, _ := ix.find(keyJapanese + foldJapanese(text)) // damage shows elsewhere
+	for _, n := range numbers {
+		w, err := ix.word(n)
+		if err == nil && slices.ContainsFunc(w.Kana, func(f form) bool { return !f.Hidden && !f.Odd && hiragana(f.Text) == reading }) {
+			return true
+		}
+	}
+	return false
 }
 
 // divide lists the ways, up to limit, to spread a reading over the runs of a
@@ -116,6 +137,10 @@ func divide(runs []string, kanji []bool, read []rune, limit int) [][]string {
 	for n := least; n <= min(most, len(read)) && len(out) < limit; n++ {
 		if !kanji[0] && string(read[:n]) != hiragana(runs[0]) {
 			break
+		}
+		// No syllable is split: 車線 is しゃせん, and never ゃせん.
+		if n < len(read) && strings.ContainsRune("ぁぃぅぇぉっゃゅょゎんー", read[n]) && (len(runs) == 1 || kanji[1]) {
+			continue
 		}
 		for _, rest := range divide(runs[1:], kanji[1:], read[n:], limit-len(out)) {
 			out = append(out, append([]string{string(read[:n])}, rest...))
