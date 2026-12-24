@@ -80,11 +80,14 @@ export function sameResultScope(
   );
 }
 
+/** A held translation request and "Search the web" for the same text differ. */
+const searchText = (p: { q: string; web?: "1" }) => (p.web ? { q: p.q, web: true } : p.q);
+
 export const searchQuery = (p: SearchParams) =>
   queryOptions({
     queryKey: [
       "search",
-      p.q,
+      searchText(p),
       p.page ?? "",
       p.time ?? "",
       p.type ?? "",
@@ -109,10 +112,11 @@ export const imageSearchQuery = (p: {
   time?: string;
   lens?: string;
   lang?: SearchLanguage;
+  web?: "1";
 }) =>
   infiniteQueryOptions({
     // Under "search" so invalidateResults drops it with web results.
-    queryKey: ["search", "@images", p.q, p.time ?? "", p.lens ?? "", p.lang ?? ""],
+    queryKey: ["search", "@images", searchText(p), p.time ?? "", p.lens ?? "", p.lang ?? ""],
     queryFn: ({ pageParam, signal }) =>
       fetchSearch(
         {
@@ -120,6 +124,7 @@ export const imageSearchQuery = (p: {
           time: p.time,
           lens: p.lens,
           lang: p.lang,
+          web: p.web,
           type: "images",
           page: pageParam || undefined,
         },
@@ -156,9 +161,14 @@ export function nextImagePage(
 }
 
 /** Video pages share the image cursor guards; rows are revealed in local batches. */
-export const videoSearchQuery = (p: { q: string; time?: string; lang?: SearchLanguage }) =>
+export const videoSearchQuery = (p: {
+  q: string;
+  time?: string;
+  lang?: SearchLanguage;
+  web?: "1";
+}) =>
   infiniteQueryOptions({
-    queryKey: ["search", "@videos", p.q, p.time ?? "", p.lang ?? ""],
+    queryKey: ["search", "@videos", searchText(p), p.time ?? "", p.lang ?? ""],
     queryFn: async ({ pageParam, signal }) => {
       const page = await fetchSearch(
         { ...p, type: "videos", page: pageParam || undefined },

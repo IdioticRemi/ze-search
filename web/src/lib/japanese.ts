@@ -1,4 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
+import type { JapaneseEntry } from "../gen/api";
 import { lookupJapanese } from "./api";
 
 const SCRIPT = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
@@ -26,6 +27,9 @@ export function mayAskForJapanese(q: string): boolean {
   if (words) return /\b(?:japanese|english)\b/i.test(s);
   return SCRIPT.test(s) || ROMAJI.test(s);
 }
+
+/** How a word is normally written. */
+export const headword = (e: JapaneseEntry) => (e.kanji && !e.usuallyKana ? e.kanji : e.kana);
 
 /**
  * Answered from the server's local dictionary. Failures aren't kept, and

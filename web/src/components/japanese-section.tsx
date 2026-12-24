@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { JapaneseProblem, JapaneseSettingsInput, JapaneseStatus } from "../gen/api";
+import { invalidateResults } from "../lib/ai";
 import { getJapaneseSettings, putJapaneseSettings } from "../lib/api";
 import { Switch } from "./controls";
 import { JMdictCredit } from "./japanese-card";
@@ -43,6 +44,12 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
   useEffect(() => {
     void qc.invalidateQueries({ queryKey: ["japanese"] });
   }, [qc, installed]);
+  // It also decides which searches are held back.
+  const before = useRef(installed);
+  useEffect(() => {
+    if (before.current !== undefined && installed !== before.current) invalidateResults(qc);
+    before.current = installed;
+  }, [qc, installed]);
 
   const busy = save.isPending || !!data?.updating;
 
@@ -69,7 +76,7 @@ export function JapaneseSection({ api = DEFAULT_API }: { api?: JapaneseApi }) {
             label="Look up Japanese words"
             checked={save.isPending ? save.variables.enabled : data.enabled}
             disabled={save.isPending}
-            description="Downloads a dictionary of about 12 MB from GitHub, which takes 17 MB of disk space, and updates it about once a month. GitHub sees this server's address. The lookup itself stays on this server, but the search still goes to your search providers. Turning this off deletes the dictionary."
+            description="Downloads a dictionary of about 12 MB from GitHub, which takes 17 MB of disk space, and updates it about once a month. GitHub sees this server's address. Lookups stay on this server. Clear requests that it can answer, like “cat in japanese”, aren't sent to your search providers. A word on its own is still searched as well. Turning this off deletes the dictionary."
             onChange={(enabled) => save.mutate({ enabled })}
           />
           {data.enabled && (

@@ -5,12 +5,12 @@ import (
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/IdioticRemi/ze-search/internal/translate"
 )
 
 // HasJapanese reports whether s contains kana or kanji.
-func HasJapanese(s string) bool {
-	return strings.ContainsFunc(s, isJapanese)
-}
+func HasJapanese(s string) bool { return translate.HasJapanese(s) }
 
 func isJapanese(r rune) bool {
 	return unicode.In(r, unicode.Hiragana, unicode.Katakana, unicode.Han)

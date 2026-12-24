@@ -33,5 +33,25 @@ services:
   #   volumes:
   #     - ./searxng:/etc/searxng
 
+  # Optional: translations above the results, on the CPU. Enter
+  # http://mtranserver:8989 in Settings -> Translation (or /manage). See
+  # "Optional translation" in docs/DEPLOYMENT.md, also for the volume below.
+  # mtranserver:
+  #   image: xxnuo/mtranserver:5.7.1@sha256:53214bae2aacd54fa0f769940fa845bab2f01912a5762a5640e381e2b8e071a5
+  #   restart: unless-stopped
+  #   environment:
+  #     MT_CPU_ONLY: "true"
+  #     MT_CHECK_UPDATE: "false"
+  #     MT_ENABLE_UI: "false"
+  #     MT_CACHE_SIZE: "0" # don't keep recent translations in memory
+  #     MT_CONFIG_DIR: /data/server
+  #     MT_MODEL_DIR: /data/models
+  #     MT_OFFLINE: "false" # "true" once the languages you use are downloaded
+  #   volumes:
+  #     - mtranserver-data:/data
+  #   mem_limit: 1536m
+  #   # No `ports`: only ze-search needs to reach it.
+
 volumes:
   ze-data:
+  # mtranserver-data:

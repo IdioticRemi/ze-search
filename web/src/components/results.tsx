@@ -334,7 +334,7 @@ async function copyText(text: string): Promise<void> {
   if (!ok) throw new Error("copy failed");
 }
 
-function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text }: { text: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
     if (state === "idle") return;

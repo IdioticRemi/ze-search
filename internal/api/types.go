@@ -203,6 +203,8 @@ type SearchResponse struct {
 	PrevFirst   bool       `json:"prevFirst,omitempty"`
 	TookMs      int64      `json:"tookMs"`
 	Hint        string     `json:"hint,omitempty"`
+	// Translation is set on Web when the search could ask for one.
+	Translation *Translation `json:"translation,omitempty"`
 }
 
 // ErrorResponse is the body of every non-2xx JSON response.
@@ -879,6 +881,8 @@ type AIFollowUpRequest struct {
 	Lang string `json:"lang,omitempty"`
 	// Omit is the original search's comma-separated omitted hostnames, if any, so the sources match.
 	Omit string `json:"omit,omitempty"`
+	// Web is set when the original search was asked for with "Search the web".
+	Web bool `json:"web,omitempty"`
 	// Messages alternate, start with the first assistant answer and end
 	// with the new user question.
 	Messages []AITurn `json:"messages"`

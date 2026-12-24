@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { JapaneseEntry } from "../gen/api";
+import { headword } from "../lib/japanese";
 
 const SHOWN = 2;
 const JMDICT = "https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project";
@@ -38,13 +39,22 @@ function Mixed({ text }: { text: string }) {
 
 /** Dictionary entries, of which there must be at least one. Set key to the query. */
 export function JapaneseCard({ entries }: { entries: JapaneseEntry[] }) {
-  const [all, setAll] = useState(false);
-  const more = entries.length - SHOWN;
   return (
     <section
       aria-label="Japanese dictionary"
       className="rounded-xl border border-line bg-surface px-5 py-4"
     >
+      <JapaneseEntries entries={entries} />
+    </section>
+  );
+}
+
+/** The entries and their credit, for use in any card. */
+export function JapaneseEntries({ entries }: { entries: JapaneseEntry[] }) {
+  const [all, setAll] = useState(false);
+  const more = entries.length - SHOWN;
+  return (
+    <>
       <div className="space-y-4">
         {(all ? entries : entries.slice(0, SHOWN)).map((e, i) => (
           <Entry key={i} entry={e} />
@@ -63,20 +73,20 @@ export function JapaneseCard({ entries }: { entries: JapaneseEntry[] }) {
       <p className="mt-3 text-xs text-muted">
         <JMdictCredit />
       </p>
-    </section>
+    </>
   );
 }
 
 function Entry({ entry: e }: { entry: JapaneseEntry }) {
-  const headword = e.kanji && !e.usuallyKana ? e.kanji : e.kana;
+  const word = headword(e);
   return (
     <div>
       <div className="flex flex-wrap items-baseline gap-x-3">
         <h2 lang="ja" className="text-[1.625rem] leading-10 font-semibold break-words text-fg">
-          {headword}
+          {word}
         </h2>
         <p className="min-w-0 break-words text-fg-soft">
-          {headword !== e.kana && (
+          {word !== e.kana && (
             <>
               <span lang="ja">{e.kana}</span>
               <span aria-hidden> · </span>

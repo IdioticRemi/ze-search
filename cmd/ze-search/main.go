@@ -34,6 +34,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/secrets"
 	"github.com/IdioticRemi/ze-search/internal/server"
 	"github.com/IdioticRemi/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/translate"
 	"github.com/IdioticRemi/ze-search/internal/webui"
 )
 
@@ -204,6 +205,11 @@ func run() error {
 	srv.SetJapanese(ja)
 	ja.Start()
 	defer ja.Close()
+	tr, err := translate.NewService(ctx, st)
+	if err != nil {
+		return err
+	}
+	srv.SetTranslate(tr)
 	if plan.setup {
 		srv.EnableSetup(server.SetupOptions{DataDir: cfg.DataDir, AuthFromEnv: plan.authFromEnv})
 	}

@@ -108,6 +108,7 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		canaryAIURL := "https://canary-ai-endpoint.example/v1"
 		canaryAIModel := "canary-model-7b"
 		canaryAIKey := "sk-canary-super-secret-api-key-999"
+		canaryTranslateURL := "http://canary-translate-internal.local:8989/deeplx"
 		canaryFaviconHost := "canary-visited-favicon.example"
 
 		p := DefaultPrefs()
@@ -200,6 +201,9 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if err := legacy.SetSetting(ctx, japaneseSettingKey, map[string]any{"enabled": true}); err != nil {
 			t.Fatal(err)
 		}
+		if err := legacy.SetSetting(ctx, translateSettingKey, map[string]any{"enabled": true, "url": canaryTranslateURL}); err != nil {
+			t.Fatal(err)
+		}
 		if err := legacy.MarkSetupCompleted(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -290,6 +294,10 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 		if err := converted.Setting(ctx, japaneseSettingKey, &ja); err != nil || !ja.Enabled {
 			t.Fatalf("migrated Japanese dictionary setting = %+v %v", ja, err)
 		}
+		var tr struct{ URL string }
+		if err := converted.Setting(ctx, translateSettingKey, &tr); err != nil || tr.URL != canaryTranslateURL {
+			t.Fatalf("migrated translation settings = %+v %v", tr, err)
+		}
 		// Legacy favicon cache excluded.
 		if _, err := converted.Favicon(ctx, canaryFaviconHost); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expected legacy favicon excluded, got err=%v", err)
@@ -301,7 +309,7 @@ func TestKeyModeFreshAndLegacyCutoverAndCanaries(t *testing.T) {
 
 		// Scan every file in the active volume for any plaintext canary (DB, WAL, SHM, temp files).
 		scanDirForCanaries(t, dir, []string{
-			canaryHome, canaryRule, canaryTagDomain, canaryBangTrigger, canaryBangURL,
+			canaryHome, canaryRule, canaryTagDomain, canaryBangTrigger, canaryBangURL, canaryTranslateURL,
 			canaryLensName, canaryLensDomain, canaryProviderURL, canaryProviderName,
 			canaryAIURL, canaryAIModel, canaryAIKey, canaryFaviconHost, "canary-prov-sec",
 			"canary-sealed-prov-key", sealedProvSec,

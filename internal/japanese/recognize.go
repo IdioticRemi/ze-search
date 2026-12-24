@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/IdioticRemi/ze-search/internal/translate"
 )
 
 // MaxQuery is the longest query considered, in characters.
@@ -39,25 +41,16 @@ type Request struct {
 	Whole string
 }
 
-const say = `(?:(?:how (?:do|would|can) (?:you|i|we) (?:say|write)|how to (?:say|write)|what is the word for|what is|what's|translate|say)\s+)?`
+var latinText = regexp.MustCompile(`^[a-zāīūēōâîûêô' ]+$`)
 
-var (
-	toJapanese = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)^` + say + `(.+?)\s+in japanese$`),
-		regexp.MustCompile(`(?i)^translate\s+(.+?)\s+(?:in)?to japanese$`),
-		regexp.MustCompile(`(?i)^japanese (?:word |phrase )?for\s+(.+)$`),
-	}
-	toEnglish = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)^` + say + `(.+?)\s+in english$`),
-		regexp.MustCompile(`(?i)^translate\s+(.+?)\s+(?:in)?to english$`),
-	}
-	inJapanese = regexp.MustCompile(`(?i)^(.+?)\s+in japanese$`)
-	latinText  = regexp.MustCompile(`^[a-zāīūēōâîûêô' ]+$`)
-)
+// japaneseFor is a request in English only: "japanese for beginners" is a search
+// like any other, unless the dictionary has it.
+var japaneseFor = regexp.MustCompile(`(?i)^japanese for\s+(.+)$`)
 
 // Recognize decides from its shape whether a query asks for a Japanese word.
-// It never looks anything up: "best books in japanese" has the shape of a
-// request, and is an ordinary search because no dictionary has "best books".
+// The phrasing rules are those of internal/translate. It never looks anything
+// up: "best books in japanese" has the shape of a request, and is an ordinary
+// search because no dictionary has "best books".
 func Recognize(q string) Request {
 	if utf8.RuneCountInString(q) > MaxQuery || !utf8.ValidString(q) {
 		return Request{}
@@ -66,27 +59,17 @@ func Recognize(q string) Request {
 	if strings.HasPrefix(q, "!") {
 		return Request{}
 	}
-	match := func(patterns []*regexp.Regexp) string {
-		for _, re := range patterns {
-			if m := re.FindStringSubmatch(q); m != nil {
-				return unquote(m[1])
-			}
-		}
-		return ""
+	if m := japaneseFor.FindStringSubmatch(q); m != nil {
+		return Request{Kind: ToJapanese, Text: unquote(m[1])}
 	}
-	if text := match(toJapanese); text != "" {
-		whole := ""
-		if m := inJapanese.FindStringSubmatch(q); m != nil && unquote(m[1]) != text {
-			if w := unquote(m[1]); strings.HasPrefix(strings.ToLower(w), "what") {
-				whole = w // "say goodbye" is not about saying
-			}
-		}
-		return Request{Kind: ToJapanese, Text: text, Whole: whole}
-	}
-	if text := match(toEnglish); text != "" {
+	if r, ok := translate.Recognize(q); ok {
+		switch {
+		// The dictionary is in English: "chat en japonais" isn't about chatting.
+		case r.To == "ja" && r.Phrasing == "en":
+			return Request{Kind: ToJapanese, Text: r.Text, Whole: r.Whole}
 		// "books in english" is a search, whatever the dictionary has.
-		if HasJapanese(text) || isRomaji(text) {
-			return Request{Kind: ToEnglish, Text: text}
+		case r.To == "en" && (HasJapanese(r.Text) || r.Phrasing == "en" && isRomaji(r.Text)):
+			return Request{Kind: ToEnglish, Text: r.Text}
 		}
 		return Request{}
 	}

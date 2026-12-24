@@ -17,6 +17,7 @@ import {
   HiddenResultsNote,
   SourcesFailure,
 } from "./results";
+import { ShowTranslation } from "./translation";
 import { SetupGapState } from "./setup-gaps";
 import { isSetupGap } from "../lib/api";
 import { LensEmpty } from "./lens-state";
@@ -29,6 +30,7 @@ type Props = {
   lens?: string;
   lensName?: string;
   lang?: SearchLanguage;
+  web?: "1";
   img?: string;
   ip?: string;
   onEditQuery: () => void;
@@ -41,6 +43,7 @@ export function ImageResults({
   lens,
   lensName,
   lang,
+  web,
   img,
   ip,
   newTab,
@@ -48,7 +51,7 @@ export function ImageResults({
 }: Props) {
   const navigate = useNavigate();
   const query = useInfiniteQuery({
-    ...imageSearchQuery({ q, time, lens, lang }),
+    ...imageSearchQuery({ q, time, lens, lang, web }),
     placeholderData: (previous, previousQuery) =>
       sameResultScope(previousQuery?.queryKey, lens, lang) ? keepPreviousData(previous) : undefined,
   });
@@ -62,7 +65,7 @@ export function ImageResults({
   const index = img && !isPlaceholderData ? items.findIndex((it) => it.result.id === img) : -1;
   const needPage = !!img && !!ip && index < 0 && !isPlaceholderData;
   const pageQ = useQuery({
-    ...searchQuery({ q, time, lens, lang, type: "images", page: ip }),
+    ...searchQuery({ q, time, lens, lang, web, type: "images", page: ip }),
     enabled: needPage,
   });
   const invalidLens = [error, pageQ.error].find(
@@ -138,6 +141,7 @@ export function ImageResults({
         ? "Something went wrong while searching."
         : "";
 
+  if (!isPlaceholderData && first?.translation?.held) return <ShowTranslation q={q} />;
   return (
     <>
       <p className="sr-only" role="status" aria-live="polite">

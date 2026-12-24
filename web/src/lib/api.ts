@@ -52,6 +52,11 @@ import type {
   TabSettings,
   TabSettingsInput,
   TagList,
+  TranslateAnswer,
+  TranslateConfig,
+  TranslateConfigInput,
+  TranslateRequest,
+  TranslateTestResult,
   VerticalsResponse,
   Watch,
   WatchInput,
@@ -311,6 +316,15 @@ export const manageGetJapanese = () => request<JapaneseStatus>("/manage/api/japa
 export const managePutJapanese = (s: JapaneseSettingsInput) =>
   request<JapaneseStatus>("/manage/api/japanese", { method: "PUT", body: JSON.stringify(s) });
 
+export const manageGetTranslate = () => request<TranslateConfig>("/manage/api/translate");
+export const managePutTranslate = (c: TranslateConfigInput) =>
+  request<TranslateConfig>("/manage/api/translate", { method: "PUT", body: JSON.stringify(c) });
+export const manageTestTranslate = (url: string) =>
+  request<TranslateTestResult>("/manage/api/translate/test", {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  });
+
 // ---- first-run setup (/setup/api/*) ----
 
 export const openSetupLink = (token: string) =>
@@ -366,6 +380,8 @@ export type SearchParams = {
   lang?: SearchLanguage;
   omit?: string;
   bbox?: string;
+  /** "Search the web": search even when q clearly asks for a translation. */
+  web?: "1";
 };
 
 declare global {
@@ -405,6 +421,7 @@ function takeBootRequest(
     (b.get("time") ?? "") === (p.time ?? "") &&
     (b.get("type") ?? "") === (p.type ?? "") &&
     (b.get("lens") ?? "") === (p.lens ?? "") &&
+    (b.get("web") === "1") === (p.web === "1") &&
     langMatch &&
     omitMatch &&
     bboxMatch;
@@ -424,6 +441,7 @@ export function searchQueryString(p: SearchParams): string {
   if (p.lang) qs.set("lang", p.lang);
   if (p.omit) qs.set("omit", p.omit);
   if (p.bbox) qs.set("bbox", p.bbox);
+  if (p.web) qs.set("web", p.web);
   return qs.toString();
 }
 
@@ -597,6 +615,10 @@ export const lookupJapanese = (text: string, signal?: AbortSignal) =>
     signal,
   });
 
+/** Translates with the server's dictionary, or else with the installation's own service. */
+export const translateText = (r: TranslateRequest, signal?: AbortSignal) =>
+  request<TranslateAnswer>("/api/translate", { method: "POST", body: JSON.stringify(r), signal });
+
 /** ECB reference rates, downloaded by the server; 404 rates_disabled when turned off. */
 export const getRates = (signal?: AbortSignal) => request<Rates>("/api/rates", { signal });
 
@@ -650,6 +672,16 @@ export const putTabs = (t: TabSettingsInput) =>
 export const getJapaneseSettings = () => request<JapaneseStatus>("/api/japanese/settings");
 export const putJapaneseSettings = (s: JapaneseSettingsInput) =>
   request<JapaneseStatus>("/api/japanese/settings", { method: "PUT", body: JSON.stringify(s) });
+
+/** The optional translation service (none mode; key mode uses /manage). */
+export const getTranslateConfig = () => request<TranslateConfig>("/api/translate/settings");
+export const putTranslateConfig = (c: TranslateConfigInput) =>
+  request<TranslateConfig>("/api/translate/settings", { method: "PUT", body: JSON.stringify(c) });
+export const testTranslateService = (url: string) =>
+  request<TranslateTestResult>("/api/translate/settings/test", {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  });
 
 /** Resolves an exact bang trigger (or alias); null when unknown. */
 export async function lookupBang(trigger: string, signal?: AbortSignal): Promise<Bang | null> {
