@@ -1,0 +1,159 @@
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeftRight, ArrowRight } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { TranslateAnswer, Translation } from "../gen/api";
+import { ApiError } from "../lib/api";
+import { headword } from "../lib/japanese";
+import { TRANSLATION_LANGUAGES, translationLanguage, translationQuery } from "../lib/translate";
+import { JapaneseEntries } from "./japanese-card";
+import { CopyButton } from "./results";
+import { Select } from "./select";
+
+const DETECT = { value: "auto", label: "Detect language" };
+
+const translated = (a: TranslateAnswer) =>
+  a.engine === "dictionary" ? headword(a.entries[0]) : a.text;
+
+/** Loaded when a translation is shown. The text stays in memory. */
+export default function TranslationCard({
+  translation,
+  focus = false,
+}: {
+  translation: Translation;
+  /** Takes over the focus of the button that opened it. */
+  focus?: boolean;
+}) {
+  const [request, setRequest] = useState({
+    text: translation.text,
+    from: translation.from,
+    to: translation.to,
+  });
+  const { data, error, isFetching, refetch } = useQuery(translationQuery(request));
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (focus) card.current?.focus();
+  }, [focus]);
+
+  const from = data?.from ?? request.from;
+  // Choosing the language of the other side trades places.
+  const setFrom = (next: string) =>
+    setRequest((r) => ({ ...r, from: next, to: next === r.to ? otherThan(next, from) : r.to }));
+  const setTo = (next: string) =>
+    setRequest((r) => ({ ...r, to: next, from: next === from ? otherThan(next, r.to) : r.from }));
+
+  return (
+    <section
+      ref={card}
+      tabIndex={-1}
+      aria-label="Translation"
+      className="rounded-xl border border-line bg-surface px-5 py-4 outline-none"
+    >
+      {translation.service ? (
+        <div className="-mx-1 mb-3 flex flex-wrap items-center gap-1.5">
+          <Select
+            label="From"
+            value={request.from}
+            valueLabel={
+              request.from === "auto" && from !== "auto"
+                ? `${translationLanguage(from)} (detected)`
+                : undefined
+            }
+            onChange={setFrom}
+            items={[DETECT, ...TRANSLATION_LANGUAGES]}
+            triggerClassName="max-w-full"
+          />
+          <button
+            type="button"
+            aria-label="Swap languages"
+            title="Swap languages"
+            // Not disabled: that would drop the focus on every swap.
+            aria-disabled={!data || from === "auto"}
+            onClick={() => {
+              if (data && from !== "auto") {
+                setRequest({ text: translated(data), from: request.to, to: from });
+              }
+            }}
+            className="grid size-9 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg aria-disabled:opacity-40 pointer-coarse:size-11"
+          >
+            <ArrowLeftRight aria-hidden className="size-4" />
+          </button>
+          <Select
+            label="To"
+            value={request.to}
+            onChange={setTo}
+            items={TRANSLATION_LANGUAGES}
+            triggerClassName="max-w-full"
+          />
+        </div>
+      ) : (
+        <p className="mb-2 flex items-center gap-1.5 text-sm text-muted">
+          {translationLanguage(from)}
+          <ArrowRight role="img" aria-label="to" className="size-3.5" />
+          {translationLanguage(request.to)}
+        </p>
+      )}
+
+      <p
+        lang={from === "auto" ? undefined : from}
+        className="mb-2 max-h-40 overflow-y-auto [overflow-wrap:anywhere] whitespace-pre-wrap text-fg-soft"
+      >
+        {request.text}
+      </p>
+      <p role="status" className="sr-only">
+        {isFetching ? "Translating…" : data ? "Translated" : ""}
+      </p>
+
+      {data ? (
+        <>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              {data.engine === "dictionary" ? (
+                <JapaneseEntries entries={data.entries} />
+              ) : (
+                <p
+                  lang={data.to}
+                  className="text-[1.375rem] leading-9 font-semibold [overflow-wrap:anywhere] whitespace-pre-wrap text-fg"
+                >
+                  {data.text}
+                </p>
+              )}
+            </div>
+            <CopyButton key={translated(data)} text={translated(data)} />
+          </div>
+          {data.engine === "service" && (
+            <p className="mt-3 text-xs text-muted">
+              Translated by this installation&apos;s translation service. Machine translations can
+              be wrong.
+            </p>
+          )}
+        </>
+      ) : isFetching ? (
+        <div aria-hidden className="space-y-2.5 py-1">
+          <div className="h-7 w-3/5 animate-pulse rounded bg-raised" />
+          <div className="h-3 w-2/5 animate-pulse rounded bg-raised" />
+        </div>
+      ) : (
+        <div role="alert" className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <p className="text-fg">
+            {error instanceof ApiError ? error.message : "The translation couldn't be loaded."}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              card.current?.focus();
+              void refetch();
+            }}
+            className="inline-flex h-9 items-center rounded-lg border border-line-strong px-3 text-sm font-medium text-fg hover:bg-raised pointer-coarse:min-h-11"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function otherThan(taken: string, preferred: string): string {
+  if (preferred !== taken && preferred !== "auto") return preferred;
+  return taken === "en" ? "ja" : "en";
+}

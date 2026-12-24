@@ -7,6 +7,7 @@ import { Logo } from "../components/chrome";
 import { JapaneseSection } from "../components/japanese-section";
 import { ProvidersSection } from "../components/providers-section";
 import { TabsSection } from "../components/tabs-section";
+import { TranslateSection } from "../components/translate-section";
 import {
   ApiError,
   getManageSession,
@@ -18,12 +19,15 @@ import {
   manageGetAIConfig,
   manageGetJapanese,
   manageGetTabs,
+  manageGetTranslate,
   manageListProviders,
   managePutAIConfig,
   managePutJapanese,
   managePutTabs,
+  managePutTranslate,
   manageReorderProviders,
   manageTestProvider,
+  manageTestTranslate,
   manageUpdateProvider,
   onManagementInvalidated,
 } from "../lib/api";
@@ -50,6 +54,13 @@ const manageJapaneseApi = {
   queryKey: ["manage", "japanese"] as const,
   get: manageGetJapanese,
   put: managePutJapanese,
+};
+
+const manageTranslateApi = {
+  queryKey: ["manage", "translate"] as const,
+  get: manageGetTranslate,
+  put: managePutTranslate,
+  test: manageTestTranslate,
 };
 
 const manageAIApi = {
@@ -294,6 +305,7 @@ export function ManagePage() {
           description="Turned-off tabs are hidden for every profile. Each device can still hide more."
         />
         <JapaneseSection api={manageJapaneseApi} />
+        <TranslateSection api={manageTranslateApi} />
         <AIAdminSection
           api={manageAIApi}
           description="Shared OpenAI-compatible AI endpoint available to profiles that choose to use AI answers. Never exposes profile searches or personal settings."

@@ -44,7 +44,7 @@ const (
 
 // stubHandler serves everything a dev or e2e stack reaches out to: the
 // SearXNG endpoints ze-search calls, an OpenAI-compatible AI endpoint under
-// /v1, and /fetch/{host}/{path} for the untrusted fetches internal/fetch
+// /v1, a translation service at /deeplx, and /fetch/{host}/{path} for the untrusted fetches internal/fetch
 // routes here (ZE_FETCH_STUB). root is the repository root. Fixtures are read
 // per request, so edits show up without a restart. It never logs queries.
 func stubHandler(root string) http.Handler {
@@ -180,6 +180,8 @@ func stubHandler(root string) http.Handler {
 		}
 		writeJSON(w, nominatimStubPlaces(0, 0, 0, 0, false))
 	})
+	translations := &translateStub{release: release}
+	mux.Handle("POST /deeplx", translations)
 	mux.Handle("/v1/", aiStub())
 	pages := &pageLog{}
 	mux.HandleFunc("GET /stub/pages", pages.serve)
@@ -187,7 +189,21 @@ func stubHandler(root string) http.Handler {
 	mux.HandleFunc("GET /stub/weather", weather.serveQueries)
 	mux.HandleFunc("GET /fetch/api.open-meteo.com/v1/forecast", weather.serveForecast)
 	mux.Handle("GET /fetch/{host}/{path...}", pages.record(peekPages(root, fetchStub(root))))
-	return mux
+	// Counts by path, so a journey can prove that something was never asked.
+	var countMu sync.Mutex
+	counts := map[string]int{}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stub/requests" {
+			countMu.Lock()
+			defer countMu.Unlock()
+			writeJSON(w, counts)
+			return
+		}
+		countMu.Lock()
+		counts[r.URL.Path]++
+		countMu.Unlock()
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // rewriteResults edits every result URL in a SearXNG response, e.g. so later

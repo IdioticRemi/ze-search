@@ -7,6 +7,7 @@ import { invalidateResults } from "../lib/ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  ArrowLeftRight,
   History,
   List,
   Palette,
@@ -46,6 +47,7 @@ import { FrontendsSection } from "../components/frontends-section";
 import { ShortcutsSection } from "../components/shortcuts-section";
 import { JapaneseSection } from "../components/japanese-section";
 import { TabsSection } from "../components/tabs-section";
+import { TranslateSection } from "../components/translate-section";
 import type { DomainAction } from "../gen/api";
 import { ApiError, createDomainRule, deleteDomainRule, listDomainRules } from "../lib/api";
 import {
@@ -81,6 +83,7 @@ const NONE_SECTIONS = [
   { id: "providers", icon: Server, label: "Providers" },
   { id: "tabs", icon: PanelsTopLeft, label: "Search tabs" },
   { id: "japanese", icon: Languages, label: "Japanese" },
+  { id: "translate", icon: ArrowLeftRight, label: "Translation" },
   { id: "ai", icon: Sparkles, label: "AI answers" },
   { id: "domains", icon: ListFilter, label: "Site rules" },
   { id: "frontends", icon: Signpost, label: "Front ends" },
@@ -331,6 +334,7 @@ function AuthenticatedSettingsPage({ keyMode }: { keyMode: boolean }) {
           {!keyMode && <ProvidersSection />}
           {!keyMode && <TabsSection />}
           {!keyMode && <JapaneseSection />}
+          {!keyMode && <TranslateSection />}
           <AISection />
           <DomainsSection />
           <FrontendsSection />

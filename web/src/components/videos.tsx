@@ -26,11 +26,13 @@ import {
   SourcesFailure,
 } from "./results";
 import { OpensIn, OutLink } from "./out-link";
+import { ShowTranslation } from "./translation";
 
 export function VideoResults({
   q,
   time,
   lang,
+  web,
   newTab,
   favicons,
   siteRules,
@@ -40,13 +42,14 @@ export function VideoResults({
   q: string;
   time?: string;
   lang?: SearchLanguage;
+  web?: "1";
   onEditQuery: () => void;
   newTab: boolean;
   favicons: boolean;
   siteRules: SiteRules;
   editsDisabled: boolean;
 }) {
-  const query = useInfiniteQuery(videoSearchQuery({ q, time, lang }));
+  const query = useInfiniteQuery(videoSearchQuery({ q, time, lang, web }));
   const navigate = useNavigate();
   const key = JSON.stringify([q, time ?? "", lang ?? ""]);
   const saved = useRouterState({ select: (s) => s.location.state.zeVideoLimit });
@@ -88,6 +91,7 @@ export function VideoResults({
     });
     if (items.length <= limit) void query.fetchNextPage();
   };
+  if (data?.pages[0].translation?.held) return <ShowTranslation q={q} />;
   return (
     <SiteMenuProvider
       query={q}

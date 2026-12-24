@@ -66,6 +66,7 @@ import { SavedMatchesCard } from "../components/saved-matches";
 import { DefinitionCard, NoDefinition } from "../components/definition-card";
 import { JapaneseCard } from "../components/japanese-card";
 import { WeatherCard, WeatherNote, WeatherSkeleton } from "../components/weather-card";
+import { HeldTranslation, ShowTranslation, TranslationOffer } from "../components/translation";
 import { SearchBox, type SearchBoxHandle } from "../components/search-box";
 import { ApiError } from "../lib/api";
 import { hasBang } from "../lib/format";
@@ -322,7 +323,7 @@ function AuthenticatedSearchPage({
   // null means a decision still needs data. Any definitive negative releases
   // results immediately; explicit requests don't depend on automatic prefs.
   const explicit = params.ai === "1";
-  const wantsAI = web && !page && !compare && (explicit || isQuestion(q));
+  const wantsAI = web && !page && !compare && (explicit || (isQuestion(q) && !params.web));
   const configKnown = keyMode
     ? aiStatus !== undefined || aiStatusQ.isFetched || aiStatusQ.isError
     : aiConfig !== undefined || aiConfigQ.isFetched || aiConfigQ.isError;
@@ -351,6 +352,7 @@ function AuthenticatedSearchPage({
     omit,
     canonicalBbox,
     compare,
+    params.web,
   ]);
   const [panel, setPanel] = useState({ key: decisionKey, decision, asked: false });
   if (panel.key !== decisionKey) {
@@ -371,10 +373,11 @@ function AuthenticatedSearchPage({
       lang,
       omit,
       bbox: maps ? canonicalBbox : undefined,
+      web: params.web,
     }),
     enabled: q.trim() !== "" && !images && !videos && !invalidBbox && !compare,
     placeholderData: (previous, previousQuery) =>
-      sameResultScope(previousQuery?.queryKey, lens, lang, omit)
+      !previous?.translation?.held && sameResultScope(previousQuery?.queryKey, lens, lang, omit)
         ? keepPreviousData(previous)
         : undefined,
   });
@@ -386,7 +389,7 @@ function AuthenticatedSearchPage({
   const data = invalidLens || invalidBbox ? undefined : cachedData;
   const siteRules = useSiteRules(
     videos
-      ? videoSearchQuery({ q, time, lang }).queryKey
+      ? videoSearchQuery({ q, time, lang, web: params.web }).queryKey
       : searchQuery({
           q,
           page,
@@ -396,11 +399,15 @@ function AuthenticatedSearchPage({
           lang,
           omit,
           bbox: maps ? canonicalBbox : undefined,
+          web: params.web,
         }).queryKey,
     decisionKey,
   );
   // Keep the displayed infobox and its disclosure stable during background refreshes.
   const hasData = !!data && !isPlaceholderData;
+  const translation = hasData ? data.translation : undefined;
+  // Nothing was searched: the translation takes the place of the results.
+  const held = !!translation?.held;
   const openAtTrigger = useRef<HTMLButtonElement>(null);
   const filtersTrigger = useRef<HTMLButtonElement>(null);
   const [info, setInfo] = useState({
@@ -496,7 +503,14 @@ function AuthenticatedSearchPage({
     enabled: !!local && !weather && !(local.weather && prefsQ.isPending) && mayAskForJapanese(q),
   });
   const isLocal =
-    !lens && web && !page && !compare && !showAI && params.ai !== "1" && localIntent(q);
+    !lens &&
+    web &&
+    !page &&
+    !compare &&
+    !showAI &&
+    params.ai !== "1" &&
+    !params.web &&
+    localIntent(q);
   const lookup = isLocal && prefsQ.data?.placesInWeb === true && available.includes("maps");
   const reservePlaces =
     isLocal &&
@@ -832,11 +846,12 @@ function AuthenticatedSearchPage({
                   lens={lens}
                   lang={lang}
                   omit={omit}
+                  web={held ? "1" : undefined}
                   active={type ?? "web"}
                   available={available}
                   hidden={hidden}
                 />
-                {vertical.time && (
+                {vertical.time && !held && (
                   <Select
                     label="Time range"
                     value={time ?? "any"}
@@ -932,12 +947,14 @@ function AuthenticatedSearchPage({
                   ]}
                   icon={<Languages aria-hidden className="size-3.5 shrink-0" />}
                   triggerClassName={
-                    lang
-                      ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
-                      : "max-w-full text-fg-soft"
+                    held
+                      ? "hidden!"
+                      : lang
+                        ? "max-w-full border-link/40 bg-link/8 font-medium text-link hover:border-link/60"
+                        : "max-w-full text-fg-soft"
                   }
                 />
-                {supportsLens(type ?? "web") && !!lenses.data?.length && (
+                {supportsLens(type ?? "web") && !held && !!lenses.data?.length && (
                   <Select
                     label="Lens"
                     value={lens ?? "all"}
@@ -976,7 +993,7 @@ function AuthenticatedSearchPage({
                     Ask AI
                   </button>
                 )}
-                {canCompare && web && !page && (
+                {canCompare && web && !page && !held && (
                   <Link
                     to="/search"
                     search={{ q, time, lens, lang, omit, compare: "1" }}
@@ -986,10 +1003,10 @@ function AuthenticatedSearchPage({
                     Compare
                   </Link>
                 )}
-                {(web || type === "news") && !page && !hasBang(q) && data && !stale && (
+                {(web || type === "news") && !page && !hasBang(q) && data && !stale && !held && (
                   <WatchButton query={q} vertical={type === "news" ? "news" : "web"} />
                 )}
-                {data && !stale && !images && (
+                {data && !stale && !images && !held && (
                   <span className="ml-auto hidden text-[0.8125rem] text-muted tabular-nums sm:inline">
                     {data.tookMs > 0 ? `${(data.tookMs / 1000).toFixed(2)} s` : "cached"}
                   </span>
@@ -1046,6 +1063,7 @@ function AuthenticatedSearchPage({
                   lensName={activeLens?.name}
                   lang={lang}
                   time={time}
+                  web={params.web}
                   img={params.img}
                   ip={params.ip}
                   newTab={prefs.openInNewTab}
@@ -1053,9 +1071,10 @@ function AuthenticatedSearchPage({
               ) : videos ? (
                 <VideoResults
                   onEditQuery={editQuery}
-                  key={JSON.stringify([q, time, lang])}
+                  key={JSON.stringify([q, time, lang, params.web])}
                   q={q}
                   time={time}
+                  web={params.web}
                   lang={lang}
                   newTab={prefs.openInNewTab}
                   favicons={prefs.favicons}
@@ -1073,7 +1092,7 @@ function AuthenticatedSearchPage({
                           ? `${hasLocalFilter ? `Showing ${visiblePlaceCount} of ${filteredPlaces.total} places. ` : ""}${openGroups.open.length} open, ${openGroups.unknown.length} with unknown hours, ${openGroups.closed} closed hidden`
                           : filteredPlaces && hasLocalFilter
                             ? `Showing ${filteredPlaces.visible.length} of ${filteredPlaces.total} places`
-                            : data
+                            : data && !held
                               ? `${data.results.length} results`
                               : ""}
                   </p>
@@ -1110,7 +1129,7 @@ function AuthenticatedSearchPage({
                     )}
 
                   {/* Turned off on another device: no card, like here. */}
-                  {weather && local && weatherCode !== "weather_disabled" && (
+                  {weather && local && !held && weatherCode !== "weather_disabled" && (
                     <div className="mb-6">
                       {!weatherHome || weatherCode === "home_area_required" ? (
                         <WeatherNote reason="home" />
@@ -1134,16 +1153,27 @@ function AuthenticatedSearchPage({
                     </div>
                   )}
 
-                  {!!local && !weather && !!japaneseQ.data?.entries.length && (
+                  {!!local && !weather && !held && !!japaneseQ.data?.entries.length && (
                     <div className="mb-6">
                       <JapaneseCard key={q} entries={japaneseQ.data.entries} />
                     </div>
                   )}
 
-                  {showAI && (
+                  {/* The dictionary has answered already when it has entries. */}
+                  {web &&
+                    translation &&
+                    !held &&
+                    !japaneseQ.isLoading &&
+                    !japaneseQ.data?.entries.length && (
+                      <div className="mb-6">
+                        <TranslationOffer key={q} translation={translation} />
+                      </div>
+                    )}
+
+                  {showAI && !held && (
                     <AIAnswer
                       key={JSON.stringify([q, time, lens, lang, omit, aiModelKey, evidence])}
-                      params={{ q, time, lens, lang, omit }}
+                      params={{ q, time, lens, lang, omit, web: params.web }}
                       ready={!!data && !isPlaceholderData && !isFetching && !siteRules.pending}
                       evidence={evidence}
                       favicons={prefs.favicons}
@@ -1168,7 +1198,18 @@ function AuthenticatedSearchPage({
 
                   <main className={`min-w-0 transition-opacity ${stale ? "opacity-50" : ""}`}>
                     <SiteRuleNotice siteRules={siteRules} />
-                    {(isPending || !aiDecided) && !invalidBbox && !renderSingleMap && (
+                    {translation &&
+                      held &&
+                      (web ? (
+                        <HeldTranslation
+                          key={q}
+                          translation={translation}
+                          search={{ q, time, lens, lang, omit }}
+                        />
+                      ) : (
+                        <ShowTranslation q={q} />
+                      ))}
+                    {(isPending || !aiDecided) && !held && !invalidBbox && !renderSingleMap && (
                       <ResultSkeleton />
                     )}
 
@@ -1316,7 +1357,7 @@ function AuthenticatedSearchPage({
                       </MapResults>
                     )}
 
-                    {!renderSingleMap && data && aiDecided && (
+                    {!renderSingleMap && data && aiDecided && !held && (
                       <div className="flex flex-col gap-[calc(var(--ze-result-gap)-1.25rem)]">
                         {data.corrections.length > 0 && (
                           <p className="text-[0.95rem] text-fg-soft">

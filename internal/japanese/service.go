@@ -148,6 +148,18 @@ func (s *Service) Lookup(text string) ([]api.JapaneseEntry, error) {
 	return s.Answer(Request{Kind: ToJapanese, Text: text})
 }
 
+// Defines reports whether text is a Japanese word or phrase, or the meaning of
+// one. Unlike Lookup, it doesn't try to read text as romaji.
+func (s *Service) Defines(text string) (bool, error) {
+	index, release, err := s.acquire()
+	if index == nil {
+		return false, err
+	}
+	defer release()
+	entries, err := index.lookupText(text)
+	return len(entries) > 0, err
+}
+
 // Answer looks up a recognised query. The same rules as for Lookup apply.
 func (s *Service) Answer(r Request) ([]api.JapaneseEntry, error) {
 	if r.Kind == None {

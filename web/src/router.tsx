@@ -3,6 +3,7 @@ import { RootLayout } from "./components/root-layout";
 import type { SavedKind } from "./gen/api";
 import { isSearchLanguage, type SearchLanguage } from "./lib/languages";
 import { parseOmitParam } from "./lib/omit";
+import { clipQuery } from "./lib/translate";
 import { isVerticalId, supportsOmit, type VerticalId } from "./lib/verticals";
 import { parseOpenAt } from "./lib/opening-hours";
 import { parsePlaceCategory, parseRadiusKm, type RadiusKm } from "./lib/place-filters";
@@ -38,6 +39,8 @@ export type SearchRouteParams = {
   ai?: "1";
   /** Web only, first page: opens the explicit provider ranking comparison view. */
   compare?: "1";
+  /** "Search the web": search even when q clearly asks for a translation. */
+  web?: "1";
   /** Vertical; absent means web, so plain `?q=` URLs stay web searches. */
   type?: VerticalId;
   /** Image viewer: the open image's id and the cursor of the page it came from. */
@@ -65,7 +68,7 @@ export const searchRoute = createRoute({
     const type = isVerticalId(raw.type) && raw.type !== "web" ? raw.type : undefined;
     const openAt = str(raw.openAt);
     return {
-      q: (str(raw.q) ?? "").slice(0, 512),
+      q: clipQuery(str(raw.q) ?? ""),
       page: str(raw.page) || undefined,
       lens: str(raw.lens) || undefined,
       time: time && TIME_RANGES.has(time) ? time : undefined,
@@ -73,6 +76,7 @@ export const searchRoute = createRoute({
       omit: supportsOmit(type ?? "web") ? parseOmitParam(raw.omit) : undefined,
       ai: raw.ai === "1" || raw.ai === 1 ? "1" : undefined,
       compare: !type && (raw.compare === "1" || raw.compare === 1) ? "1" : undefined,
+      web: raw.web === "1" || raw.web === 1 ? "1" : undefined,
       type,
       img: str(raw.img) || undefined,
       ip: str(raw.ip) || undefined,
@@ -86,6 +90,15 @@ export const searchRoute = createRoute({
       category: raw.type === "maps" ? parsePlaceCategory(raw.category) : undefined,
       radiusKm: raw.type === "maps" ? parseRadiusKm(raw.radiusKm) : undefined,
     };
+  },
+  search: {
+    middlewares: [
+      // Filters, tabs and pages of a search that was asked for keep it that way.
+      ({ search, next }) => {
+        const out = next(search);
+        return search.web && out.q === search.q ? { ...out, web: search.web } : out;
+      },
+    ],
   },
   component: SearchPage,
 });

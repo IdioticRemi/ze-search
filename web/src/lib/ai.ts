@@ -435,6 +435,7 @@ export function useAIFollowUps(
         lens: params.lens,
         lang: params.lang,
         omit: params.omit,
+        web: params.web === "1" || undefined,
         messages,
       },
       ctrl.signal,

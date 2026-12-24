@@ -788,6 +788,8 @@ type legacySnapshot struct {
 	tabsRaw       json.RawMessage
 	hasJapanese   bool
 	japaneseRaw   json.RawMessage
+	hasTranslate  bool
+	translateRaw  json.RawMessage
 	// setupCompleted carries first-run setup's completion marker across.
 	setupCompleted bool
 	// alerts are the owner's watches and inbox, decrypted for resealing.
@@ -1014,6 +1016,9 @@ func readLegacySnapshot(ctx context.Context, db *sql.Conn, opts KeyModeOptions) 
 			case japaneseSettingKey:
 				snap.hasJapanese = true
 				snap.japaneseRaw = json.RawMessage(v)
+			case translateSettingKey:
+				snap.hasTranslate = true
+				snap.translateRaw = json.RawMessage(v)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -1502,6 +1507,12 @@ func convertLegacyDB(ctx context.Context, dbPath, stagingPath, readyPath, legacy
 			return nil, fmt.Errorf("migrate Japanese dictionary setting: %w", err)
 		}
 	}
+	if snap.hasTranslate {
+		if err := st.SetSetting(ctx, translateSettingKey, snap.translateRaw); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate translation settings: %w", err)
+		}
+	}
 	if snap.setupCompleted {
 		if err := st.MarkSetupCompleted(ctx); err != nil {
 			db.Close()
@@ -1759,6 +1770,12 @@ func validateStagedMigration(ctx context.Context, st *Store, snap *legacySnapsho
 		var raw json.RawMessage
 		if err := st.Setting(ctx, japaneseSettingKey, &raw); err != nil || !jsonEqual(raw, snap.japaneseRaw) {
 			return fmt.Errorf("readback Japanese dictionary setting mismatch: %v", err)
+		}
+	}
+	if snap.hasTranslate {
+		var raw json.RawMessage
+		if err := st.Setting(ctx, translateSettingKey, &raw); err != nil || !jsonEqual(raw, snap.translateRaw) {
+			return fmt.Errorf("readback translation settings mismatch: %v", err)
 		}
 	}
 	return validateMigratedAlerts(ctx, st, snap.alerts)

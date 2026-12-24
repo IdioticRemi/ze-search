@@ -1052,7 +1052,7 @@ func (s *Store) Setting(ctx context.Context, key string, dst any) error {
 }
 
 // SetSetting stores v as JSON under key. In key mode, sensitive installation
-// settings ("ai", "imgproxy") are sealed under the installation subkey.
+// settings ("ai", "imgproxy", "translate") are sealed under the installation subkey.
 func (s *Store) SetSetting(ctx context.Context, key string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {

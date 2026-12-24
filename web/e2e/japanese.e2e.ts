@@ -39,9 +39,13 @@ test("Japanese words are looked up once the dictionary is turned on", async ({ p
     await page.getByRole("combobox", { name: "Search" }).fill("good morning in japanese");
     await page.keyboard.press("Enter");
   });
-  await then("the set phrase is there, with how polite it is", async () => {
-    await expect(card(page).getByRole("heading", { name: "おはようございます" })).toBeVisible();
-    await expect(card(page)).toContainText("polite");
+  await then("the set phrase takes the place of the results, with how polite it is", async () => {
+    const translation = page.getByRole("region", { name: "Translation" });
+    await expect(translation.getByRole("heading", { name: "おはようございます" })).toBeVisible();
+    await expect(translation).toContainText("polite");
+    await expect(page.getByRole("link", { name: "Search the web" })).toBeVisible();
+    await expect(page.getByRole("link", { name: RESULT })).toHaveCount(0);
+    await expect(card(page)).toHaveCount(0);
   });
   await when("I search for a word with several readings", async () => {
     await page.goto("/search?q=辛い");

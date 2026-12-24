@@ -82,7 +82,7 @@ func queryProfileID(ctx context.Context, db policyReader, userID int64) (string,
 }
 
 func isSealedSettingKey(key string) bool {
-	return key == "ai" || key == "imgproxy"
+	return key == "ai" || key == "imgproxy" || key == translateSettingKey
 }
 
 func isDuplicateErr(err error) bool {

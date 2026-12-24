@@ -48,6 +48,7 @@ const noneShortcutsViews = viewsInGroup(selectedViews, "none-shortcuts");
 const noneJapaneseViews = viewsInGroup(selectedViews, "none-japanese");
 const noneFrontendsViews = viewsInGroup(selectedViews, "none-frontends");
 const noneWeatherViews = viewsInGroup(selectedViews, "none-weather");
+const noneTranslateViews = viewsInGroup(selectedViews, "none-translate");
 const keyViews = viewsInGroup(selectedViews, "key");
 const setupViews = viewsInGroup(selectedViews, "setup");
 
@@ -453,7 +454,9 @@ test.describe("shots: Japanese dictionary", () => {
             await page.goto(`/search?q=${encodeURIComponent(q)}`);
             await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
             if (on.ok()) {
-              await expect(page.getByRole("region", { name: "Japanese dictionary" })).toBeVisible();
+              await expect(
+                page.getByRole("region", { name: /^(Japanese dictionary|Translation)$/ }),
+              ).toBeVisible();
             }
           }
           await capture(page, outDir, view, theme, vp.name);
@@ -1014,6 +1017,54 @@ test.describe("shots: setup wizard", () => {
           page.getByRole("heading", { name: "How will people reach ze-search?" }),
         ).toBeVisible();
         await capture(page, outDir, "setup", theme, vp.name);
+      }
+    }
+  });
+});
+
+test.describe("shots: translation", () => {
+  test.skip(noneTranslateViews.length === 0, "no translation views selected");
+
+  test("capture translation views", async ({ page, stack }) => {
+    const outDir = getOutDir();
+    await preparePage(page);
+    const dictionary = `${stack.url}/api/japanese/settings`;
+    await page.request.put(dictionary, { data: { enabled: true } });
+    await expect
+      .poll(async () => (await (await page.request.get(dictionary)).json()).installed)
+      .toBe(true);
+    // A base binary from before the feature searches instead.
+    const on = await page.request.put(`${stack.url}/api/translate/settings`, {
+      data: { enabled: true, url: stack.stub },
+    });
+    await page.goto("/");
+
+    const queries = {
+      translate: "translate where is the nearest bakery to japanese",
+      "translate-dictionary": "good morning in japanese",
+      "translate-offer": "subtitles in french",
+    };
+    for (const theme of selectedThemes) {
+      await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
+      for (const vp of selectedWidths) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        for (const view of noneTranslateViews) {
+          if (view === "settings-translate") {
+            await openSettingsSection(page, on.ok() ? "translate" : "japanese");
+          } else {
+            const q = queries[view as keyof typeof queries];
+            await page.goto(`/search?q=${encodeURIComponent(q)}`);
+            await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
+            if (on.ok() && view !== "translate-offer") {
+              await expect(
+                page
+                  .getByRole("region", { name: "Translation" })
+                  .getByRole("button", { name: "Copy" }),
+              ).toBeVisible();
+            }
+          }
+          await capture(page, outDir, view, theme, vp.name);
+        }
       }
     }
   });

@@ -187,6 +187,77 @@ export interface JapaneseSettingsInput {
 }
 
 //////////
+// source: translate.go
+
+/**
+ * Translation is what a search asks to translate, if it does.
+ */
+export interface Translation {
+  text: string;
+  /**
+   * From is a language code, or "auto" to let the service detect it.
+   */
+  from: string;
+  to: string;
+  /**
+   * Held is set when nothing was searched, because the request was clear.
+   */
+  held: boolean;
+  /**
+   * Service is false when only the Japanese dictionary can answer.
+   */
+  service: boolean;
+}
+export interface TranslateRequest {
+  text: string;
+  from: string;
+  to: string;
+}
+export type TranslationEngine = string;
+export const TranslationEngineDictionary: TranslationEngine = "dictionary";
+export const TranslationEngineService: TranslationEngine = "service";
+/**
+ * TranslateAnswer has either Text or Entries, depending on Engine.
+ */
+export interface TranslateAnswer {
+  engine: TranslationEngine;
+  /**
+   * Text is plain text.
+   */
+  text: string;
+  /**
+   * From is the detected language when the request said "auto" and the
+   * service told, or else what was asked for.
+   */
+  from: string;
+  to: string;
+  entries: JapaneseEntry[];
+}
+/**
+ * TranslateConfig is the installation's translation service.
+ */
+export interface TranslateConfig {
+  enabled: boolean;
+  url: string;
+}
+export interface TranslateConfigInput {
+  enabled: boolean;
+  url: string;
+}
+export interface TranslateTestInput {
+  url: string;
+}
+export interface TranslateTestResult {
+  ok: boolean;
+  /**
+   * Sample is Japanese, after a success.
+   */
+  sample?: string;
+  tookMs: number /* int64 */;
+  message?: string;
+}
+
+//////////
 // source: types.go
 /*
 Package api holds the JSON wire types shared with the web frontend.
@@ -415,6 +486,10 @@ export interface SearchResponse {
   prevFirst?: boolean;
   tookMs: number /* int64 */;
   hint?: string;
+  /**
+   * Translation is set on Web when the search could ask for one.
+   */
+  translation?: Translation;
 }
 /**
  * ErrorResponse is the body of every non-2xx JSON response.
@@ -1170,6 +1245,10 @@ export interface AIFollowUpRequest {
    * Omit is the original search's comma-separated omitted hostnames, if any, so the sources match.
    */
   omit?: string;
+  /**
+   * Web is set when the original search was asked for with "Search the web".
+   */
+  web?: boolean;
   /**
    * Messages alternate, start with the first assistant answer and end
    * with the new user question.

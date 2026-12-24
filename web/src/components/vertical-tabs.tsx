@@ -11,6 +11,7 @@ export function VerticalTabs({
   lens,
   lang,
   omit,
+  web,
   active,
   available,
   hidden,
@@ -21,6 +22,8 @@ export function VerticalTabs({
   lens?: string;
   lang?: SearchLanguage;
   omit?: string;
+  /** Choosing a tab asks for a search, also when none was made yet. */
+  web?: "1";
   active: string;
   available: readonly string[];
   hidden: readonly string[];
@@ -53,6 +56,7 @@ export function VerticalTabs({
             lens: supportsLens(v.id) ? lens : undefined,
             lang,
             omit: supportsOmit(v.id) ? omit : undefined,
+            web: v.id === active ? undefined : web,
             type: v.id === "web" ? undefined : (v.id as (typeof VERTICALS)[number]["id"]),
           }}
           aria-current={v.id === active ? "page" : undefined}

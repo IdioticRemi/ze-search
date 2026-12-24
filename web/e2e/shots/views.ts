@@ -18,6 +18,7 @@ export type ViewGroup =
   | "none-japanese"
   | "none-frontends"
   | "none-weather"
+  | "none-translate"
   | "key"
   | "setup";
 
@@ -104,6 +105,11 @@ export const VIEW_DEFS = [
   { name: "weather-failed", group: "none-weather", core: false },
   { name: "weather-no-home", group: "none-weather", core: false },
   { name: "settings-weather", group: "none-weather", core: false },
+  // Translation service, answered by the stub.
+  { name: "translate", group: "none-translate", core: false },
+  { name: "translate-dictionary", group: "none-translate", core: false },
+  { name: "translate-offer", group: "none-translate", core: false },
+  { name: "settings-translate", group: "none-translate", core: false },
 
   // Private profile / key mode views.
   { name: "sign-in", group: "key", core: false },

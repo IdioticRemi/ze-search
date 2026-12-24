@@ -25,6 +25,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/search"
 	"github.com/IdioticRemi/ze-search/internal/search/urlnorm"
 	"github.com/IdioticRemi/ze-search/internal/store"
+	"github.com/IdioticRemi/ze-search/internal/translate"
 )
 
 const (
@@ -92,6 +93,9 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 			target := "/"
 			if rest != "" {
 				params := url.Values{"q": {rest}, "ai": {"1"}}
+				if _, ok := translate.Recognize(rest); ok {
+					params.Set("web", "1") // asking the AI by name is explicit enough
+				}
 				if lens := r.URL.Query().Get("lens"); lens != "" {
 					params.Set("lens", lens)
 				}
@@ -137,6 +141,7 @@ type searchInput struct {
 	lens     *api.Lens
 	omit     []string
 	bounds   *api.MapBounds
+	web      bool // "Search the web": search even if it asks for a translation
 }
 
 func validSearchLanguage(lang string) bool {
@@ -181,7 +186,7 @@ func (s *Server) loadLens(w http.ResponseWriter, r *http.Request, raw string) (*
 // parseSearchInput validates q, page, time, lang, type and lens before either endpoint runs.
 func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searchInput, bool) {
 	qs := r.URL.Query()
-	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time")), vertical: provider.VerticalWeb}
+	in := searchInput{text: strings.TrimSpace(qs.Get("q")), cursor: qs.Get("page"), time: api.TimeRange(qs.Get("time")), vertical: provider.VerticalWeb, web: qs.Get("web") == "1"}
 	if qs.Has("lens") {
 		lens, ok := s.loadLens(w, r, qs.Get("lens"))
 		if !ok {
@@ -246,6 +251,21 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 		}
 		in.bounds = &b
 	}
+	if len(in.text) > maxQueryLen && utf8.ValidString(in.text) && translate.MayAsk(in.text) {
+		// The browser cuts other long searches itself. This one it left whole,
+		// because only the end says whether it asks for a translation.
+		tr := s.translation(in)
+		unknown := translate.StartsWithVerb(in.text) || len(in.text) > translate.MaxRecognized
+		if tr != nil && tr.Held || !in.web && s.canTranslate() && unknown {
+			writeError(w, http.StatusBadRequest, "invalid_query", "this text is too long to translate here; try a shorter part of it")
+			return in, false
+		}
+		cut := maxQueryLen
+		for !utf8.RuneStart(in.text[cut]) {
+			cut--
+		}
+		in.text = strings.TrimSpace(in.text[:cut])
+	}
 	if code, msg := checkSearchText(in); code != "" {
 		writeError(w, http.StatusBadRequest, code, msg)
 		return in, false
@@ -281,6 +301,12 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput,
 }
 
 func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in searchInput, forAI bool) (*api.SearchResponse, paywall.Policy, error) {
+	// Every search and AI answer passes here, so this is what keeps a clear
+	// translation request from all providers.
+	translation := s.translation(in)
+	if translation != nil && translation.Held {
+		return &api.SearchResponse{Query: in.text, Results: []api.Result{}, Answers: []api.Answer{}, Suggestions: []string{}, Corrections: []string{}, Degraded: []api.Degraded{}, Translation: translation}, paywall.Policy{}, nil
+	}
 	p := s.principal(r)
 	uid := p.userID
 	prefs, err := s.store.Prefs(ctx, uid)
@@ -376,6 +402,9 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 	}
 	cp := *resp
 	cp.Query = in.text
+	if in.vertical == provider.VerticalWeb && in.cursor == "" {
+		cp.Translation = translation
+	}
 	if len(lensDomains) > 0 && text != in.text {
 		cp.Corrections = cleanLensSuggestions(resp.Corrections, in.text, text)
 		cp.Suggestions = cleanLensSuggestions(resp.Suggestions, in.text, text)
@@ -568,7 +597,7 @@ func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 							list = append(list, "!"+b.Trigger)
 						}
 					}
-				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions && !looksSensitive(q) {
+				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions && !looksSensitive(q) && !translate.StartsWithVerb(q) && !s.asksToTranslate(q) {
 					if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
 						list = got
 					}

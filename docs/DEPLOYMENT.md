@@ -26,7 +26,7 @@ Set `ZE_AUTH` to `none` or `key`, or leave it unset and choose in the [first-run
 In `ZE_AUTH=key` mode, ze-search protects against:
 
 - **Another user** reading or modifying your profile, settings, bangs, lenses, site rules, tags, caches, or AI streams.
-- **Database-only disclosure** (`ze-search.db` without `ZE_SECRET_KEY`): personal settings, home coordinates, domain rules, tags, dismissals, custom bangs, lenses, watched search queries with their seen links and found alerts, provider URLs/config/secrets, AI endpoint/model/key, and the image-signing key are encrypted before SQLite receives them. Credentials are stored only as domain-separated keyed HMAC verifiers.
+- **Database-only disclosure** (`ze-search.db` without `ZE_SECRET_KEY`): personal settings, home coordinates, domain rules, tags, dismissals, custom bangs, lenses, watched search queries with their seen links and found alerts, provider URLs/config/secrets, AI endpoint/model/key, the translation service address, and the image-signing key are encrypted before SQLite receives them. Credentials are stored only as domain-separated keyed HMAC verifiers.
 
 Understand what remains outside server-side storage encryption:
 
@@ -328,7 +328,7 @@ Send the printed `https://search.example.com/invite#t=<token>` link to the new u
 ### Personal Settings (`/settings`) vs Installation Management (`/manage`)
 
 - **Personal Settings (`/settings`):** Account (Profile ID, sign out, replace key, delete profile), Appearance (device-local), Search preferences, personal AI automatic-answer toggle (with read-only installation availability), Site rules & tags, Lenses, Custom bangs, and Browser setup. No provider URLs, AI endpoint/key settings, or provider tests appear here.
-- **Installation Management (`/manage`):** Separate sign-in with the management key (`SameSite=Strict`, `Path=/manage`, fixed 15-minute session). Configure, reorder, and test search providers; configure the shared AI endpoint, API key, model, and "Go deeper" capability.
+- **Installation Management (`/manage`):** Separate sign-in with the management key (`SameSite=Strict`, `Path=/manage`, fixed 15-minute session). Configure, reorder, and test search providers; configure the shared AI endpoint, API key, model, and "Go deeper" capability; set up the Japanese dictionary and the translation service.
 
 ### Separate recovery paths
 
@@ -386,6 +386,22 @@ In **Settings → AI answers** (`none` mode) or **`/manage`** (`key` mode):
 2. Add an **API key** if required (needs `ZE_SECRET_KEY`; keyless local endpoints like Ollama work without one).
 3. Click **Find models** to verify the endpoint and pick a model, then turn on **Enable AI answers**.
 4. Optionally turn on **Read pages for deeper answers** to add a **Go deeper** button that fetches up to the top 3 result pages from your server when requested.
+
+### Optional translation
+
+ze-search can show a translation above the results, or instead of them, using a service that you run next to it. Nothing is downloaded to the browser, and without a service ze-search uses no extra memory.
+
+The recommended one is [MTranServer](https://github.com/xxnuo/MTranServer) (Apache-2.0) with Mozilla's Firefox translation models, which run on a CPU. With English and Japanese in both directions it used 714 MB (894 MB at its peak), and about 1.3 GB once French was in use as well. It releases that memory after a minute without use, so the first translation afterwards takes about a second longer.
+
+1. Add the `mtranserver` service from [`deploy/compose.yaml`](../deploy/compose.yaml). It publishes no port: only containers on the same Compose network can reach it.
+2. Start it, and enter `http://mtranserver:8989` in **Settings → Translation** (`none` mode) or **`/manage`** (`key` mode).
+3. Click **Test**, which downloads the models for English and Japanese from Mozilla (325 MB on disk once prepared). If it takes too long, wait a minute and test again. Then turn on **Translate phrases** and save.
+4. Translate once in each direction you want to use. Other languages go through English, so French to Japanese needs French to English and English to Japanese.
+5. Set `MT_OFFLINE: "true"` and recreate the container. From then on it never uses the network, and languages you haven't used give an error.
+
+Keep it on its default `fast` mode. Its other modes use Tencent's HY-MT models, which need far more memory and have a licence of their own: the one for HY-MT1.5 excludes the EU, the UK and South Korea.
+
+Any other service with the DeepLX API works, at the address it documents (`/deeplx` is added when the address has no path). [LinguaSpark](https://github.com/LinguaSpark/server) (AGPL-3.0) runs the same models in 281 MB with English, French and Japanese, but has no versioned releases, needs its models added by hand, and garbled some short greetings and long texts when we compared them. Phrases are sent to whatever address you enter, so don't use a public one. Services that need a token aren't supported: keep them on a private network instead.
 
 ---
 

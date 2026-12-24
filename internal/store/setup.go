@@ -113,6 +113,10 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 // on and when it was last checked for updates.
 const japaneseSettingKey = "japanese"
 
+// translateSettingKey belongs to internal/translate. It holds the address of a
+// service on the owner's network, so it is sealed like the AI endpoint.
+const translateSettingKey = "translate"
+
 const tabsSettingKey = "tabs"
 
 type tabsSetting struct {
