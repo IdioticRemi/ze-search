@@ -153,7 +153,7 @@ export function destination(url: string, frontends: readonly Frontend[]): Destin
     }
   }
   const to = match && parse(match.origin);
-  if (!match || !to || to.hostname === host) return null;
+  if (!match || !to || to.host === host) return null;
   const preset = PRESETS.find((p) => p.site === match.site);
   const path = preset ? preset.map(host.replace(/^www\./, ""), from) : from.pathname + from.search;
   return path === null ? null : { href: to.origin + path + from.hash, host: to.host };

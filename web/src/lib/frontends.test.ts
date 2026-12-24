@@ -86,4 +86,6 @@ test("the most specific rule wins, and the label keeps the port", () => {
   });
   expect(destination("https://fr.wiki.example/x", list)?.host).toBe("a.example");
   expect(destination("https://en.wiki.example/x", [])).toBeNull();
+  const samePort = [{ site: "wiki.example", origin: "https://wiki.example:8443" }];
+  expect(destination("https://wiki.example/x", samePort)?.href).toBe("https://wiki.example:8443/x");
 });
