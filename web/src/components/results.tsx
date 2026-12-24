@@ -12,11 +12,11 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import type { Answer, Degraded, Infobox, Rates, Result } from "../gen/api";
 import { MetadataDetail, ResultMetadata } from "./result-metadata";
 import { SaveToggle } from "./save-toggle";
+import { OpensIn, OutLink } from "./out-link";
 import { formatPublished, highlight } from "../lib/format";
 import type { InstantAnswer, InstantContext } from "../lib/instant";
 import { convert, describeQuery, type CurrencyQuery } from "../lib/instant/currency";
 import type { SearchLanguage } from "../lib/languages";
-import { linkProps } from "../lib/links";
 import type { VerticalId } from "../lib/verticals";
 import { PROVIDER_LABELS, providerLabel, sourceSummary } from "../lib/sources";
 
@@ -111,16 +111,17 @@ export function ResultItem({
           />
         </div>
         <h2 className="text-[1.125rem] leading-[1.5625rem] font-medium text-pretty sm:text-[1.25rem] sm:leading-[1.6875rem]">
-          <a
-            href={result.url}
-            {...linkProps(newTab)}
+          <OutLink
+            url={result.url}
+            newTab={newTab}
             data-result-link
             className="text-link decoration-1 underline-offset-[3px] visited:text-visited group-hover/result:underline focus-visible:underline focus-visible:outline-none after:absolute after:inset-0"
           >
             {result.title}
-          </a>
+          </OutLink>
         </h2>
       </div>
+      <OpensIn url={result.url} className="mt-0.5 block text-[0.8125rem]" />
       {showSources && sources && (
         <p id={sourcesId} className="mt-1 font-mono text-[0.75rem] text-muted">
           via {sources.text}
@@ -190,9 +191,9 @@ export function AnswerCard({ answers }: { answers: Answer[] }) {
       {answers.map((a, i) => (
         <p key={i} className="text-[1.15rem] font-medium break-words text-fg">
           {a.url ? (
-            <a href={a.url} rel="noreferrer" className="hover:underline">
+            <OutLink url={a.url} newTab={false} className="hover:underline">
               {a.text}
-            </a>
+            </OutLink>
           ) : (
             a.text
           )}
@@ -448,13 +449,14 @@ export function InfoboxCard({
           <ul className="mt-4 flex flex-wrap gap-1.5">
             {box.links.slice(0, 8).map((l) => (
               <li key={l.url}>
-                <a
-                  href={l.url}
-                  {...linkProps(newTab)}
+                <OutLink
+                  url={l.url}
+                  newTab={newTab}
                   className="inline-flex items-center rounded-full border border-line px-2.5 py-1 text-[0.8rem] text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
                 >
                   {l.title}
-                </a>
+                  <OpensIn url={l.url} className="ml-1.5 text-[0.75rem]" />
+                </OutLink>
               </li>
             ))}
           </ul>
@@ -498,14 +500,14 @@ function InfoboxPhoto({
     />
   );
   return page ? (
-    <a
-      href={page}
-      {...linkProps(newTab)}
+    <OutLink
+      url={page}
+      newTab={newTab}
       aria-label={`Image of ${title}, source page`}
       className={cls}
     >
       {img}
-    </a>
+    </OutLink>
   ) : (
     <div className={cls}>{img}</div>
   );

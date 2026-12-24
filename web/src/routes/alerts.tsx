@@ -26,7 +26,7 @@ import {
 } from "../lib/alerts";
 import { useAuthSession, useProfileMutation } from "../lib/auth";
 import { formatPublished } from "../lib/format";
-import { linkProps } from "../lib/links";
+import { OpensIn, OutLink } from "../components/out-link";
 import { usePrefs } from "../lib/queries";
 
 const button =
@@ -266,9 +266,9 @@ function Inbox({
                   className={`mt-2 size-2 shrink-0 rounded-full ${it.read ? "bg-transparent" : "bg-link"}`}
                 />
                 <div className="min-w-0 flex-1">
-                  <a
-                    href={it.url}
-                    {...linkProps(prefs.openInNewTab)}
+                  <OutLink
+                    url={it.url}
+                    newTab={prefs.openInNewTab}
                     onClick={() => opened(it)}
                     onAuxClick={(e) => {
                       if (e.button === 1) opened(it);
@@ -277,8 +277,9 @@ function Inbox({
                   >
                     {!it.read && <span className="sr-only">Unread: </span>}
                     {it.title || it.displayUrl || it.url}
-                  </a>
+                  </OutLink>
                   <p className="mt-0.5 truncate text-xs text-muted">{it.displayUrl || it.host}</p>
+                  <OpensIn url={it.url} className="mt-0.5 block text-xs" />
                   {it.snippet && (
                     <p className="mt-1 line-clamp-2 text-sm text-fg-soft">{it.snippet}</p>
                   )}

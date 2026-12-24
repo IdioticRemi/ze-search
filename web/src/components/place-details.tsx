@@ -10,6 +10,7 @@ import { weeklyOpeningHours } from "../lib/opening-hours";
 import { hasNestedPopup } from "../lib/overlays";
 import { useIsDesktop } from "../lib/use-desktop";
 import { HoursLine, PlaceActions } from "./places";
+import { OpensIn, OutLink } from "./out-link";
 
 function focusableElements(root: HTMLElement): HTMLElement[] {
   return [
@@ -219,13 +220,14 @@ export function PlaceDetails({
             <div>
               <dt className="text-xs font-medium text-muted">Website</dt>
               <dd className="mt-0.5">
-                <a
-                  href={place.website}
-                  {...linkProps(newTab)}
+                <OutLink
+                  url={place.website}
+                  newTab={newTab}
                   className="break-all text-link hover:underline focus-visible:underline"
                 >
                   {place.website}
-                </a>
+                </OutLink>
+                <OpensIn url={place.website} className="block text-xs" />
               </dd>
             </div>
           )}

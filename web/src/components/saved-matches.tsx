@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { linkProps } from "../lib/links";
 import { savedTitle, type SavedMatches } from "../lib/saved";
+import { OpensIn, OutLink } from "./out-link";
 
 /**
  * Saved items that match the search. No favicons: fetching one would tell the
@@ -32,18 +32,19 @@ export function SavedMatchesCard({ matches, newTab }: { matches: SavedMatches; n
           >
             <div className="flex min-w-0 items-baseline gap-2">
               {/* j/k step through these rows before the web results below. */}
-              <a
-                href={it.url}
-                {...linkProps(newTab)}
+              <OutLink
+                url={it.url}
+                newTab={newTab}
                 data-result-link
                 className="min-w-0 truncate text-[0.9375rem] font-medium text-link underline-offset-[3px] visited:text-visited after:absolute after:inset-0 hover:underline focus-visible:underline focus-visible:outline-none"
               >
                 {savedTitle(it)}
-              </a>
+              </OutLink>
               <span className="max-w-[40%] shrink-0 truncate text-[0.8125rem] text-muted">
                 {it.host}
               </span>
             </div>
+            <OpensIn url={it.url} className="truncate text-[0.8125rem]" />
             {it.notes.trim() && <p className="truncate text-sm text-fg-soft">{it.notes}</p>}
           </li>
         ))}

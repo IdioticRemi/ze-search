@@ -569,10 +569,11 @@ export const peekPage = (url: string, signature: string, signal: AbortSignal) =>
   });
 
 /** Omitted optional fields keep their stored value. */
-type OptionalPrefs = "articlePaywallCheck" | "peek" | "shortcuts";
+type OptionalPrefs = "articlePaywallCheck" | "peek" | "shortcuts" | "frontends";
 export type PrefsUpdate = Omit<Prefs, OptionalPrefs> & Partial<Pick<Prefs, OptionalPrefs>>;
 
-export const getPrefs = () => request<Prefs>("/api/prefs");
+/** Result links wait for the preferences, so a stalled request must fail. */
+export const getPrefs = () => request<Prefs>("/api/prefs", { signal: AbortSignal.timeout(10_000) });
 export const putPrefs = (p: PrefsUpdate, profileHeaderOverride?: string | null) =>
   request<Prefs>(
     "/api/prefs",

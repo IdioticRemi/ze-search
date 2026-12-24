@@ -470,6 +470,27 @@ export interface Prefs {
    * list hides the row.
    */
   shortcuts: Shortcut[];
+  /**
+   * Frontends are applied by the browser when it renders a link; everything
+   * else keeps the original address.
+   */
+  frontends: Frontend[];
+}
+/**
+ * Frontend opens links to a site in another address with the same structure,
+ * such as youtube.com in the owner's Invidious.
+ */
+export interface Frontend {
+  /**
+   * Site is a domain, matched with its subdomains. youtube.com, reddit.com
+   * and x.com also cover their other domains, such as youtu.be.
+   */
+  site: string;
+  /**
+   * Origin is a scheme, host and optional port. The server never contacts
+   * it, so private and plain-http addresses are allowed.
+   */
+  origin: string;
 }
 export type ShortcutKind = string;
 export const ShortcutKindBang: ShortcutKind = "bang";

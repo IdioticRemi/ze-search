@@ -21,6 +21,7 @@ import { SetupGapState } from "./setup-gaps";
 import { isSetupGap } from "../lib/api";
 import { LensEmpty } from "./lens-state";
 import { SavedNotices, SaveToggle } from "./save-toggle";
+import { OpensIn, OutLink } from "./out-link";
 
 type Props = {
   q: string;
@@ -551,15 +552,16 @@ function ViewerDetails({ result, newTab }: { result: Result; newTab: boolean }) 
       <h2 className="mt-1 line-clamp-3 text-[1.0625rem] leading-6 font-medium text-pretty text-fg">
         {result.title}
       </h2>
+      <OpensIn url={result.url} className="mt-1.5 block text-[0.8125rem]" />
       {meta && <p className="mt-1.5 text-[0.8125rem] text-muted tabular-nums">{meta}</p>}
       <div className="mt-4 flex gap-2 md:flex-col">
-        <a
-          href={result.url}
-          {...linkProps(newTab)}
+        <OutLink
+          url={result.url}
+          newTab={newTab}
           className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-fg px-4 text-sm font-medium text-bg hover:opacity-90 md:flex-none"
         >
           Visit page <ExternalLink aria-hidden className="size-4" />
-        </a>
+        </OutLink>
         <SaveToggle result={result} kind="image" variant="button" />
         {im?.originalUrl && (
           <a

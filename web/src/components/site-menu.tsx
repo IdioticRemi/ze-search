@@ -18,6 +18,8 @@ import {
   type SearchParams,
 } from "../lib/api";
 import { LEGACY_HISTORY_OWNER, markInternalSearchNavigation } from "../lib/history";
+import { destination, FrontendsContext } from "../lib/frontends";
+import { linkProps } from "../lib/links";
 import { usePrefs } from "../lib/queries";
 import {
   isRankEffect,
@@ -121,7 +123,9 @@ export function SiteMenuProvider({
   const [handle] = useState(() => Menu.createHandle<Result>());
   const statusId = useId();
   // List names only label list tags, which need an enabled list.
-  const enabled = usePrefs().tagLists.length > 0;
+  const prefs = usePrefs();
+  const enabled = prefs.tagLists.length > 0;
+  const frontends = useContext(FrontendsContext) ?? [];
   const lists = useQuery({ ...tagListsQuery, enabled }).data ?? [];
   const origin = useRef<HTMLElement | null>(null);
   const nextLinks = useRef<HTMLElement[]>([]);
@@ -320,6 +324,16 @@ export function SiteMenuProvider({
                           })}
                         </Menu.Group>
                         <Menu.Separator className="my-1 border-t border-line" />
+                        {destination(result.url, frontends) && (
+                          <Menu.LinkItem
+                            className={itemClass}
+                            href={result.url}
+                            {...linkProps(prefs.openInNewTab)}
+                            closeOnClick
+                          >
+                            Open original
+                          </Menu.LinkItem>
+                        )}
                         <Menu.LinkItem
                           className={itemClass}
                           href={`/search?${new URLSearchParams({ q: `site:${result.host} ${query}` }).toString()}`}

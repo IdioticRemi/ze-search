@@ -49,6 +49,7 @@ export const DEFAULT_PREFS: Prefs = {
     { kind: "bang", label: "GitHub", trigger: "gh" },
     { kind: "bang", label: "Reddit", trigger: "r" },
   ],
+  frontends: [],
   currencyRates: true,
   placesInWeb: true,
 };
@@ -197,6 +198,9 @@ function applyPrefsPatch(base: Prefs, patch: PrefsPatch): Prefs {
   };
 }
 
+/** The only preferences that can't change results. */
+const RESULT_NEUTRAL = new Set(["shortcuts", "peek", "frontends"]);
+
 type BoundPrefsPatch = {
   patch: PrefsPatch;
   epoch: number;
@@ -230,8 +234,8 @@ function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
 
 /**
  * Serialized optimistic preference update with server-confirmed rollback and
- * cross-device opt-out preservation (articlePaywallCheck, peek and shortcuts are
- * only included when explicitly patched, so unrelated saves on another device
+ * cross-device opt-out preservation (articlePaywallCheck, peek, shortcuts and
+ * frontends are only included when explicitly patched, so unrelated saves on another device
  * cannot re-enable them or bring back an old list).
  * Each mutation binds its own auth epoch and profile ID synchronously at call time
  * so queued saves from a prior profile can never adopt a new profile's header.
@@ -252,6 +256,7 @@ export function useUpdatePrefs() {
       if (patch.articlePaywallCheck === undefined) delete payload.articlePaywallCheck;
       if (patch.peek === undefined) delete payload.peek;
       if (patch.shortcuts === undefined) delete payload.shortcuts;
+      if (patch.frontends === undefined) delete payload.frontends;
       return profileId ? putPrefs(payload, profileId) : putPrefs(payload);
     },
     onMutate: async ({ patch, epoch, key }: BoundPrefsPatch) => {
@@ -286,8 +291,7 @@ export function useUpdatePrefs() {
         };
       }
       showPendingPrefs(qc, st);
-      // Shortcuts and Peek are the only preferences that can't change results.
-      if (saved && Object.keys(patch).some((k) => k !== "shortcuts" && k !== "peek")) {
+      if (saved && Object.keys(patch).some((k) => !RESULT_NEUTRAL.has(k))) {
         invalidateResults(qc);
       }
     },

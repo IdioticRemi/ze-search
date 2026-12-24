@@ -7,7 +7,6 @@ import type { Result } from "../gen/api";
 import { ApiError } from "../lib/api";
 import { formatPublished } from "../lib/format";
 import type { SearchLanguage } from "../lib/languages";
-import { linkProps } from "../lib/links";
 import { sourceSummary } from "../lib/sources";
 import { videoSearchQuery } from "../lib/queries";
 import type { SiteRules } from "../lib/site-rules";
@@ -26,6 +25,7 @@ import {
   SourcesButton,
   SourcesFailure,
 } from "./results";
+import { OpensIn, OutLink } from "./out-link";
 
 export function VideoResults({
   q,
@@ -253,15 +253,16 @@ function VideoRow({
       </div>
       <div className="min-w-0 flex-1">
         <h2 className="text-[1.125rem] leading-[1.5625rem] font-medium text-pretty sm:text-[1.25rem] sm:leading-[1.6875rem]">
-          <a
-            href={result.url}
-            {...linkProps(newTab)}
+          <OutLink
+            url={result.url}
+            newTab={newTab}
             data-result-link
             className="text-link underline-offset-[3px] visited:text-visited group-hover/result:underline focus-visible:underline focus-visible:outline-none after:absolute after:inset-0"
           >
             {result.title}
-          </a>
+          </OutLink>
         </h2>
+        <OpensIn url={result.url} className="mt-0.5 block text-[0.8125rem]" />
         <div className="mt-1">
           <ResultMetadata
             result={result}

@@ -450,6 +450,7 @@ func DefaultPrefs() api.Prefs {
 			{Kind: api.ShortcutKindBang, Label: "GitHub", Trigger: "gh"},
 			{Kind: api.ShortcutKindBang, Label: "Reddit", Trigger: "r"},
 		},
+		Frontends: []api.Frontend{},
 	}
 }
 
@@ -475,6 +476,9 @@ func normalizePrefs(p api.Prefs) api.Prefs {
 	}
 	if p.Shortcuts == nil {
 		p.Shortcuts = DefaultPrefs().Shortcuts
+	}
+	if p.Frontends == nil {
+		p.Frontends = []api.Frontend{}
 	}
 	switch p.ArticlePaywallCheck {
 	case api.ArticlePaywallCheckOff, api.ArticlePaywallCheckNews, api.ArticlePaywallCheckWebAndNews:
@@ -555,7 +559,7 @@ func (s *Store) SetPrefs(ctx context.Context, userID int64, p api.Prefs) error {
 
 // PreservePrefs marks fields an update omitted, which keep their stored value.
 type PreservePrefs struct {
-	TagLists, ArticlePaywallCheck, Shortcuts, Peek bool
+	TagLists, ArticlePaywallCheck, Shortcuts, Peek, Frontends bool
 }
 
 func (k PreservePrefs) apply(p *api.Prefs, current api.Prefs) {
@@ -570,6 +574,9 @@ func (k PreservePrefs) apply(p *api.Prefs, current api.Prefs) {
 	}
 	if k.Peek {
 		p.Peek = current.Peek
+	}
+	if k.Frontends {
+		p.Frontends = current.Frontends
 	}
 }
 

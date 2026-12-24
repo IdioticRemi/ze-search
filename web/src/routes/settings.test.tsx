@@ -266,7 +266,15 @@ test.each([
     const section = container.querySelector<HTMLElement>("#domains")!;
     const links = () => container.querySelectorAll('nav [aria-current="location"]');
     expect(links()).toHaveLength(1);
-    for (const id of ["appearance", "search", "domains", "lenses", "bangs", "browser"]) {
+    for (const id of [
+      "appearance",
+      "search",
+      "domains",
+      "frontends",
+      "lenses",
+      "bangs",
+      "browser",
+    ]) {
       const target = document.getElementById(id)!;
       target.getBoundingClientRect = () => ({ top: id === "domains" ? 24 : 500 }) as DOMRect;
       target.style.scrollMarginTop = "24px";

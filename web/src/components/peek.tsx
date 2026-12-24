@@ -9,10 +9,10 @@ import {
 } from "react";
 import type { PeekBlock, PeekSpan, Result } from "../gen/api";
 import { formatPublished } from "../lib/format";
-import { linkProps } from "../lib/links";
 import { hasOpenOverlay } from "../lib/overlays";
 import type { OpenPeek, Peek } from "../lib/peek";
 import { useIsDesktop } from "../lib/use-desktop";
+import { OpensIn, OutLink } from "./out-link";
 
 /** The open result: a panel beside the results, or a sheet on small screens. */
 export function PeekPanel({
@@ -173,11 +173,12 @@ function PeekContent({
           <p className="min-w-0 text-[0.8125rem] wrap-anywhere text-muted">
             {article?.host || result.host}
             {published && ` · ${published}`}
+            <OpensIn url={result.url} className="block" />
           </p>
-          <a href={result.url} {...linkProps(newTab)} className={actionClass}>
+          <OutLink url={result.url} newTab={newTab} className={actionClass}>
             Open site
             <ExternalLink aria-hidden className="size-3.5" />
-          </a>
+          </OutLink>
         </div>
       </div>
       {/* Outside the busy region, which may hold its announcements back. */}
@@ -319,14 +320,14 @@ function Spans({ spans, newTab }: { spans: PeekSpan[]; newTab: boolean }) {
   return spans.map((span, i) =>
     // The server only sends http(s) links; check again where it matters.
     span.href && /^https?:\/\//i.test(span.href) ? (
-      <a
+      <OutLink
         key={i}
-        href={span.href}
-        {...linkProps(newTab)}
+        url={span.href}
+        newTab={newTab}
         className="text-link underline decoration-1 underline-offset-[3px]"
       >
         {span.text}
-      </a>
+      </OutLink>
     ) : (
       <span key={i}>{span.text}</span>
     ),

@@ -32,11 +32,11 @@ import {
 } from "../lib/compare";
 import { formatPublished, highlight } from "../lib/format";
 import { languageLabel, type SearchLanguage } from "../lib/languages";
-import { linkProps } from "../lib/links";
 import { splitOmitParam } from "../lib/omit";
 import { isRankEffect, RANK_LABELS } from "../lib/site-rules";
 import { providerLabel } from "../lib/sources";
 import { Favicon } from "./favicon";
+import { OpensIn, OutLink } from "./out-link";
 
 type OverlapFilter = "all" | "shared" | "unique";
 
@@ -970,14 +970,15 @@ function CompareRow({
       </div>
 
       <h4 className="text-[0.975rem] leading-snug font-medium text-pretty">
-        <a
-          href={result.url}
-          {...linkProps(newTab)}
+        <OutLink
+          url={result.url}
+          newTab={newTab}
           className="text-link decoration-1 underline-offset-[2px] visited:text-visited hover:underline"
         >
           {result.title}
-        </a>
+        </OutLink>
       </h4>
+      <OpensIn url={result.url} className="mt-0.5 block text-xs" />
 
       {(result.snippet || published) && (
         <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-fg-soft">

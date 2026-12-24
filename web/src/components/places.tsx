@@ -10,6 +10,7 @@ import { isAndroid, useMapsTarget, type MapsTarget } from "../lib/device";
 import { linkProps } from "../lib/links";
 import { openingHours } from "../lib/opening-hours";
 import { SaveToggle } from "./save-toggle";
+import { OutLink } from "./out-link";
 
 export function HoursLine({
   place,
@@ -78,9 +79,9 @@ export function PlaceActions({
           Directions
         </a>
         {place.website && (
-          <a className={cls} href={place.website} {...linkProps(newTab)}>
+          <OutLink className={cls} url={place.website} newTab={newTab}>
             Website
-          </a>
+          </OutLink>
         )}
         {place.phone && (
           <a className={cls} href={`tel:${place.phone.replace(/[^+\d]/g, "")}`}>
