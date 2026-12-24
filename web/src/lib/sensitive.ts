@@ -10,7 +10,7 @@ const EMBEDDED_BASE64URL_TOKEN_RE = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{43})(?![A-
 const SENSITIVE_RES = [
   // Account-key and claim-link parameters, and sign-in links.
   /(?:^|[\s/?&#])(?:k|t)=[A-Za-z0-9_-]{16,}/gi,
-  /\/(?:access|claim|invite|recover|setup)#/gi,
+  /\/(?:access|claim|invite|recover|setup)#[^\s"'<>()]*/gi,
   // user:password@host
   /[a-z][a-z0-9+.-]{0,30}:\/\/[^/\s:@]+:[^/\s@]+@/gi,
   /\bbearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,

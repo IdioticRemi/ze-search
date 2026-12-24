@@ -6,45 +6,65 @@ import { looksSensitiveQuery } from "./sensitive";
  * the text isn't used for suggestions or lookups. Kept in memory only.
  */
 export type HeldPaste = {
-  /** The paste as the box shows it, or null when it's too large to compare. */
-  text: string | null;
+  /** Every short piece of the paste as the box shows it, or null when it's too large. */
+  pieces: ReadonlySet<string> | null;
   /** The cleaner search on offer; null once declined, or when there is none. */
   offer: CleanedPaste | null;
 };
+
+export type Insertion = { text: string; before: string; after: string };
 
 const MAX_COMPARED = 16_000;
 /** Shorter pieces are too common to say anything about the paste. */
 const PIECE = 6;
 
+function piecesOf(text: string): Set<string> | null {
+  if (text.length > MAX_COMPARED) return null;
+  const shown = text.replace(/[\r\n]+/g, " ");
+  const pieces = new Set<string>();
+  for (let i = 0; i + PIECE <= shown.length; i++) pieces.add(shown.slice(i, i + PIECE));
+  return pieces;
+}
+
 /** What to hold back after a paste, or null for ordinary text. `earlier` is still in the box. */
-export function pasteToHold(
-  paste: { text: string; before?: string; after?: string },
-  earlier: HeldPaste | null,
-): HeldPaste | null {
-  const offer = cleanPaste(paste.text, paste.before, paste.after);
-  if (!offer && !looksSensitiveQuery(boundPaste(paste.text))) return null;
-  const parts = earlier ? [earlier.text, paste.text] : [paste.text];
-  const whole = parts.every((t) => t !== null) ? parts.join("\n") : null;
-  const text = whole !== null && whole.length <= MAX_COMPARED ? whole : null;
-  return { text: text?.replace(/[\r\n]+/g, " ") ?? null, offer };
+export function pasteToHold(paste: Insertion, earlier: HeldPaste | null): HeldPaste | null {
+  // "!gh Error: ..." is a bang and an error.
+  const bang = /^\s*![^\s!]{1,64}\s+/.exec(paste.text)?.[0] ?? "";
+  const offer = cleanPaste(paste.text.slice(bang.length), paste.before + bang, paste.after);
+  if (!offer) {
+    // The words around it can show that it's a credential: "password: " and then a paste.
+    const { before, after } = paste;
+    const inPlace = `${before.slice(-MAX_COMPARED)}${boundPaste(paste.text)}${after.slice(0, MAX_COMPARED)}`;
+    if (!looksSensitiveQuery(boundPaste(paste.text)) && !looksSensitiveQuery(inPlace)) return null;
+  }
+  const pieces = piecesOf(paste.text);
+  if (!earlier || !pieces) return { pieces, offer };
+  const both = earlier.pieces && new Set([...earlier.pieces, ...pieces]);
+  return { pieces: both && both.size <= 2 * MAX_COMPARED ? both : null, offer };
 }
 
 /** Whether `value` still contains a piece of the held paste. */
 export function stillHolds(held: HeldPaste, value: string): boolean {
   if (value.trim().length < PIECE) return false;
-  if (held.text === null || value.length > MAX_COMPARED) return true;
+  if (held.pieces === null || value.length > MAX_COMPARED) return true;
   for (let i = 0; i + PIECE <= value.length; i++) {
-    if (held.text.includes(value.slice(i, i + PIECE))) return true;
+    if (held.pieces.has(value.slice(i, i + PIECE))) return true;
   }
   return false;
 }
 
-/** How much text one change put into the box. */
-export function insertedLength(before: string, after: string): number {
-  const shorter = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < shorter && before[start] === after[start]) start++;
+/** What one edit put into the box. The caret is left right after it. */
+export function insertion(previous: string, value: string, caret: number): Insertion {
+  const shorter = Math.min(previous.length, value.length);
   let end = 0;
-  while (end < shorter - start && before.at(-1 - end) === after.at(-1 - end)) end++;
-  return after.length - start - end;
+  const maxEnd = Math.min(shorter, value.length - caret);
+  while (end < maxEnd && previous.at(-1 - end) === value.at(-1 - end)) end++;
+  let start = 0;
+  while (start < shorter - end && previous[start] === value[start]) start++;
+  const stop = value.length - end;
+  return {
+    text: value.slice(start, stop),
+    before: value.slice(0, start),
+    after: value.slice(stop),
+  };
 }

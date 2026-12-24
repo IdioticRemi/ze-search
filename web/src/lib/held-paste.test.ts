@@ -1,31 +1,35 @@
 import { expect, test } from "vite-plus/test";
-import { insertedLength, pasteToHold, stillHolds } from "./held-paste";
+import { insertion, pasteToHold, stillHolds } from "./held-paste";
 
 const error = "Error: boom\n    at load (/home/alice/app.js:1:1)";
+const pasted = (text: string, before = "", after = "") => ({ text, before, after });
 
 test("holds a paste until no piece of it is left", () => {
-  const held = pasteToHold({ text: error }, null)!;
+  const held = pasteToHold(pasted(error), null)!;
   expect(held.offer?.query).toBe("Error: boom");
-  for (const left of ["x /home/alice", "boom at load", "alice/app"]) {
+  for (const left of ["x /home/alice", "boom     at load", "alice/app"]) {
     expect(stillHolds(held, left), left).toBe(true);
   }
   for (const left of ["", "boom", "rust axum"]) expect(stillHolds(held, left), left).toBe(false);
 
-  const token = pasteToHold({ text: `ghp_${"F".repeat(24)}` }, held)!;
+  const token = pasteToHold(pasted(`ghp_${"F".repeat(24)}`), held)!;
   expect(token.offer).toBeNull();
   expect(stillHolds(token, "fix ghp_FFF")).toBe(true);
   expect(stillHolds(token, "/home/alice"), "the earlier paste is still held").toBe(true);
 
-  const huge = pasteToHold({ text: `${error}\n`.repeat(1_000) }, null)!;
+  const huge = pasteToHold(pasted(`${error}\n`.repeat(1_000)), null)!;
   expect(stillHolds(huge, "anything")).toBe(true);
   expect(stillHolds(huge, "")).toBe(false);
 
-  expect(pasteToHold({ text: "rust axum router" }, null)).toBeNull();
+  const labelled = pasteToHold(pasted("example-private-value", "password: "), null)!;
+  expect(stillHolds(labelled, "example-private-value")).toBe(true);
+  expect(pasteToHold(pasted(`!gh ${error}`), null)?.offer?.query).toBe("!gh Error: boom");
+  expect(pasteToHold(pasted("rust axum router"), null)).toBeNull();
 });
 
-test("measures what one change inserted", () => {
-  expect(insertedLength("ab", "axxb")).toBe(2);
-  expect(insertedLength("aa", "aaa")).toBe(1);
-  expect(insertedLength("abc", "")).toBe(0);
-  expect(insertedLength("old", "new text")).toBe(8);
+test("finds what one edit inserted", () => {
+  expect(insertion("ab", "axxb", 3)).toEqual(pasted("xx", "a", "b"));
+  expect(insertion("Error: a", "Error: bError: a", 8)).toEqual(pasted("Error: b", "", "Error: a"));
+  expect(insertion("fix ", "fix Error: b", 12)).toEqual(pasted("Error: b", "fix "));
+  expect(insertion("abc", "", 0)).toEqual(pasted(""));
 });

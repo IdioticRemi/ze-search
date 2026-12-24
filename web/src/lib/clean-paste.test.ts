@@ -53,6 +53,24 @@ Node.js v22.11.0`,
     "TypeError: x is not a function at Object.run (/home/alice/a.js:1:2) at main (/home/alice/b.js:3:4)",
     "TypeError: x is not a function",
   ],
+  ["a short flattened trace", "TypeError: nil at f (/home/alice/a.js:1:1)", "TypeError: nil"],
+  [
+    "file URLs and paths after a colon",
+    "Error: from file:///C:/Users/Jane%20Doe/secret/app.mjs ENOENT:/home/alice/secret/app.js",
+    "Error: from app.mjs ENOENT:app.js",
+  ],
+  [
+    "web addresses with keys in them",
+    `Error: https://x.test/access#k=Ab1%5F${"c".repeat(40)} https://alice:secret@y.test/api?key=1 https://z.test/p?t=${"c".repeat(16)}&org=secret`,
+    "Error: https://x.test/access y.test/api https://z.test/p",
+  ],
+  [
+    "a quoted password",
+    'Error: refused password="my secret words" for db::ef',
+    "Error: refused for db::ef",
+  ],
+  ["apt", "E: Unable to open /home/alice/x.deb", "E: Unable to open x.deb"],
+  ["Windows line ends", "Error: boom\r\n    at load (/srv/a.js:1:1)\r\n", "Error: boom"],
   [
     "TypeScript",
     `src/lib/a.ts(12,7): error TS2322: Type 'string' is not assignable to type 'number'.
@@ -155,7 +173,7 @@ test.each(errors)("suggests a clean search for %s", (_, pasted, query) => {
   expect(got?.query).toBe(query);
   expect(got?.removed.length).toBeGreaterThan(0);
   expect(looksSensitiveQuery(got!.query)).toBe(false);
-  expect(cleanPaste(pasted.replaceAll("\n", "\r\n"))).toEqual(got);
+  expect(got!.query).not.toMatch(/alice|Jane|secret/);
 });
 
 test.each([
@@ -178,6 +196,12 @@ test.each([
   ],
   ["settings", "error: true\npath: /home/alice/x\nfatal: false"],
   ["JSON", `{\n  "error": "none",\n  "path": "/home/alice"\n}`],
+  ["a quoted search", 'grep "curl: (7) Connection refused" /var/log/syslog'],
+  ["types", "interface State {\n  isError: boolean\n  error: string | null\n}"],
+  ["an event handler", "function handle(\n  e: MouseEvent | KeyboardEvent\n) {}"],
+  ["YAML", 'onError: retry\nerror: "something went wrong"\nretries: 3'],
+  ["a Windows path", String.raw`E:\Users\Jane Doe\Documents\report.pdf`],
+  ["a contact card", "E: Jane Doe (jane@example.com)\nT: +32 2 555 0100"],
   ["an address", "Rue de la Loi 16\n1000 Brussels"],
   ["nothing", " \n "],
 ])("leaves %s alone", (_, pasted) => {

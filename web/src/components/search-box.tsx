@@ -38,7 +38,13 @@ import { convert } from "../lib/instant/currency";
 import { definitionSummary } from "../lib/instant/define";
 import { excessChars, tooLongText } from "../lib/query-limit";
 import { looksSensitiveQuery } from "../lib/sensitive";
-import { insertedLength, pasteToHold, stillHolds, type HeldPaste } from "../lib/held-paste";
+import {
+  insertion,
+  pasteToHold,
+  stillHolds,
+  type HeldPaste,
+  type Insertion,
+} from "../lib/held-paste";
 import { definitionQuery, prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
 import { bangLookupQuery } from "../lib/shortcuts";
 import { hasOpenModal } from "../lib/overlays";
@@ -93,10 +99,12 @@ const withoutBang = (s: string) =>
     .trim()
     .replace(/^![^\s!]*(\s+|$)/, "")
     .replace(/(^|\s+)![^\s!]*$/, "");
-/** Bangs redirect to another site, so the server's query limit doesn't apply. */
+/** Bangs redirect to another site, so the server's query limit doesn't apply. `!ai` stays here. */
 const redirects = (s: string) => {
   const text = s.trim();
-  return /^![^\s!]/.test(text) || /^![^\s!]+$/.test(text.slice(text.lastIndexOf(" ") + 1));
+  const last = text.slice(text.lastIndexOf(" ") + 1);
+  if (/^!ai(?:\s|$)/i.test(text) || /^!ai$/i.test(last)) return false;
+  return /^![^\s!]/.test(text) || /^![^\s!]+$/.test(last);
 };
 /** A completed leading bang ("!yt cats" → "yt"), confirmed once a space follows. */
 const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
@@ -155,9 +163,9 @@ export function SearchBox({
   // A pasted error or credential stays in the browser until the user searches.
   const [held, setHeld] = useState<HeldPaste | null>(null);
   // Undo can bring back a paste that was already replaced.
-  const lastHeld = useRef<HeldPaste | null>(null);
+  const pastHeld = useRef<HeldPaste[]>([]);
   const [warning, setWarning] = useState<string | null>(null);
-  const pasteRef = useRef<{ text: string; before: string; after: string } | null>(null);
+  const pasteRef = useRef<Insertion | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const choiceRef = useRef<HTMLButtonElement>(null);
   const offer = held?.offer ?? null;
@@ -380,17 +388,23 @@ export function SearchBox({
     });
   }
 
-  function update(raw: string) {
+  function update(raw: string, inputType = "") {
     if (panelRef.current) panelRef.current.scrollTop = 0;
     let v = raw;
     const paste = pasteRef.current;
     pasteRef.current = null;
     // Drops and a phone keyboard's clipboard button insert text without a paste event.
-    const inserted = paste ?? (insertedLength(displayedValue, v) >= 20 ? { text: v } : null);
-    const candidate = held ?? (inserted ? lastHeld.current : null);
-    const earlier = candidate && stillHolds(candidate, v) ? candidate : null;
+    const caret = inputRef.current?.selectionEnd ?? v.length;
+    const edit = paste ?? insertion(displayedValue, v, caret);
+    const inserted = paste || edit.text.length >= 8 ? edit : null;
+    const undone = inputType.startsWith("history");
+    const candidate =
+      held ?? (undone ? pastHeld.current.findLast((past) => stillHolds(past, v)) : null);
+    // Only what was there before counts, so new text can't match by chance.
+    const rest = inserted && !undone ? `${edit.before}\n${edit.after}` : v;
+    const earlier = candidate && stillHolds(candidate, rest) ? candidate : null;
     const hold = (inserted && pasteToHold(inserted, earlier)) ?? earlier;
-    if (hold) lastHeld.current = hold;
+    if (hold && hold !== held) pastHeld.current = [...pastHeld.current.slice(-4), hold];
     setHeld(hold);
     setWarning(null);
     v = v.replace(/[\r\n]+/g, " ");
@@ -400,8 +414,8 @@ export function SearchBox({
     setPreviewOption(null);
     setOpen(true);
     // "!yt " typed by hand: confirm the trigger, then turn it into a chip.
-    const trigger = chip || hold || looksSensitiveQuery(v) ? undefined : leadingBang(v);
-    if (!trigger) return;
+    const trigger = chip || hold ? undefined : leadingBang(v);
+    if (!trigger || looksSensitiveQuery(v)) return;
     const known = bangs.find((b) => b.trigger === trigger.toLowerCase());
     if (known) {
       activateChip(known, v.replace(/^!\S+\s+/, ""));
@@ -718,7 +732,7 @@ export function SearchBox({
           value={displayedValue}
           aria-invalid={tooLong || undefined}
           onPaste={onPaste}
-          onChange={(e) => update(e.target.value)}
+          onChange={(e) => update(e.target.value, (e.nativeEvent as Partial<InputEvent>).inputType)}
           onFocus={() => {
             if (suppressAutoFocusOpen.current) {
               suppressAutoFocusOpen.current = false;

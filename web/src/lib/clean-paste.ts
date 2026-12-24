@@ -46,7 +46,7 @@ const FRAMES = [
 const PYTHON_TRACE = /^(?:Traceback \(most recent call last\):|File "[^"]{1,500}", line \d+)/;
 /** "TypeError: message", "java.io.IOException", "Error [ERR_X]: message" */
 const TYPED =
-  /^(?:[A-Za-z_$][\w$]{0,80}\.){0,12}[\w$]{0,80}(?:Error|Exception)(?: \[[A-Z][A-Z0-9_]*\])?(?::\s|$)/;
+  /^(?:[A-Za-z_$][\w$]{0,80}\.){0,12}(?:[A-Z_$][\w$]{0,80})?(?:Error|Exception)(?: \[[A-Z][A-Z0-9_]*\])?(?::\s|$)/;
 const WRAPPER =
   /^(?:Exception in thread "[^"]{0,200}" |Caused by: |Uncaught (?:\(in promise\) )?|Unhandled(?: promise)? rejection:? )/i;
 const RUST_PANIC =
@@ -59,24 +59,31 @@ const LOG_PREFIX =
 const SOURCE_PREFIX = /^\S{1,500}?\.[a-z]{1,5}(?::\d+:\d+|\(\d+,\d+\))(?::| -) /;
 /** At least two words, so "error: true" in a config file doesn't count. */
 const LABELLED =
-  /^\[?(?:fatal error|fatal|panic|error|critical|severe|E)(?![a-z])(?:\[[A-Z]\d{3,5}\])?(?: TS\d{3,5})?\]?:? ?(?:\[[^\]]{1,80}\] ?)?(?=[^\s:]\S* \S)/i;
+  /^\[?(?:fatal error|fatal|panic|error|critical|severe)(?![a-z])(?:\[[A-Z]\d{3,5}\])?(?: TS\d{3,5})?\]?:? ?(?:\[[^\]]{1,80}\] ?)?(?=[^\s:]\S* \S)/i;
 const LABEL_MARK =
-  /^\[?(?:fatal error|fatal|panic|error|critical|severe|E)\b[^:\]\s]*(?: TS\d+)?[:\]]/i;
+  /^\[?(?:fatal error|fatal|panic|error|critical|severe)\b[^:\]\s]*(?: TS\d+)?[:\]]/i;
+/** `error: "text"` and `error: string | null` are settings and code. */
+const FIELD = /^\w+: (?:(["'`])[^"'`]{0,1000}\1|[\w.[\]]{1,80}(?: \| [\w.[\]"']{1,80})+)$/;
+const APT = /^E: (?:Unable|Could|Failed|Package|Sub-process|The|Version) /;
 const LOG_LEVEL = /^\[?(?:FATAL|ERROR|CRITICAL|SEVERE)\b/;
 /** What shells, libc and Go say after "program: " */
 const SYSTEM_MESSAGE =
   /^.{1,300}?: .*\b(?:command not found|no such file or directory|permission denied|connection (?:refused|reset by peer|timed out)|no such host|i\/o timeout|cannot access|segmentation fault|broken pipe|address already in use|no space left on device|is not recognized)\b(?!.*\?$)/i;
 const CRASH = /^(?:segmentation fault|bus error|illegal instruction)\b/i;
 
-type Headline = { text: string; index: number };
+/** `cut` names what was left out of the line itself. */
+type Headline = { text: string; index: number; cut?: string };
 
 function labelled(line: string): boolean {
   const text = line.replace(LOG_PREFIX, "");
-  if (/[{;,]$/.test(text)) return false;
+  if (/[{;,]$/.test(text) || FIELD.test(text)) return false;
   if (LABELLED.test(text) && LABEL_MARK.test(text)) return true;
   // "ERROR something broke" is only a log line when a time comes first.
   if (text !== line && LOG_LEVEL.test(text)) return true;
-  return CRASH.test(text) || SYSTEM_MESSAGE.test(text);
+  if (CRASH.test(text) || APT.test(text)) return true;
+  // A colon inside quotes is an argument, as in `grep "curl: (7) ..." file`.
+  const program = text.slice(0, text.indexOf(": "));
+  return SYSTEM_MESSAGE.test(text) && (program.match(/["'`]/g)?.length ?? 0) % 2 === 0;
 }
 
 /** A trace pasted from somewhere that flattens it, cut back to its message. */
@@ -98,18 +105,26 @@ function findHeadline(raw: string[]): Headline | null {
   const framed = lines.some((l) => FRAMES.some((re) => re.test(l)));
   const filled = lines.flatMap((l, i) => (l ? [i] : []));
   if (filled.length === 0) return null;
-  const at = (index: number, text = lines[index]): Headline => ({ text, index });
+  const at = (index: number, text = lines[index], cut?: string): Headline => ({
+    text,
+    index,
+    cut,
+  });
 
   if (filled.length === 1) {
     const text = flattened(lines[filled[0]]);
-    if (text !== lines[filled[0]]) return text ? at(filled[0], text) : null;
+    if (text !== lines[filled[0]]) return text ? at(filled[0], text, "the stack trace") : null;
   }
 
   for (const i of filled) {
     const panic = RUST_PANIC.exec(lines[i]);
     if (!panic) continue;
     const message = panic[1] ? i : filled.find((j) => j > i);
-    if (message !== undefined) return at(message, `panicked: ${panic[1] ?? lines[message]}`);
+    if (message !== undefined) {
+      return panic[1]
+        ? at(i, `panicked: ${panic[1]}`, "the source location")
+        : at(message, `panicked: ${lines[message]}`);
+    }
   }
 
   // Python prints the exception last, under the frames and without indentation.
@@ -148,7 +163,7 @@ function isCompilerLine(line: string): boolean {
   return /^\S{1,500}?\.go:/.test(line) || LABELLED.test(line.replace(SOURCE_PREFIX, ""));
 }
 
-const PATH_START = String.raw`(?<![\w.:/\\~@-])`;
+const PATH_START = String.raw`(?<![\w./\\~@-])`;
 /** A home folder may contain spaces, unlike other unquoted paths. */
 const HOME = String.raw`(?:/(?:home|Users)/|[A-Za-z]:[\\/]Users[\\/])[^\s\\/:"'<>|]{1,64}(?: [^\s\\/:"'<>|]{1,64}){0,2}[\\/]`;
 const ROOT = String.raw`(?:/(?=[^\s/])|~[\\/]|[A-Za-z]:[\\/]|\\\\(?=\w)|\$HOME/|%\w{1,40}%\\)`;
@@ -173,8 +188,14 @@ function pathName(path: string): string {
   return /^[\w.@+-]{1,80}\.[A-Za-z0-9]{1,8}$/.test(name) ? name : GAP;
 }
 
+/** A quoted value can hold spaces, which replaceSensitive stops at. */
+const QUOTED_SECRET_RE =
+  /\b(?:password|passwd|passphrase|secret|token|api[_-]?key)["']?\s{0,5}[:=]\s{0,5}(["'])[^"']{1,200}\1/gi;
+
 function isIPv6(s: string): boolean {
-  if ((s.match(/:/g)?.length ?? 0) < 2) return false;
+  const colons = s.match(/:/g)?.length ?? 0;
+  // "db::ef" is more likely a Rust or C++ name.
+  if (colons < 2 || (colons < 3 && !/\d/.test(s))) return false;
   try {
     return Boolean(new URL(`http://[${s}]`));
   } catch {
@@ -189,7 +210,14 @@ function redact(text: string, users: string[], removed: Set<string>): string {
     if (after !== out) removed.add(label);
     out = after;
   };
-  drop("passwords or keys", (s) => replaceSensitive(s, GAP));
+  // First, while the address is still whole.
+  drop("web address details", (s) =>
+    s.replace(
+      /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/[^\s?#"'<>()]{1,1000})[?#][^\s"'<>()]{0,2000}/gi,
+      "$1",
+    ),
+  );
+  drop("passwords or keys", (s) => replaceSensitive(s.replace(QUOTED_SECRET_RE, GAP), GAP));
   drop("email or login names", (s) =>
     s.replace(
       /(?<![\w.+-])([\w.+-]{1,64})@([\w-]{1,63}(?:\.[\w-]{1,63}){0,8})(:?)/g,
@@ -203,10 +231,7 @@ function redact(text: string, users: string[], removed: Set<string>): string {
       },
     ),
   );
-  out = out.replace(/\bfile:\/\/(?=\/)/g, "");
-  drop("web address details", (s) =>
-    s.replace(/(\bhttps?:\/\/[^\s?#"'<>()]{1,1000})[?#][^\s"'<>()]{0,2000}/gi, "$1"),
-  );
+  out = out.replace(/\bfile:\/\/(?:\/(?=[A-Za-z]:)|(?=\/))/g, "");
   drop("times", (s) =>
     s
       .replace(
@@ -299,8 +324,7 @@ export function cleanPaste(pasted: string, before = "", after = ""): CleanedPast
   const others = lines.filter((l, i) => l.trim() && i !== found.index).length;
   if (pasted.length > 2 * MAX_END) removed.add("the other lines");
   else if (others > 0) removed.add(others === 1 ? "1 other line" : `${others} other lines`);
-  else if (found.text.length < lines[found.index].trim().length - 40)
-    removed.add("the stack trace");
+  if (found.cut) removed.add(found.cut);
 
   const users = [...new Set([...lines.join("\n").matchAll(HOME_USER_RE)].map((m) => m[1]))]
     .filter((u) => !SHARED_USERS.test(u))

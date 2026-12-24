@@ -442,16 +442,29 @@ test("held text never leaves through a debounce or a bang lookup", async () => {
   await act(async () => input.focus());
 
   // Dropped text and a phone keyboard's clipboard button fire no paste event.
-  await typeInto(input, error);
+  await typeInto(input, "fix ");
+  await typeInto(input, `fix ${error}`);
   await wait();
+  expect(container.textContent).toContain("fix Error: boom");
   expect(container.textContent).toContain("Search for just the error?");
   // The pause that settles the paste must not send it once it is replaced.
   await typeInto(input, "cats");
   await wait();
   expect(container.textContent).not.toContain("Search for just the error?");
 
-  // Bringing it back, as undo does on one line, holds it again.
-  await typeInto(input, error.replace("\n", " "));
+  // An ordinary paste that shares a word with it brings nothing back.
+  await typeInto(input, "app.js:1 loader");
+  await wait();
+  expect(container.textContent).not.toContain("Search for just the error?");
+
+  // Undo brings it back on one line, and holds it again.
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+    input,
+    "/home/alice/app.js",
+  );
+  await act(async () =>
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyUndo" })),
+  );
   await wait();
   await typeInto(input, "/home/alice/app");
   await wait();
@@ -459,7 +472,10 @@ test("held text never leaves through a debounce or a bang lookup", async () => {
   await wait();
   await typeInto(input, `!ghp_${"F".repeat(24)} x`);
   await wait();
-  expect(vi.mocked(fetchSuggestions).mock.calls.map((c) => c[0])).toEqual(["cats"]);
+  expect(vi.mocked(fetchSuggestions).mock.calls.map((c) => c[0])).toEqual([
+    "cats",
+    "app.js:1 loader",
+  ]);
   expect(searchBangs).not.toHaveBeenCalled();
   expect(lookupBang).not.toHaveBeenCalled();
 });
