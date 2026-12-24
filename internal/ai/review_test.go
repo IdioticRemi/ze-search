@@ -23,6 +23,7 @@ func TestStreamCompletionMarkers(t *testing.T) {
 	}{
 		{"done marker", "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: [DONE]\n\n", nil},
 		{"finish_reason without DONE", "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}\n\n", nil},
+		{"token limit", "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n", ErrTruncated},
 		{"clean EOF mid-answer", "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", ErrIncomplete},
 		{"in-stream error", "data: {\"error\":{\"message\":\"echo: my secret question\"}}\n\n", ErrUpstream},
 	}

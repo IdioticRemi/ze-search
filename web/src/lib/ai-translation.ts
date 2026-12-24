@@ -23,15 +23,22 @@ type Answers = Partial<Record<TranslationAction, TranslationAnswer>>;
 
 /**
  * Asks the AI about one translation, only when `ask` is called, with one
- * request per call. Answers live in this component and nowhere else: unmount
- * it, or give it another key, when the translation changes.
+ * request per call. Answers live in this component: unmount it, or give it
+ * another key, when the translation changes. Only the readings of finished
+ * Japanese are kept for longer, in the memory of the tab (readingsQuery).
  */
 export function useAITranslation(translation: TranslationForAI, onSettled: () => void) {
   const [answers, setAnswers] = useState<Answers>({});
   const [shown, setShown] = useState<TranslationAction | null>(null);
-  // Set synchronously, so two presses in one render can't both send.
+  // Both are set synchronously: a press can come before the render that shows
+  // what happened, and must not send again.
+  const latest = useRef<Answers>({});
   const flight = useRef<{ action: TranslationAction; ctrl: AbortController } | null>(null);
 
+  const save = (next: Answers) => {
+    latest.current = next;
+    setAnswers(next);
+  };
   const abort = () => {
     flight.current?.ctrl.abort();
     flight.current = null;
@@ -39,7 +46,7 @@ export function useAITranslation(translation: TranslationForAI, onSettled: () =>
   useEffect(() => {
     const unsubscribe = onAuthReset(() => {
       abort();
-      setAnswers({});
+      save({});
       setShown(null);
     });
     return () => {
@@ -54,8 +61,8 @@ export function useAITranslation(translation: TranslationForAI, onSettled: () =>
     const dropped = flight.current?.action;
     abort();
     setShown(action);
-    if (dropped) setAnswers((all) => ({ ...all, [dropped]: undefined }));
-    if (answers[action]?.status === "done") return;
+    if (dropped) save({ ...latest.current, [dropped]: undefined });
+    if (latest.current[action]?.status === "done") return;
 
     const f = { action, ctrl: new AbortController() };
     flight.current = f;
@@ -67,8 +74,7 @@ export function useAITranslation(translation: TranslationForAI, onSettled: () =>
         abort();
         onSettled();
       }
-      const now = answer;
-      setAnswers((all) => ({ ...all, [action]: now }));
+      save({ ...latest.current, [action]: answer });
     };
     const fail = (message: string) => update({ status: "error", message });
     update({});
@@ -100,7 +106,7 @@ export function useAITranslation(translation: TranslationForAI, onSettled: () =>
       const action = flight.current?.action;
       if (!action) return;
       abort();
-      setAnswers((all) => ({ ...all, [action]: { ...all[action]!, status: "stopped" } }));
+      save({ ...latest.current, [action]: { ...latest.current[action]!, status: "stopped" } });
     },
   };
 }

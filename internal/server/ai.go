@@ -489,6 +489,11 @@ func classifyAIError(err error, keyMode bool) (code, msg string) {
 		return "ai_busy", "Too many AI requests right now. Try again in a moment."
 	case errors.Is(err, ai.ErrIncomplete):
 		return "ai_incomplete", "The AI response was cut off before it finished."
+	case errors.Is(err, ai.ErrTruncated):
+		if keyMode {
+			return "ai_truncated", "The AI reached its token limit before it finished."
+		}
+		return "ai_truncated", "The AI reached its token limit before it finished. You can raise it in Settings → AI answers."
 	case errors.Is(err, ai.ErrUpstream):
 		return "ai_upstream", "The AI endpoint reported an error while answering."
 	case errors.Is(err, context.DeadlineExceeded):

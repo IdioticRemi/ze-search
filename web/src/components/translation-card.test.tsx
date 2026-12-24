@@ -164,7 +164,12 @@ test("each action asks once, with four values, and plain text comes back", async
   await send(0, "meta", { model: "some-model", lang: "ja" });
   await send(0, "delta", { text: "<b>どこ" });
   await send(0, "delta", { text: "でしょうか</b>\n" });
-  await send(0, "done", {});
+  // A press right when it finishes doesn't ask again.
+  await act(async () => {
+    askAI.mock.calls[0][2]({ event: "done", data: "{}" });
+    button("Polite").click();
+  });
+  expect(askAI).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain("Polite version by AIsome-model");
   expect(container.textContent).toContain("<b>どこでしょうか</b>");
   expect(container.textContent).toContain("どこですか");

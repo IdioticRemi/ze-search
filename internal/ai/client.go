@@ -189,7 +189,13 @@ func (c *Client) Stream(ctx context.Context, opts ChatOptions, msgs []Message, o
 		}
 		for _, ch := range full.Choices {
 			if t := ch.Message.Content; t != "" {
-				return onDelta(t)
+				if err := onDelta(t); err != nil {
+					return err
+				}
+				if ch.FinishReason != nil && *ch.FinishReason == finishLength {
+					return ErrTruncated
+				}
+				return nil
 			}
 		}
 		return nil
@@ -220,12 +226,18 @@ var ErrIncomplete = errors.New("the AI response ended before it was complete")
 // text is never surfaced verbatim (it may echo the prompt or credentials).
 var ErrUpstream = errors.New("the AI endpoint reported an error")
 
+// ErrTruncated means the model reached its token limit. All text there is has
+// been passed on.
+var ErrTruncated = errors.New("the AI response reached the token limit")
+
+const finishLength = "length"
+
 // readSSE parses an OpenAI-style server-sent event stream. It only returns
 // nil when the stream explicitly completed.
 func readSSE(r io.Reader, onDelta func(string) error) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	finished := false
+	finished, truncated := false, false
 	for sc.Scan() {
 		line := sc.Text()
 		data, ok := strings.CutPrefix(line, "data:")
@@ -234,6 +246,9 @@ func readSSE(r io.Reader, onDelta func(string) error) error {
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
+			if truncated {
+				return ErrTruncated
+			}
 			return nil
 		}
 		if data == "" {
@@ -254,11 +269,15 @@ func readSSE(r io.Reader, onDelta func(string) error) error {
 			}
 			if ch.FinishReason != nil && *ch.FinishReason != "" {
 				finished = true // some servers omit [DONE] after the final chunk
+				truncated = *ch.FinishReason == finishLength
 			}
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return err
+	}
+	if truncated {
+		return ErrTruncated
 	}
 	if !finished {
 		return ErrIncomplete

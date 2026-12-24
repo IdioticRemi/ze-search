@@ -19,7 +19,7 @@ var stubAnswer = []string{"Axum ", "is ", "a ", "Rust ", "web ", "framework ", "
 var stubTranslationAnswers = map[string][]string{
 	"polite register": {"一番近い", "パン屋は", "どこに", "ありますか？"},
 	"casual register": {"一番近い", "パン屋は", "どこ？"},
-	"Explain":         {"一番近い (ichiban chikai) means “nearest”: 一番 makes 近い a superlative.\n\n", "どこですか asks where something is. ", "です keeps the question polite."},
+	"Explain":         {"一番近い (いちばん ちかい) means “nearest”: 一番 makes 近い a superlative.\n\n", "どこですか asks where something is. ", "です keeps the question polite."},
 }
 
 func aiStub() http.Handler {

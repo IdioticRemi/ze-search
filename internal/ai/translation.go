@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -35,7 +34,7 @@ Write plain text: no Markdown, no HTML, no headings.`
 var translationTasks = map[api.AITranslationAction]string{
 	api.AITranslationPolite: "Translate the phrase into {to} in a polite register, as said to a stranger, a customer or a superior. In Japanese, use です/ます or fitting keigo.",
 	api.AITranslationCasual: "Translate the phrase into {to} in a casual register, as said to a close friend. In Japanese, use plain forms.",
-	api.AITranslationExplain: "Explain the translation briefly, in {reader}: the word choice and the grammar that a learner should notice, quoting the words you explain. Say so if the translation is wrong or unnatural. " +
+	api.AITranslationExplain: "Explain the translation briefly, in {reader}: the word choice and the grammar that a learner should notice, quoting the words you explain. After quoting Japanese with kanji, give its reading in hiragana in parentheses. Say so if the translation is wrong or unnatural. " +
 		"Use at most 150 words, in short paragraphs.",
 }
 
@@ -61,7 +60,8 @@ func TranslationLanguage(in api.AITranslationRequest) string {
 }
 
 // BuildTranslation has nothing but the four values from the browser. They are
-// JSON, so that no text can end the field it is in.
+// JSON, so that no text can end the field it is in. It also has "<" escaped,
+// which the control tokens of many models start with.
 func BuildTranslation(in api.AITranslationRequest) []Message {
 	name := func(code, otherwise string) string {
 		if n := languageNames[code]; n != "" {
@@ -76,11 +76,7 @@ func BuildTranslation(in api.AITranslationRequest) []Message {
 	if in.Action != api.AITranslationExplain {
 		task += onlyTranslation
 	}
-	var data bytes.Buffer
-	enc := json.NewEncoder(&data)
-	enc.SetEscapeHTML(false) // models read "<" better than "\u003c"
-	// Strings always encode.
-	_ = enc.Encode(struct {
+	data, _ := json.Marshal(struct { // strings always encode
 		Phrase      string `json:"phrase"`
 		From        string `json:"from"`
 		Translation string `json:"translation"`
@@ -88,12 +84,12 @@ func BuildTranslation(in api.AITranslationRequest) []Message {
 	}{in.Phrase, name(in.From, "unknown"), in.Translation, name(in.To, "")})
 	return []Message{
 		{Role: "system", Content: translationPrompt + task + translationFormat},
-		{Role: "user", Content: strings.TrimSpace(data.String())},
+		{Role: "user", Content: string(data)},
 	}
 }
 
 // TranslationScoped streams the answer to an action on a translation. It is
 // never cached: only the browser keeps it.
 func (s *Service) TranslationScoped(ctx context.Context, scope string, in api.AITranslationRequest, emit func(string) error) error {
-	return s.stream(ctx, scope, func(time.Time) []Message { return BuildTranslation(in) }, nil, emit)
+	return s.stream(ctx, scope, func(time.Time) []Message { return BuildTranslation(in) }, nil, true, emit)
 }
