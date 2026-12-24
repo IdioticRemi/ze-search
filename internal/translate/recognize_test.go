@@ -48,6 +48,11 @@ func TestRecognize(t *testing.T) {
 		{"translate to french my link is https://example.com/map", "clear", "my link is https://example.com/map", "en", "fr"},
 		{"translate this to spanish: my kids speak in english", "clear", "my kids speak in english", "en", "es"},
 		{"translate to french: yes please", "clear", "yes please", "en", "fr"},
+		{"translate to french how are you please", "clear", "how are you", "en", "fr"},
+		{"translate to japanese good morning please", "clear", "good morning", "en", "ja"},
+		{"japanese word for cat please", "clear", "cat", "en", "ja"},
+		{"translate me va a doler to english", "clear", "me va a doler", "auto", "en"},
+		{"vertaal naar het japans waar is jouw paspoort", "clear", "waar is jouw paspoort", "nl", "ja"},
 		{"translate to japanese: please", "clear", "please", "en", "ja"},
 		{"traduis il a faim en anglais", "clear", "il a faim", "fr", "en"},
 		{"traduis tu me manques en anglais", "clear", "tu me manques", "fr", "en"},
@@ -175,7 +180,7 @@ func TestOrdinarySearchesAreNotClear(t *testing.T) {
 func TestStartsWithVerb(t *testing.T) {
 	for q, want := range map[string]bool{
 		"translate ": true, " Translate good": true, "please translate x": true, "traduire b": true,
-		"traduis ": true, "vertaal g": true, "vertalen ": true, "übersetze g": true, "translate\u00a0x": true, "U\u0308bersetze x": true, "kun je vertalen x": true, "please  translate x": true, "Übersetzen ": true, "ubersetzen x": true,
+		"traduis ": true, "vertaal g": true, "vertalen ": true, "übersetze g": true, "translate\u00a0x": true, "U\u0308bersetze x": true, "kun je vertalen x": true, "please  translate x": true, "translate\u0085x": true, "Übersetzen ": true, "ubersetzen x": true,
 		"translate": false, "translated books": false, "translation of x": false, "google translate x": false, "": false,
 	} {
 		if got := StartsWithVerb(q); got != want {

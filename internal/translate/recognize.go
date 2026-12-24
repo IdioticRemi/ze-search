@@ -134,7 +134,7 @@ var phrasings = []phrasing{
 		words: "de het een ik jij je wij we en van niet dat dit met voor mijn naar zijn u waar hoe is ben hou goedemorgen goedenavond dank wel bedankt",
 		sentence: regexp.MustCompile(`^(?:` + strings.Join([]string{
 			`(?:(?:ja|nee|hallo|hoi|sorry|bedankt|maar|en),? )?(?:ik|jij|je|u|hij|zij|ze|wij|we|jullie|het is|dit is|dat is|er is|er zijn) \S+ \S.*`,
-			`(?:(?:hoe|waar|wanneer|hoe laat|wat|hoeveel) )?(?:is|ben|bent|zijn|gaat|heb|hebt|heeft|kunt|mag|wil|wilt|kost|kosten|spreekt|spreek) (?:ik|jij|je|u|hij|zij|ze|wij|we|jullie|het|dit|dat|er|de|deze|mijn|onze|uw)\b.*`,
+			`(?:(?:hoe|waar|wanneer|hoe laat|wat|hoeveel) )?(?:is|ben|bent|zijn|gaat|heb|hebt|heeft|kunt|mag|wil|wilt|kost|kosten|spreekt|spreek) (?:ik|jij|je|u|hij|zij|ze|wij|we|jullie|het|dit|dat|er|de|deze|mijn|jouw|onze|uw)\b.*`,
 			`kan ik (?:u |je |met |hier )?(?:\S+ )*(?:hebben|betalen|krijgen|helpen|zien|proberen|bestellen|zitten)`,
 			`(?:de|het|mijn|onze|uw|jouw) \S.* (?:is|zijn|was|waren|heeft|hebben) \S.*`,
 			`(?:goede?(?:morgen|middag|navond|nacht)|goeiemorgen|dank (?:je|u)(?: wel)?|dankjewel|dankuwel|bedankt|alsjeblieft|alstublieft|tot (?:ziens|morgen|straks|later)|welterusten|slaap lekker|eet smakelijk|gefeliciteerd|hoe gaat het(?: met (?:je|u|jou))?|veel succes|geen probleem|graag gedaan)(?:,? (?:allemaal|mevrouw|meneer|voor .+|mijn \S+))?`,
@@ -155,7 +155,7 @@ var phrasings = []phrasing{
 		sentence: regexp.MustCompile(`^(?:` + strings.Join([]string{
 			`(?:(?:ja|nein|hallo|entschuldigung|danke|aber|und),? )?(?:ich|du|wir|ihr|er ist|sie ist|sie sind|es ist|es gibt|das ist) \S+ \S.*`,
 			`ich \S+ \S+`,
-			`(?:(?:wie|wo|wann|was|wie spat|wie viel) )?(?:ist|bin|bist|sind|geht|haben|habe|hast|hat|kannst|konnen|darf|mochten|sprechen|sprichst|kostet) (?:ich|du|er|sie|wir|ihr|es|das|der|die|mein\w*|unser\w*|ihre?)\b.*`,
+			`(?:(?:wie|wo|wann|was|wie spat|wie viel) )?(?:ist|bin|bist|sind|geht|haben|habe|hast|hat|kannst|konnen|darf|mochten|sprechen|sprichst|kostet) (?:ich|du|er|sie|wir|ihr|es|das|der|die|mein\w*|dein\w*|unser\w*|ihre?)\b.*`,
 			`kann ich (?:\S+ )*(?:haben|bezahlen|zahlen|bekommen|sehen|helfen|probieren|bestellen|sitzen)`,
 			`(?:der|die|das|mein|meine|unser|unsere|ihre?) \S.* (?:ist|sind|war|waren|hat|haben) \S.*`,
 			`wie heiss(?:t du|en sie)`, `ich heisse \S+`, `wie geht's`,
@@ -179,7 +179,6 @@ var (
 	// media are looked for in a language far more often than as a word.
 	media    = words(`books|movies|films|shows|series|episodes|news|subtitles|captions|music|songs|lyrics|anime|manga|comics|games|novels|magazines|newspapers|podcasts|radio|tv|television|audio|keyboards?|fonts?|wikipedia|websites?|apps?|lessons|courses?|classes|recipes|stories|poems|articles|jobs|videos|audiobooks|names|bible|dub|grammar|alphabet|numbers`)
 	operator = regexp.MustCompile(`(?i)(?:^|\s)(?:!\S|-\S|(?:site|filetype|intitle|inurl|lang):)|https?://|www\.`)
-	spaces   = regexp.MustCompile(`[\s\p{Z}]+`)
 	link     = regexp.MustCompile(`(?i)^(?:site:|https?://|www\.)\S+$`)
 	courtesy = regexp.MustCompile(`(?i),? (?:please|pls|svp|stp|s['’]il (?:te|vous) pla[iî]t|alsjeblieft|alstublieft|aub|bitte)$`)
 	opened   = regexp.MustCompile(`^` + quoted + `.+` + quoted[:len(quoted)-1] + `’」』]$`)
@@ -269,7 +268,7 @@ func (c compiled) language(name string) string {
 // StartsWithVerb reports whether text being typed is going to ask for a
 // translation: "translate " with the space, in any of the languages.
 func StartsWithVerb(q string) bool {
-	return starts.MatchString(spaces.ReplaceAllString(norm.NFC.String(q), " "))
+	return starts.MatchString(strings.Join(strings.Fields(norm.NFC.String(q+"|")), " "))
 }
 
 // MayAsk is for searches that are too long: it reports whether one starts like a
@@ -288,15 +287,18 @@ func Recognize(q string) (Request, bool) {
 		return Request{}, false
 	}
 	q = strings.TrimSpace(strings.TrimRight(strings.Join(strings.Fields(norm.NFC.String(q)), " "), "?？!！。. "))
-	if r, matched, ok := recognize(q); matched {
-		return r, ok
+	r, kind, ok := recognize(q)
+	// After a colon, "please" belongs to the text: "translate to french: yes
+	// please". Anywhere else it is for us: "how do you say cat in french please".
+	if short := courtesy.ReplaceAllString(q, ""); short != q && (!ok || kind != verbForm) {
+		if polite, _, ok := recognize(strings.TrimRight(short, "?？!！。., ")); ok {
+			return polite, true
+		}
 	}
-	// After the text, "please" belongs to it: "translate to french: yes please".
-	r, _, ok := recognize(strings.TrimRight(courtesy.ReplaceAllString(q, ""), "?？!！。., "))
 	return r, ok
 }
 
-func recognize(q string) (_ Request, matched, ok bool) {
+func recognize(q string) (Request, patternKind, bool) {
 	for _, c := range compiledPhrasings {
 		for _, p := range c.patterns {
 			m := p.re.FindStringSubmatch(q)
@@ -305,10 +307,10 @@ func recognize(q string) (_ Request, matched, ok bool) {
 			}
 			before := q[:p.re.FindStringSubmatchIndex(q)[2*p.text]]
 			r, ok := c.request(before, m[p.text], c.language(m[p.to]), c.language(m[p.from]), p.kind)
-			return r, true, ok
+			return r, p.kind, ok
 		}
 	}
-	return Request{}, false, false
+	return Request{}, 0, false
 }
 
 func (c compiled) request(before, raw, to, from string, kind patternKind) (Request, bool) {
@@ -386,8 +388,8 @@ func (c compiled) source(text, to string) string {
 
 // more has common words of languages that requests can't be phrased in.
 var more = map[string]string{
-	"es": "el la los las un una yo tu es y de no que mi me te para con por esta donde como a hola buenos buenas dias noches gracias quiero voy hora casa",
-	"it": "il lo la gli un una io tu e di non che mi ti per con sono dove come a al ciao buongiorno buonasera grazie voglio vado casa ora",
+	"es": "el la los las un una yo tu es y de no que mi me te para con por esta donde como a hola buenos buenas dias noches gracias quiero voy va hora casa",
+	"it": "il lo la gli un una io tu e di non che mi ti per con sono dove come a al ciao buongiorno buonasera grazie voglio vado va casa ora",
 	"pt": "o a os as um uma eu e de nao que meu me te para com onde como esta voce ola bom dia obrigado obrigada quero vou casa ao",
 }
 
