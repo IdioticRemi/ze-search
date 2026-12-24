@@ -14,14 +14,19 @@ import { TranslationAI } from "./translation-ai";
 
 const DETECT = { value: "auto", label: "Detect language" };
 
-const translated = (a: TranslateAnswer) =>
-  a.engine === "dictionary" ? headword(a.entries[0]) : a.text;
+/** In the language that was asked for: a Japanese word's meanings, not the word. */
+function translated(a: TranslateAnswer): string {
+  if (a.engine !== "dictionary") return a.text;
+  const [entry] = a.entries;
+  return a.to === "ja" ? headword(entry) : entry.senses[0].meanings.join("; ");
+}
 
-/** In the language that was asked for, unlike the headword of a Japanese word. */
-const translationForAI = (a: TranslateAnswer) =>
-  a.engine === "dictionary" && a.to !== "ja"
-    ? a.entries[0].senses[0].meanings.join("; ")
-    : translated(a);
+/** One meaning without its notes, "cat (esp. the domestic cat)", can be looked up again. */
+function toTranslateBack(a: TranslateAnswer): string {
+  if (a.engine !== "dictionary" || a.to === "ja") return translated(a);
+  const [meaning] = a.entries[0].senses[0].meanings;
+  return meaning.replace(/\s*\([^()]*\)\s*/g, " ").trim() || meaning;
+}
 
 /** Loaded when a translation is shown. The text stays in memory. */
 export default function TranslationCard({
@@ -83,7 +88,7 @@ export default function TranslationCard({
             aria-disabled={!data || from === "auto"}
             onClick={() => {
               if (data && from !== "auto") {
-                setRequest({ text: translated(data), from: request.to, to: from });
+                setRequest({ text: toTranslateBack(data), from: request.to, to: from });
               }
             }}
             className="grid size-9 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg aria-disabled:opacity-40 pointer-coarse:size-11"
@@ -156,10 +161,10 @@ export default function TranslationCard({
           )}
           {ai && (
             <TranslationAI
-              key={JSON.stringify([request, data.from, translationForAI(data)])}
+              key={JSON.stringify([request, data.from, translated(data)])}
               translation={{
                 phrase: request.text,
-                translation: translationForAI(data),
+                translation: translated(data),
                 from,
                 to: data.to,
               }}

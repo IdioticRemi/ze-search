@@ -228,8 +228,10 @@ test("stopping, switching, swapping and signing out end the request", async () =
   expect(askAI).toHaveBeenCalledTimes(5);
 });
 
-test("a Japanese word is sent with its meanings as the translation", async () => {
+test("a Japanese word is copied and sent as its meanings, and swapped as one of them", async () => {
   aiOn();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
   ask.mockResolvedValue(
     answer({
       engine: "dictionary",
@@ -243,7 +245,13 @@ test("a Japanese word is sent with its meanings as the translation", async () =>
           ruby: [{ text: "猫", reading: "ねこ" }],
           romaji: "neko",
           otherReadings: [],
-          senses: [{ partsOfSpeech: ["noun"], meanings: ["cat", "feline"], notes: [] }],
+          senses: [
+            {
+              partsOfSpeech: ["noun"],
+              meanings: ["cat (esp. the domestic cat)", "feline"],
+              notes: [],
+            },
+          ],
         },
       ],
     }),
@@ -251,5 +259,13 @@ test("a Japanese word is sent with its meanings as the translation", async () =>
   await render({ ...request, text: "猫", from: "ja", to: "en" });
   await vi.waitFor(() => expect(button("Explain")).toBeDefined());
   await act(async () => button("Explain").click());
-  expect(askAI.mock.calls[0][0]).toMatchObject({ phrase: "猫", translation: "cat; feline" });
+  expect(askAI.mock.calls[0][0]).toMatchObject({
+    phrase: "猫",
+    translation: "cat (esp. the domestic cat); feline",
+  });
+
+  await act(async () => button("Copy").click());
+  expect(writeText).toHaveBeenCalledWith("cat (esp. the domestic cat); feline");
+  await act(async () => button("Swap languages").click());
+  expect(lastAsked()).toEqual({ text: "cat", from: "en", to: "ja" });
 });
