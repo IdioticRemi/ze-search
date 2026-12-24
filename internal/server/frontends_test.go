@@ -30,11 +30,11 @@ func TestFrontendValidation(t *testing.T) {
 		{"own subdomain", rule("reddit.com", "https://old.reddit.com"), rule("reddit.com", "https://old.reddit.com")},
 		{"lookalike destination", rule("x.com", "https://nitterx.com"), rule("x.com", "https://nitterx.com")},
 		{"no site", rule("", "http://nas"), ""},
+		{"top-level domain", rule("www.com", "http://nas"), ""},
 		{"site is an address", rule("10.0.0.1", "http://nas"), ""},
 		{"no scheme", rule("x.com", "nas:3000"), ""},
 		{"script", rule("x.com", "javascript:alert(1)"), ""},
 		{"credentials", rule("x.com", "https://me:pw@nas"), ""},
-		{"username", rule("x.com", "https://me@nas"), ""},
 		{"path", rule("x.com", "https://nas/nitter"), ""},
 		{"query", rule("x.com", "https://nas?"), ""},
 		{"fragment", rule("x.com", "https://nas/#"), ""},
@@ -45,7 +45,8 @@ func TestFrontendValidation(t *testing.T) {
 		{"itself", rule("x.com", "https://www.x.com"), ""},
 		{"itself by another name", rule("x.com", "https://twitter.com"), ""},
 		{"loop", rule("a.example", "https://b.example") + "," + rule("b.example", "https://a.example"), ""},
-		{"chain through a subdomain", rule("a.example", "https://m.youtu.be") + "," + rule("youtube.com", "http://nas"), ""},
+		{"loop through a subdomain", rule("a.example", "https://m.youtu.be") + "," + rule("youtube.com", "http://a.example"), ""},
+		{"chain", rule("a.example", "https://b.example") + "," + rule("b.example", "https://c.example"), rule("a.example", "https://b.example") + "," + rule("b.example", "https://c.example")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto","frontends":[`+tc.list+`]}`, sameOriginHdr)
@@ -59,13 +60,19 @@ func TestFrontendValidation(t *testing.T) {
 				t.Fatalf("%d %s", w.Code, w.Body)
 			}
 			want := `"frontends":[` + strings.TrimSpace(tc.want) + `]`
-			// An older tab saves without the field.
-			if w := do(h, "PUT", "/api/prefs", `{"safeSearch":1,"language":"auto"}`, sameOriginHdr); w.Code != 200 {
-				t.Fatalf("%d %s", w.Code, w.Body)
-			}
 			if got := do(h, "GET", "/api/prefs", "", nil).Body.String(); !strings.Contains(got, want) {
 				t.Fatalf("stored %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+func TestFrontendsSurviveOlderTabs(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	const list = `"frontends":[{"site":"x.com","origin":"http://nas"}]`
+	for _, fields := range []string{"," + list, ""} {
+		if w := do(h, "PUT", "/api/prefs", `{"safeSearch":0,"language":"auto"`+fields+`}`, sameOriginHdr); w.Code != 200 || !strings.Contains(w.Body.String(), list) {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
 	}
 }

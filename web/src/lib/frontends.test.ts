@@ -22,7 +22,9 @@ test.each([
   [`https://music.youtube.com/watch?v=${id}`, `${INV}/watch?v=${id}`],
   ["https://www.youtube.com/@handle/videos", `${INV}/@handle/videos`],
   ["https://www.youtube.com/results?search_query=a+b", `${INV}/results?search_query=a+b`],
+  ["https://www.youtube.com/@handle/", `${INV}/@handle`],
   // Reddit
+  ["https://www.reddit.com/u/spez/submitted", "https://old.reddit.com/user/spez/submitted"],
   [
     "https://www.reddit.com/r/golang/comments/abc/t/?x=1#y",
     "https://old.reddit.com/r/golang/comments/abc/t/?x=1#y",
@@ -34,6 +36,7 @@ test.each([
   ["https://twitter.com/user/status/123?s=20", "http://nas:8080/user/status/123?s=20"],
   ["https://x.com/i/web/status/123", "http://nas:8080/i/status/123"],
   ["https://mobile.twitter.com/user", "http://nas:8080/user"],
+  ["https://x.com/hashtag/golang/", "http://nas:8080/hashtag/golang"],
   // Any other site
   ["https://en.wiki.example/a%2Fb//c?q=1&q=2#frag", "http://[fd00::1]:3000/a%2Fb//c?q=1&q=2#frag"],
 ])("%s opens in the front end", (url, want) => expect(open(url)).toBe(want));
@@ -61,6 +64,8 @@ test.each([
   "https://youtu.be/short",
   "https://music.youtube.com/explore",
   "https://www.reddit.com/settings",
+  "https://www.reddit.com/r/golang/s/AbCdEf1234",
+  "https://www.reddit.com/r/golang/comments",
   "https://x.com/settings",
   "https://x.com/i/spaces/1",
   // Already there, or not a web page

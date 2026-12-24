@@ -39,13 +39,19 @@ export function FrontendsSection() {
     setLast(next);
     save.mutate({ frontends: next }, { onSuccess });
   }
-  function add(e: FormEvent) {
+  function add(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (save.isPending) return;
+    // Keep showing the submitted site while it saves, or if it is refused.
+    setPicked(preset?.site ?? OTHER);
     const site = preset?.site ?? domain.trim();
+    const form = e.currentTarget;
     update([...frontends, { site, origin: origin.trim() }], () => {
       setDomain("");
       setOrigin("");
+      // The form is about to hide; don't take focus from anywhere else.
+      if (frontends.length + 1 >= MAX_FRONTENDS && form.contains(document.activeElement))
+        document.getElementById("frontends")?.focus();
     });
   }
   function remove(i: number) {
@@ -150,7 +156,8 @@ export function FrontendsSection() {
                 </button>
               </div>
               <p id="frontends-hint" className="text-[0.8125rem] text-muted">
-                {preset?.hint ?? "It must use the same paths as the original site."}
+                {preset?.hint ??
+                  "Subdomains are included; to cover only one, enter it, such as en.wikipedia.org. The front end must use the same paths as the site."}
               </p>
             </form>
           )}

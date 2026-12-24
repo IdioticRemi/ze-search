@@ -1,5 +1,5 @@
-import type { ComponentProps } from "react";
-import { useDestination } from "../lib/frontends";
+import { useContext, type ComponentProps } from "react";
+import { destination, FrontendsContext } from "../lib/frontends";
 import { linkProps } from "../lib/links";
 
 /**
@@ -12,14 +12,17 @@ export function OutLink({
   title,
   ...props
 }: Omit<ComponentProps<"a">, "href" | "target" | "rel"> & { url: string; newTab: boolean }) {
-  const to = useDestination(url);
+  const frontends = useContext(FrontendsContext);
+  const to = frontends && destination(url, frontends);
   // Small links have no room for a label, so each one says it here too.
   const hint = to ? `${title ? `${title} – opens` : "Opens"} in ${to.host}` : title;
-  return <a {...props} href={to?.href ?? url} title={hint} {...linkProps(newTab)} />;
+  // Until the rules load, a link must not open the site the user avoids.
+  const href = frontends && (to?.href ?? url);
+  return <a {...props} href={href} title={hint} {...linkProps(newTab)} />;
 }
 
 /** Names the front end a link opens in; nothing for links that open as they are. */
 export function OpensIn({ url, className = "" }: { url: string; className?: string }) {
-  const to = useDestination(url);
+  const to = destination(url, useContext(FrontendsContext) ?? []);
   return to && <span className={`wrap-anywhere text-muted ${className}`}>opens in {to.host}</span>;
 }

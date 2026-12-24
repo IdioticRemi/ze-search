@@ -1,5 +1,7 @@
-import { createContext, useContext } from "react";
+import { notifyManager, useQueryClient } from "@tanstack/react-query";
+import { createContext, useSyncExternalStore } from "react";
 import type { Frontend } from "../gen/api";
+import { prefsQuery } from "./queries";
 
 /** Limit enforced by the server. */
 export const MAX_FRONTENDS = 20;
@@ -16,19 +18,23 @@ type Preset = {
   map: (host: string, url: URL) => string | null;
 };
 
-const TABS = "(/(videos|shorts|streams|live|playlists|community|about))?/?$";
+/** Invidious and Nitter don't serve every page with a slash at the end. */
+const trimSlash = (pathname: string) => pathname.replace(/\/+$/, "") || "/";
+
+const TABS = "(/(videos|shorts|streams|live|playlists|community|posts|about))?$";
 const YOUTUBE_PATHS = [
   /^\/$/,
-  /^\/(shorts|embed|live|v|e)\/[\w-]{11}\/?$/,
-  /^\/hashtag\/[^/]+\/?$/,
+  /^\/(shorts|embed|live|v|e)\/[\w-]{11}$/,
+  /^\/hashtag\/[^/]+$/,
   new RegExp(`^/channel/UC[\\w-]{22}${TABS}`),
   new RegExp(`^/(@|c/|user/)[^/]+${TABS}`),
 ];
 
-function mapYouTube(host: string, { pathname, search, searchParams }: URL): string | null {
+function mapYouTube(host: string, { pathname: path, search, searchParams }: URL): string | null {
+  const pathname = trimSlash(path);
   const same = pathname + search;
   if (host === "youtu.be") {
-    const id = /^\/([\w-]{11})\/?$/.exec(pathname)?.[1];
+    const id = /^\/([\w-]{11})$/.exec(pathname)?.[1];
     return id && !searchParams.has("v") ? `/watch?v=${id}${search.replace("?", "&")}` : null;
   }
   if (!["youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"].includes(host))
@@ -46,9 +52,10 @@ const REDDIT_PATHS = [
   /^\/comments\/\w+(\/|$)/,
   /^\/r\/[\w+-]+\/?$/,
   /^\/r\/[\w+-]+\/(best|hot|new|top|rising|controversial|search)\/?$/,
-  /^\/r\/[\w+-]+\/(comments|s|wiki|duplicates)(\/|$)/,
-  /^\/(u|user)\/[\w-]+\/?$/,
-  /^\/(u|user)\/[\w-]+\/(submitted|comments)(\/|$)/,
+  // Not /r/<sub>/s/<id>: old.reddit.com doesn't open share links.
+  /^\/r\/[\w+-]+\/(comments|duplicates)\/\w+(\/|$)/,
+  /^\/r\/[\w+-]+\/wiki(\/|$)/,
+  /^\/user\/[\w-]+(\/(submitted|comments))?(\/|$)/,
 ];
 
 function mapReddit(host: string, { pathname, search }: URL): string | null {
@@ -61,21 +68,24 @@ function mapReddit(host: string, { pathname, search }: URL): string | null {
   // Only the new Reddit has gallery pages; the post has the same id.
   const gallery = /^\/gallery\/(\w+)\/?$/.exec(pathname)?.[1];
   if (gallery) return `/comments/${gallery}${search}`;
-  return REDDIT_PATHS.some((p) => p.test(pathname)) ? pathname + search : null;
+  // Redlib has a user's lists only under /user/.
+  const path = pathname.replace(/^\/u\//, "/user/");
+  return REDDIT_PATHS.some((p) => p.test(path)) ? path + search : null;
 }
 
 /** First path segments of X that aren't user names. */
 const X_PAGES =
   /^\/(about|account|compose|download|explore|hashtag|home|i|intent|jobs|login|logout|messages|notifications|oauth|privacy|search|settings|share|signup|tos|who_to_follow)(\/|$)/i;
 
-function mapX(host: string, { pathname, search, searchParams }: URL): string | null {
+function mapX(host: string, { pathname: path, search, searchParams }: URL): string | null {
+  const pathname = trimSlash(path);
   if (!/^(mobile\.|m\.)?(x|twitter)\.com$/.test(host)) return null;
-  const status = /^\/i\/(?:web\/)?status\/(\d+)\/?$/.exec(pathname)?.[1];
+  const status = /^\/i\/(?:web\/)?status\/(\d+)$/.exec(pathname)?.[1];
   if (status) return `/i/status/${status}${search}`;
   if (pathname === "/search") return searchParams.get("q") ? pathname + search : null;
-  if (pathname === "/" || /^\/hashtag\/[^/]+\/?$/.test(pathname)) return pathname + search;
+  if (pathname === "/" || /^\/hashtag\/[^/]+$/.test(pathname)) return pathname + search;
   if (X_PAGES.test(pathname)) return null;
-  return /^\/\w{1,15}(\/(with_replies|media|status(es)?\/\d+(\/(photo|video)\/\d)?))?\/?$/.test(
+  return /^\/\w{1,15}(\/(with_replies|media|status(es)?\/\d+(\/(photo|video)\/\d)?))?$/.test(
     pathname,
   )
     ? pathname + search
@@ -112,9 +122,13 @@ export const PRESETS: readonly Preset[] = [
 export type Destination = { href: string; host: string };
 
 function parse(url: string): URL | null {
-  if (!URL.canParse(url)) return null;
-  const u = new URL(url);
-  return u.protocol === "https:" || u.protocol === "http:" ? u : null;
+  // Not URL.canParse: Safari 16 doesn't have it.
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -145,7 +159,28 @@ export function destination(url: string, frontends: readonly Frontend[]): Destin
   return path === null ? null : { href: to.origin + path + from.hash, host: to.host };
 }
 
-/** The signed-in user's rules, provided once by the root layout. */
-export const FrontendsContext = createContext<readonly Frontend[]>([]);
+const NONE: readonly Frontend[] = [];
 
-export const useDestination = (url: string) => destination(url, useContext(FrontendsContext));
+/**
+ * The signed-in user's rules, provided once by the root layout; undefined
+ * while they load.
+ */
+export const FrontendsContext = createContext<readonly Frontend[] | undefined>(NONE);
+
+/**
+ * Reads the preferences that the page loads. It follows the cache rather than
+ * one query, so clearing a profile's data drops its rules at once.
+ */
+export function useLoadedFrontends(): readonly Frontend[] | undefined {
+  const qc = useQueryClient();
+  return useSyncExternalStore(
+    (changed) => qc.getQueryCache().subscribe(notifyManager.batchCalls(changed)),
+    () => {
+      const state = qc.getQueryState(prefsQuery.queryKey);
+      if (state?.data) return state.data.frontends ?? NONE;
+      // Links must keep working when the preferences can't be loaded.
+      const loading = !state || (state.fetchStatus === "fetching" && !state.fetchFailureCount);
+      return loading ? undefined : NONE;
+    },
+  );
+}

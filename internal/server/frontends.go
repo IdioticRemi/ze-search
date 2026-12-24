@@ -39,7 +39,8 @@ func cleanFrontends(in []api.Frontend) ([]api.Frontend, string) {
 		if main, ok := frontendSiteAliases[site]; ok {
 			site = main
 		}
-		if site == "" {
+		// Removing "www." can leave a whole top-level domain.
+		if !strings.Contains(site, ".") {
 			return nil, "enter a site like example.com"
 		}
 		if seen[site] {
@@ -53,39 +54,47 @@ func cleanFrontends(in []api.Frontend) ([]api.Frontend, string) {
 		out = append(out, api.Frontend{Site: site, Origin: origin})
 		hosts = append(hosts, host)
 	}
+	// next is the rule that links to each front end would follow in turn.
+	next := make([]int, len(out))
 	for i, host := range hosts {
+		next[i] = -1
+		best := 0
 		for j, f := range out {
-			switch covers, exact := frontendCovers(f.Site, host); {
-			case i == j && exact:
+			domain := frontendDomain(f.Site, host)
+			if i == j && domain != "" && strings.TrimPrefix(host, "www.") == domain {
 				return nil, "enter an address other than " + f.Site + " itself"
-			// A subdomain of the same site is fine, such as old.reddit.com.
-			case i != j && covers:
-				return nil, host + " is on " + f.Site + ", which has its own front end"
+			}
+			if len(domain) > best {
+				next[i], best = j, len(domain)
+			}
+		}
+		// A subdomain of the same site is fine, such as old.reddit.com.
+		if next[i] == i {
+			next[i] = -1
+		}
+	}
+	for i := range out {
+		for j, steps := next[i], 0; j >= 0 && steps < len(out); j, steps = next[j], steps+1 {
+			if j == i {
+				return nil, "the front end for " + out[i].Site + " leads back to it"
 			}
 		}
 	}
 	return out, ""
 }
 
-// frontendCovers reports whether links to host belong to site, and whether
-// host is one of the site's main addresses rather than another subdomain.
-func frontendCovers(site, host string) (covers, exact bool) {
-	key := strings.TrimPrefix(host, "www.")
-	if main, ok := frontendSiteAliases[key]; ok {
-		key = main
-	}
-	if key == site {
-		return true, true
-	}
-	if strings.HasSuffix(host, "."+site) {
-		return true, false
+// frontendDomain returns the domain of site that host is on, or "".
+func frontendDomain(site, host string) string {
+	on := func(domain string) bool { return host == domain || strings.HasSuffix(host, "."+domain) }
+	if on(site) {
+		return site
 	}
 	for alias, main := range frontendSiteAliases {
-		if main == site && strings.HasSuffix(host, "."+alias) {
-			return true, false
+		if main == site && on(alias) {
+			return alias
 		}
 	}
-	return false, false
+	return ""
 }
 
 var (

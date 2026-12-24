@@ -455,6 +455,7 @@ export function InfoboxCard({
                   className="inline-flex items-center rounded-full border border-line px-2.5 py-1 text-[0.8rem] text-fg-soft hover:border-line-strong hover:text-fg pointer-coarse:min-h-11"
                 >
                   {l.title}
+                  <OpensIn url={l.url} className="ml-1.5 text-[0.75rem]" />
                 </OutLink>
               </li>
             ))}

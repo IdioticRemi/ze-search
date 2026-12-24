@@ -125,7 +125,7 @@ export function SiteMenuProvider({
   // List names only label list tags, which need an enabled list.
   const prefs = usePrefs();
   const enabled = prefs.tagLists.length > 0;
-  const frontends = useContext(FrontendsContext);
+  const frontends = useContext(FrontendsContext) ?? [];
   const lists = useQuery({ ...tagListsQuery, enabled }).data ?? [];
   const origin = useRef<HTMLElement | null>(null);
   const nextLinks = useRef<HTMLElement[]>([]);
