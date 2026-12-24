@@ -50,18 +50,17 @@ const WEATHER = set(
 );
 
 /** "rain" alone is a word or a song, so these need a day. */
-const RAIN = set(
-  "rain",
+const RAIN = set("rain", "pluie", "regen");
+
+const RAIN_QUESTIONS = set(
   "rain forecast",
   "chance of rain",
   "is it raining",
   "is it going to rain",
   "will it rain",
-  "pluie",
   "va-t-il pleuvoir",
   "est-ce qu'il va pleuvoir",
   "pleut-il",
-  "regen",
   "gaat het regenen",
   "regent het",
   "regnet es",
@@ -83,7 +82,7 @@ export function weatherQuery(q: string): WeatherWhen | null {
     words.splice(from, at - from + 1);
   }
   const rest = words.join(" ");
-  if (WEATHER.has(rest)) return when ?? "today";
+  if (WEATHER.has(rest) || RAIN_QUESTIONS.has(rest)) return when ?? "today";
   return when && RAIN.has(rest) ? when : null;
 }
 

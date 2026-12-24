@@ -105,7 +105,7 @@ test("a missing home area or forecast is one line above the results", async ({ p
   await then("the forecast is back, in Fahrenheit", async () => {
     await expect(page.getByText(UNAVAILABLE)).toHaveCount(0);
     await expect(card(page)).toContainText("New York");
-    await expect(card(page)).toContainText("57°F");
+    await expect(card(page)).toContainText("48°F");
   });
 });
 

@@ -926,9 +926,9 @@ test("a failed forecast is one line, and the next search tries again", async () 
   vi.mocked(getWeather).mockResolvedValueOnce(
     sampleWeather(new Date("2026-11-16T23:00Z"), new Date("2026-11-17T12:00Z")),
   );
-  await act(async () => root.unmount());
-  root = createRoot(container);
+  mocks.params = { q: "weather today" }; // in the same page, without a reload
   await render();
+  expect(getWeather).toHaveBeenCalledTimes(2);
   expect(weatherCard()?.textContent).toContain("Ghent");
 });
 

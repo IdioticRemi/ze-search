@@ -25,7 +25,7 @@ function text(when: WeatherWhen, overrides?: Partial<Weather>, deviceZone = "Eur
 test("today has current conditions, the day's range, sun times and the credit", () => {
   const card = text("today");
   expect(card).toContain("Ghent · Now");
-  expect(card).toContain("9°CPartly cloudy");
+  expect(card).toContain("9°C Partly cloudy");
   expect(card).toContain("High 12°C · , Low 4°C");
   expect(card).toContain("10% chance of rain or snow");
   expect(card).toContain("Sunrise 8:00 · , Sunset 17:30");
@@ -38,7 +38,7 @@ test("tomorrow has that day's conditions and date, not the current ones", () => 
   expect(card).toContain("Tomorrow, Thursday 24 December");
   expect(card).toContain("Rain");
   expect(card).toContain("85% chance of rain or snow, 5.2 mm expected");
-  expect(card).not.toContain("9°CPartly cloudy");
+  expect(card).not.toContain("9°C Partly cloudy");
 });
 
 test("units, the zone and missing values come from the forecast", () => {

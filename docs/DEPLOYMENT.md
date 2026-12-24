@@ -49,7 +49,7 @@ Understand what remains outside server-side storage encryption:
 
 **Weather for your home area** (Settings → Search) is off by default in both modes. While it is off, the server never contacts Open-Meteo.
 
-- When a profile that turned it on searches for the weather, the server requests a forecast from [Open-Meteo](https://open-meteo.com/) (`api.open-meteo.com`) for the home area, rounded to 0.1 degrees (about 11 km north to south). The search, the area's name and the profile are not sent. Open-Meteo sees the server's IP address, and says that its web server logs can contain coordinates and are deleted after 90 days.
+- When a profile that turned it on searches for the weather, the server requests a forecast from [Open-Meteo](https://open-meteo.com/) (`api.open-meteo.com`) for the home area, rounded to 0.1 degrees (about 11 km north to south). The search, the area's name, the profile and the country are not sent. Open-Meteo sees the server's IP address, and says that its web server logs can contain coordinates and are deleted after 90 days.
 - Forecasts are cached in memory for 30 minutes, separately per profile. Forecasts and the rounded coordinates are never written to SQLite or logs. After a failure, the server waits 2 minutes before it asks again.
 - Open-Meteo's free service is for [non-commercial use](https://open-meteo.com/en/terms) only, below 10,000 calls a day. An installation that is used commercially needs a paid Open-Meteo plan, which ze-search doesn't support yet: leave the setting off there.
 
@@ -322,7 +322,7 @@ docker compose exec -T ze-search /ze-search accounts invite
 Send the printed `https://search.example.com/invite#t=<token>` link to the new user. When they confirm **Create private profile**:
 
 - They receive their own 43-character permanent account key and non-secret Profile ID.
-- Their profile starts with **neutral defaults**: no inherited home area, bangs, lenses, rules, tags, or reputation lists, and optional outbound features (autocomplete suggestions, automatic AI answers, local places, ECB currency rates, article paywall checks, Peek) start **off** until they turn them on after reading the privacy note in Settings.
+- Their profile starts with **neutral defaults**: no inherited home area, bangs, lenses, rules, tags, or reputation lists, and optional outbound features (autocomplete suggestions, automatic AI answers, local places, ECB currency rates, weather, article paywall checks, Peek) start **off** until they turn them on after reading the privacy note in Settings.
 - To sign in on a second device, paste the account key at `https://search.example.com/` or open the personal setup link `https://search.example.com/access#k=<account-key>`.
 
 ### Personal Settings (`/settings`) vs Installation Management (`/manage`)

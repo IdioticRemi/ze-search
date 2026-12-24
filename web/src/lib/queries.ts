@@ -296,7 +296,7 @@ export function useUpdatePrefs() {
       showPendingPrefs(qc, st);
       // A forecast for the previous home area must not outlive it.
       if ("homeArea" in patch || "weather" in patch) {
-        qc.removeQueries({ queryKey: weatherForecastQuery.queryKey });
+        void qc.resetQueries({ queryKey: ["weather"] });
       }
       if (saved && Object.keys(patch).some((k) => !RESULT_NEUTRAL.has(k))) {
         invalidateResults(qc);
@@ -328,15 +328,17 @@ export const ratesQuery = queryOptions({
 
 /**
  * Only requested for a weather query with the setting on; never retried. The
- * server caches forecasts and knows the time, so each search asks it again.
+ * server caches forecasts and knows the time, so each search asks it again. q is
+ * only in the key for that: it isn't sent.
  */
-export const weatherForecastQuery = queryOptions({
-  queryKey: ["weather"],
-  queryFn: ({ signal }) => getWeather(signal),
-  staleTime: 0,
-  retry: false,
-  refetchOnReconnect: false,
-});
+export const weatherForecastQuery = (q: string) =>
+  queryOptions({
+    queryKey: ["weather", q],
+    queryFn: ({ signal }) => getWeather(signal),
+    staleTime: 0,
+    retry: false,
+    refetchOnReconnect: false,
+  });
 
 /** The bundled dictionary never changes while the server runs. Failures aren't kept. */
 export const definitionQuery = (word: string) =>

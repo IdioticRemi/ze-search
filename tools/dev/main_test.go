@@ -94,7 +94,6 @@ func TestStubServesFixtures(t *testing.T) {
 		{"/fetch/api.search.brave.com/res/v1/music/search?q=x", 404, ""},
 		{"/fetch/api.mojeek.com/search?q=x", 404, ""},
 		{"/fetch/api.open-meteo.com/v1/forecast?latitude=48.9", 200, `"Europe/Paris"`},
-		{"/fetch/api.open-meteo.com/v1/forecast?temperature_unit=fahrenheit", 200, `"America/New_York"`},
 		{"/fetch/api.open-meteo.com/v1/forecast?latitude=-90.0", 503, ""},
 		{"/stub/weather", 200, `"latitude=48.9"`},
 		{"/config", 200, ""},

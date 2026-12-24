@@ -13,7 +13,9 @@ import {
   Moon,
   Sun,
   type LucideIcon,
+  type LucideProps,
 } from "lucide-react";
+import { createElement } from "react";
 import type { Weather } from "../gen/api";
 import { offsetMinutes } from "../lib/instant/dates";
 import { conditionLabel, weatherView, type WeatherWhen } from "../lib/instant/weather";
@@ -31,6 +33,11 @@ function conditionIcon(code: number, isDay: boolean): LucideIcon {
   if (code === 96 || code === 99) return CloudHail;
   if (code === 95) return CloudLightning;
   return Cloud;
+}
+
+/** Decorative: the condition is always written next to it. */
+function ConditionIcon({ code, isDay, ...props }: { code: number; isDay: boolean } & LucideProps) {
+  return createElement(conditionIcon(code, isDay), { "aria-hidden": true, ...props });
 }
 
 const frame = "rounded-xl border border-line bg-surface px-5 py-4";
@@ -52,19 +59,21 @@ export function WeatherCard({
   const { day, hours } = view;
   const degrees = (t: number) => `${Math.round(t)}°`;
   const unit = f.imperial ? "F" : "C";
-  const format = (t: number, options: Intl.DateTimeFormatOptions) =>
-    new Intl.DateTimeFormat(locale, { ...options, timeZone: f.timeZone }).format(t * 1000);
-  const time = (t: number) => format(t, { hour: "numeric", minute: "2-digit" });
+  // Formatters are slow to create, so the hours share them.
+  const formatter = (options: Intl.DateTimeFormatOptions) => {
+    const inZone = new Intl.DateTimeFormat(locale, { ...options, timeZone: f.timeZone });
+    return (t: number) => inZone.format(t * 1000);
+  };
+  const time = formatter({ hour: "numeric", minute: "2-digit" });
+  const wholeHour = formatter({ hour: "numeric" });
+  const date = formatter({ weekday: "long", day: "numeric", month: "long" });
   // Some zones are half an hour off, and so are their hours.
   const hour = (t: number) =>
-    offsetMinutes(t * 1000, f.timeZone) % 60 === 0 && t % 3600 === 0
-      ? format(t, { hour: "numeric" })
-      : time(t);
+    offsetMinutes(t * 1000, f.timeZone) % 60 === 0 && t % 3600 === 0 ? wholeHour(t) : time(t);
   const amount = new Intl.NumberFormat(locale, { maximumFractionDigits: f.imperial ? 2 : 1 });
 
   const now = when === "today";
   const code = now ? f.current.code : day.code;
-  const Icon = conditionIcon(code, now ? f.current.isDay : true);
   const elsewhere =
     offsetMinutes(f.now * 1000, f.timeZone) !== offsetMinutes(f.now * 1000, deviceZone);
   const rain = [
@@ -79,18 +88,22 @@ export function WeatherCard({
         <span className="font-medium text-fg">{f.area}</span>
         <span aria-hidden> · </span>
         {now ? "Now" : "Tomorrow"}
-        {!now &&
-          `, ${format(day.time + 12 * 3600, { weekday: "long", day: "numeric", month: "long" })}`}
+        {!now && `, ${date(day.time + 12 * 3600)}`}
       </h2>
       <div className="mt-1 flex flex-wrap items-center gap-x-6 gap-y-2">
         <p className="flex items-center gap-3">
-          <Icon aria-hidden className="size-9 shrink-0 text-fg-soft" strokeWidth={1.5} />
+          <ConditionIcon
+            code={code}
+            isDay={now ? f.current.isDay : true}
+            className="size-9 shrink-0 text-fg-soft"
+            strokeWidth={1.5}
+          />
           {now && (
             <span className="text-[2rem] leading-10 font-semibold text-fg tabular-nums">
               {degrees(f.current.temperature)}
               {unit}
             </span>
-          )}
+          )}{" "}
           <span className={now ? "text-fg" : "text-lg font-semibold text-fg"}>
             {conditionLabel(code)}
           </span>
@@ -121,16 +134,20 @@ export function WeatherCard({
       >
         <ol className="flex min-w-max">
           {hours.map((h) => {
-            const HourIcon = conditionIcon(h.code, h.isDay);
             return (
               <li
                 key={h.time}
-                className="flex w-13 shrink-0 flex-col items-center gap-1 text-center text-sm tabular-nums"
+                className="flex min-w-13 shrink-0 flex-col items-center gap-1 px-1 text-center text-sm tabular-nums"
               >
                 <span className="text-xs whitespace-nowrap text-muted">{hour(h.time)}</span>
-                <HourIcon aria-hidden className="size-5 text-fg-soft" strokeWidth={1.75} />
-                <span className="sr-only">{conditionLabel(h.code)}</span>
-                <span className="font-medium text-fg">{degrees(h.temperature)}</span>
+                <ConditionIcon
+                  code={h.code}
+                  isDay={h.isDay}
+                  className="size-5 text-fg-soft"
+                  strokeWidth={1.75}
+                />
+                <span className="sr-only">{conditionLabel(h.code)}</span>{" "}
+                <span className="font-medium text-fg">{degrees(h.temperature)}</span>{" "}
                 {h.rainChance !== undefined && (
                   <span className="flex items-center gap-0.5 text-xs text-muted">
                     <Droplet aria-hidden className="size-3" />

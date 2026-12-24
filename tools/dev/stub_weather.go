@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const weatherFixtures = "internal/weather/testdata"
+const weatherFixture = "internal/weather/testdata/paris.json"
 
 // weatherStub answers as Open-Meteo with a recorded forecast, moved to today.
 // It has no forecast for the South Pole, so journeys can reach the failure
@@ -32,16 +32,11 @@ func (s *weatherStub) serveForecast(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.queries = append(s.queries, r.URL.RawQuery)
 	s.mu.Unlock()
-	q := r.URL.Query()
-	if q.Get("latitude") == "-90.0" {
+	if r.URL.Query().Get("latitude") == "-90.0" {
 		http.Error(w, "stub: down", http.StatusServiceUnavailable)
 		return
 	}
-	name := "paris.json"
-	if q.Get("temperature_unit") == "fahrenheit" {
-		name = "new-york.json"
-	}
-	body, err := os.ReadFile(filepath.Join(s.root, weatherFixtures, name))
+	body, err := os.ReadFile(filepath.Join(s.root, weatherFixture))
 	if err == nil {
 		body, err = moveForecast(body, time.Now())
 	}

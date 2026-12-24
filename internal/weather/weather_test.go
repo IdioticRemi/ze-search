@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,16 +31,21 @@ type fakeGetter struct {
 	body []byte
 	err  error
 	urls []string
-	wait chan struct{}
+	// With wait, Get reports on entered and blocks until wait closes.
+	entered, wait chan struct{}
 }
 
-func (f *fakeGetter) Get(_ context.Context, rawURL string) ([]byte, http.Header, error) {
+func (f *fakeGetter) Get(ctx context.Context, rawURL string) ([]byte, http.Header, error) {
 	f.mu.Lock()
 	f.urls = append(f.urls, rawURL)
 	body, err := f.body, f.err
 	f.mu.Unlock()
 	if f.wait != nil {
+		f.entered <- struct{}{}
 		<-f.wait
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 	}
 	if err != nil {
 		return nil, nil, err
@@ -62,7 +68,7 @@ func fixture(t *testing.T, name string) []byte {
 
 func TestForecast(t *testing.T) {
 	g := &fakeGetter{body: fixture(t, "paris.json")}
-	w, err := New(g, (&clock{recorded}).now).Get(context.Background(), 1, home)
+	w, err := New(g, (&clock{recorded}).now).Get(context.Background(), "a", home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,16 +89,14 @@ func TestRequestHoldsOnlyRoundedCoordinates(t *testing.T) {
 	for _, tt := range []struct {
 		home     api.HomeArea
 		lat, lon string
-		units    string
 	}{
-		{home, "48.9", "2.4", ""},
-		{api.HomeArea{Label: "Secret", Lat: 40.712776, Lon: -74.005974, CountryCode: "us"}, "40.7", "-74.0", "fahrenheit"},
-		{api.HomeArea{Label: "Secret", Lat: 40.712776, Lon: -74.005974, Country: "États-Unis"}, "40.7", "-74.0", "fahrenheit"},
-		{api.HomeArea{Label: "Secret", Lat: -0.049, Lon: 179.96, Country: "Secret"}, "0.0", "180.0", ""},
-		{api.HomeArea{Label: "Secret", Lat: -89.95123, Lon: -179.94, Country: "Secret"}, "-90.0", "-179.9", ""},
+		{home, "48.9", "2.4"},
+		{api.HomeArea{Label: "Secret", Lat: 40.712776, Lon: -74.005974, CountryCode: "us"}, "40.7", "-74.0"},
+		{api.HomeArea{Label: "Secret", Lat: -0.049, Lon: 179.96, Country: "Secret"}, "0.0", "180.0"},
+		{api.HomeArea{Label: "Secret", Lat: -89.95123, Lon: -179.94, Country: "Secret"}, "-90.0", "-179.9"},
 	} {
 		g := &fakeGetter{err: errors.New("offline")}
-		New(g, time.Now).Get(context.Background(), 4242, tt.home)
+		New(g, time.Now).Get(context.Background(), "prf_4242", tt.home)
 		if len(g.urls) != 1 {
 			t.Fatalf("%d requests", len(g.urls))
 		}
@@ -104,12 +108,12 @@ func TestRequestHoldsOnlyRoundedCoordinates(t *testing.T) {
 			t.Errorf("requested %s", u)
 		}
 		q := u.Query()
-		if q.Get("latitude") != tt.lat || q.Get("longitude") != tt.lon || q.Get("temperature_unit") != tt.units {
+		if q.Get("latitude") != tt.lat || q.Get("longitude") != tt.lon {
 			t.Errorf("sent %s, want %s, %s", u.RawQuery, tt.lat, tt.lon)
 		}
 		for name := range q {
 			switch name {
-			case "latitude", "longitude", "current", "hourly", "daily", "timeformat", "timezone", "forecast_days", "temperature_unit", "precipitation_unit":
+			case "latitude", "longitude", "current", "hourly", "daily", "timeformat", "timezone", "forecast_days":
 			default:
 				t.Errorf("unexpected parameter %s", name)
 			}
@@ -126,9 +130,9 @@ func TestCachesPerProfileAndPlace(t *testing.T) {
 	c := &clock{recorded}
 	g := &fakeGetter{body: fixture(t, "paris.json")}
 	s := New(g, c.now)
-	get := func(user int64, h api.HomeArea, requests int) api.Weather {
+	get := func(scope string, h api.HomeArea, requests int) api.Weather {
 		t.Helper()
-		w, err := s.Get(context.Background(), user, h)
+		w, err := s.Get(context.Background(), scope, h)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,19 +141,19 @@ func TestCachesPerProfileAndPlace(t *testing.T) {
 		}
 		return w
 	}
-	get(1, home, 1)
+	get("a", home, 1)
 	c.t = c.t.Add(freshFor - time.Second)
 	renamed := home
 	renamed.Label = "Home"
-	if w := get(1, renamed, 1); w.Area != "Home" || w.Now != c.t.Unix() {
+	if w := get("a", renamed, 1); w.Area != "Home" || w.Now != c.t.Unix() {
 		t.Errorf("cached forecast for %q at %d", w.Area, w.Now)
 	}
-	get(2, home, 2) // another profile never sees that this one asked
+	get("b", home, 2) // another profile never sees that this one asked
 	moved := home
 	moved.Lat = 45.76
-	get(1, moved, 3)
+	get("a", moved, 3)
 	c.t = c.t.Add(time.Second)
-	get(1, home, 4)
+	get("a", home, 4)
 	if len(s.attempts) != 3 {
 		t.Errorf("%d places kept, want the 3 fresh ones", len(s.attempts))
 	}
@@ -178,7 +182,7 @@ func TestFailureThenSuccess(t *testing.T) {
 			g := &fakeGetter{body: tt.body, err: tt.err}
 			s := New(g, c.now)
 			for range 2 {
-				if _, err := s.Get(context.Background(), 1, home); err != ErrUnavailable {
+				if _, err := s.Get(context.Background(), "a", home); err != ErrUnavailable {
 					t.Fatalf("err = %v, want exactly ErrUnavailable", err)
 				}
 			}
@@ -191,14 +195,14 @@ func TestFailureThenSuccess(t *testing.T) {
 
 			g.body, g.err = fixture(t, "paris.json"), nil
 			c.t = c.t.Add(backoff)
-			if w, err := s.Get(context.Background(), 1, home); err != nil || len(w.Hours) != 72 {
+			if w, err := s.Get(context.Background(), "a", home); err != nil || len(w.Hours) != 72 {
 				t.Fatalf("after the pause: %v", err)
 			}
 
 			// An outdated forecast isn't served once it can't be renewed.
 			g.err = errors.New("offline")
 			c.t = c.t.Add(freshFor)
-			if _, err := s.Get(context.Background(), 1, home); err != ErrUnavailable {
+			if _, err := s.Get(context.Background(), "a", home); err != ErrUnavailable {
 				t.Errorf("stale forecast: err = %v", err)
 			}
 		})
@@ -206,22 +210,23 @@ func TestFailureThenSuccess(t *testing.T) {
 }
 
 func TestConcurrentCallersShareOneRequest(t *testing.T) {
-	g := &fakeGetter{body: fixture(t, "paris.json"), wait: make(chan struct{})}
+	g := &fakeGetter{body: fixture(t, "paris.json"), entered: make(chan struct{}, 8), wait: make(chan struct{})}
 	s := New(g, (&clock{recorded}).now)
 	first, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	for i := range 8 {
-		ctx := context.Background()
-		if i == 0 {
-			ctx = first
-		}
+	call := func(ctx context.Context) {
 		wg.Go(func() {
-			if _, err := s.Get(ctx, 1, home); err != nil && i != 0 {
-				t.Errorf("caller %d: %v", i, err)
+			if _, err := s.Get(ctx, "a", home); err != nil {
+				t.Error(err)
 			}
 		})
 	}
-	cancel() // one caller leaving doesn't fail the others
+	call(first)
+	<-g.entered
+	for range 7 {
+		call(context.Background())
+	}
+	cancel() // the caller that started the request leaving doesn't end it
 	close(g.wait)
 	wg.Wait()
 	if len(g.urls) != 1 {
@@ -252,6 +257,10 @@ func TestRejectsInvalidForecasts(t *testing.T) {
 		"no current":       edit(func(d map[string]any) { delete(d, "current") }),
 		"short column":     edit(func(d map[string]any) { h := d["hourly"].(map[string]any); h["is_day"] = h["is_day"].([]any)[1:] }),
 		"null hour":        set("hourly", "temperature_2m", 5, nil),
+		"no current time":  edit(func(d map[string]any) { delete(d["current"].(map[string]any), "time") }),
+		"milliseconds":     edit(func(d map[string]any) { d["current"].(map[string]any)["time"] = 1798064100000 }),
+		"far last hour":    set("hourly", "time", 71, 1e15),
+		"far last day":     set("daily", "time", 2, 1e15),
 		"hot hour":         set("hourly", "temperature_2m", 5, 1000),
 		"times go back":    set("hourly", "time", 5, 0),
 		"chance over 100":  set("hourly", "precipitation_probability", 5, 101),
@@ -260,26 +269,45 @@ func TestRejectsInvalidForecasts(t *testing.T) {
 		"negative amount":  set("daily", "precipitation_sum", 1, -1),
 		"no daily amounts": edit(func(d map[string]any) { delete(d["daily"].(map[string]any), "precipitation_sum") }),
 	} {
-		if _, err := parse(body, false, recorded); err != errInvalid {
+		if _, err := parse(body, recorded); err != errInvalid {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	if _, err := parse(fixture(t, "paris.json"), false, recorded.AddDate(0, 0, 3)); err != errInvalid {
+	if _, err := parse(fixture(t, "paris.json"), recorded.AddDate(0, 0, 3)); err != errInvalid {
 		t.Errorf("forecast for other days: err = %v", err)
 	}
 	// Not every weather model has a rain chance.
-	w, err := parse(set("hourly", "precipitation_probability", 5, nil), false, recorded)
+	w, err := parse(set("hourly", "precipitation_probability", 5, nil), recorded)
 	if err != nil || w.Hours[5].RainChance != nil {
 		t.Errorf("missing chance: %v", err)
 	}
 }
 
-func TestUnitsAndPolarNight(t *testing.T) {
-	w, err := parse(fixture(t, "new-york.json"), true, recorded)
-	if err != nil || !w.Imperial || w.TimeZone != "America/New_York" || w.Days[1].Precipitation != 3.451 {
-		t.Errorf("New York = %+v, %v", w, err)
+// Open-Meteo isn't asked for other units: that would tell it the country.
+func TestImperialIsConvertedHere(t *testing.T) {
+	g := &fakeGetter{body: fixture(t, "paris.json")}
+	s := New(g, (&clock{recorded}).now)
+	for _, tt := range []struct {
+		home     api.HomeArea
+		imperial bool
+		high     float64
+	}{
+		{api.HomeArea{CountryCode: "us"}, true, 51.44},
+		{api.HomeArea{Country: "États-Unis"}, true, 51.44},
+		{api.HomeArea{CountryCode: "ca", Country: "Canada"}, false, 10.8},
+	} {
+		w, err := s.Get(context.Background(), "a", tt.home)
+		if err != nil || w.Imperial != tt.imperial || math.Abs(w.Days[1].High-tt.high) > 0.001 {
+			t.Errorf("%+v: %v %v, %v", tt.home, w.Imperial, w.Days, err)
+		}
 	}
-	w, err = parse(fixture(t, "longyearbyen.json"), false, recorded)
+	if len(g.urls) != 1 {
+		t.Errorf("%d different requests, want 1", len(g.urls))
+	}
+}
+
+func TestPolarNight(t *testing.T) {
+	w, err := parse(fixture(t, "longyearbyen.json"), recorded)
 	if err != nil || w.Days[0].Sunrise != 0 || w.Days[0].Sunset != 0 {
 		t.Errorf("Longyearbyen = %+v, %v", w, err)
 	}

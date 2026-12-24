@@ -11,6 +11,8 @@ test.each([
   ["today's weather", "today"],
   ["what’s the weather like today?", "today"],
   ["rain today", "today"],
+  ["is it raining?", "today"],
+  ["regnet es?", "today"],
   ["weather tomorrow", "tomorrow"],
   ["tomorrow's weather", "tomorrow"],
   ["weather forecast for tomorrow", "tomorrow"],

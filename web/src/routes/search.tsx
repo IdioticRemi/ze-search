@@ -481,15 +481,16 @@ function AuthenticatedSearchPage({
   // Off by default. The forecast is only requested for a weather query, with a home area.
   const weather = prefsQ.data?.weather ? (local?.weather ?? null) : null;
   const weatherQ = useQuery({
-    ...weatherForecastQuery,
+    ...weatherForecastQuery(q),
     enabled: !!weather && !!prefsQ.data?.homeArea,
   });
   const weatherCode = weatherQ.error instanceof ApiError ? weatherQ.error.code : undefined;
+  const weatherAnswers = !!weather && !!prefsQ.data?.homeArea && !weatherQ.isError;
   // The server decides whether q asks for a Japanese word.
   const japaneseQ = useQuery({
     ...japaneseQuery(q),
     // "meteo" could be romaji too, and one card is enough.
-    enabled: !!local && !weather && mayAskForJapanese(q),
+    enabled: !!local && !weather && !(local.weather && prefsQ.isPending) && mayAskForJapanese(q),
   });
   const isLocal =
     !lens && web && !page && !compare && !showAI && params.ai !== "1" && localIntent(q);
@@ -1323,10 +1324,12 @@ function AuthenticatedSearchPage({
                           </p>
                         )}
 
-                        {/* SearXNG's calculator, unit and currency plugins would repeat it. */}
-                        {web && !instant && !currency && data.answers.length > 0 && (
-                          <AnswerCard answers={data.answers} />
-                        )}
+                        {/* SearXNG's calculator, unit, currency and weather plugins would repeat it. */}
+                        {web &&
+                          !instant &&
+                          !currency &&
+                          !weatherAnswers &&
+                          data.answers.length > 0 && <AnswerCard answers={data.answers} />}
 
                         {savedMatches && (
                           <SavedMatchesCard matches={savedMatches} newTab={prefs.openInNewTab} />

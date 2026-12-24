@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,8 @@ const (
 	maxBytes     = 64 << 10
 	// Three days, so that a forecast cached before midnight still has a tomorrow.
 	forecastDays = 3
+
+	hour = 60 * 60 // in Unix time
 )
 
 // ErrUnavailable means there is no current forecast: the fetch failed or is
@@ -53,12 +56,10 @@ type Getter interface {
 	Get(ctx context.Context, url string) ([]byte, http.Header, error)
 }
 
-// place is all that Open-Meteo is told, plus the profile that asked, which
-// keeps profiles from learning about each other through the cache.
+// place is all that Open-Meteo is told, plus the scope (profile) that asked,
+// which keeps profiles from learning about each other through the cache.
 type place struct {
-	userID   int64
-	lat, lon string
-	imperial bool
+	scope, lat, lon string
 }
 
 // attempt is the outcome of the last fetch for a place; nil forecast if it failed.
@@ -92,19 +93,18 @@ func New(get Getter, now func() time.Time) *Service {
 	return &Service{get: get, now: now, attempts: make(map[place]attempt)}
 }
 
-// Get returns the forecast for a profile's home area. Callers must have
+// Get returns the forecast for the home area of scope, a profile. Callers must have
 // checked that the profile turned the weather on.
-func (s *Service) Get(ctx context.Context, userID int64, home api.HomeArea) (api.Weather, error) {
+func (s *Service) Get(ctx context.Context, scope string, home api.HomeArea) (api.Weather, error) {
 	if err := ctx.Err(); err != nil {
 		return api.Weather{}, err
 	}
-	p := place{userID: userID, lat: coarse(home.Lat), lon: coarse(home.Lon), imperial: usesImperial(home)}
+	p := place{scope: scope, lat: coarse(home.Lat), lon: coarse(home.Lon)}
 	last, ok := s.recent(p)
 	if !ok {
 		// One attempt, shared by concurrent callers and detached from any one
 		// caller's cancellation.
-		key := strings.Join([]string{strconv.FormatInt(userID, 10), p.lat, p.lon, strconv.FormatBool(p.imperial)}, "|")
-		v, _, _ := s.flights.Do(key, func() (any, error) {
+		v, _, _ := s.flights.Do(strings.Join([]string{scope, p.lat, p.lon}, "|"), func() (any, error) {
 			// The previous flight may have ended after this caller looked.
 			if last, ok := s.recent(p); ok {
 				return last, nil
@@ -119,7 +119,26 @@ func (s *Service) Get(ctx context.Context, userID int64, home api.HomeArea) (api
 	w := *last.forecast
 	w.Area = home.Label
 	w.Now = s.now().Unix()
+	if usesImperial(home) {
+		toImperial(&w)
+	}
 	return w, nil
+}
+
+// toImperial converts here, because asking Open-Meteo for other units would
+// tell it more than the rounded coordinates: which side of a border home is on.
+func toImperial(w *api.Weather) {
+	fahrenheit := func(c float64) float64 { return c*9/5 + 32 }
+	w.Imperial = true
+	w.Current.Temperature = fahrenheit(w.Current.Temperature)
+	w.Hours, w.Days = slices.Clone(w.Hours), slices.Clone(w.Days) // the cache keeps its own
+	for i := range w.Hours {
+		w.Hours[i].Temperature = fahrenheit(w.Hours[i].Temperature)
+	}
+	for i := range w.Days {
+		d := &w.Days[i]
+		d.High, d.Low, d.Precipitation = fahrenheit(d.High), fahrenheit(d.Low), d.Precipitation/25.4
+	}
 }
 
 // recent returns the last attempt if it still stands: a forecast while it is
@@ -147,7 +166,7 @@ func (s *Service) fetch(ctx context.Context, p place) attempt {
 	body, _, err := s.get.Get(ctx, p.url())
 	a := attempt{at: s.now()}
 	if err == nil {
-		a.forecast, err = parse(body, p.imperial, a.at)
+		a.forecast, err = parse(body, a.at)
 	}
 	if err != nil {
 		slog.Warn("weather fetch failed", "reason", failureClass(err))
@@ -219,10 +238,6 @@ func (p place) url() string {
 		"timezone":      {"auto"},
 		"forecast_days": {strconv.Itoa(forecastDays)},
 	}
-	if p.imperial {
-		q.Set("temperature_unit", "fahrenheit")
-		q.Set("precipitation_unit", "inch")
-	}
 	return endpoint + "?" + q.Encode()
 }
 
@@ -263,31 +278,28 @@ var zoneRe = regexp.MustCompile(`^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$`)
 
 // parse validates a forecast before it is used. Its errors never quote body,
 // which repeats the coordinates.
-func parse(body []byte, imperial bool, now time.Time) (*api.Weather, error) {
+func parse(body []byte, now time.Time) (*api.Weather, error) {
 	var r response
 	if json.Unmarshal(body, &r) != nil {
 		return nil, errInvalid
 	}
-	degrees, depth := "°C", "mm"
-	if imperial {
-		degrees, depth = "°F", "inch"
-	}
 	c, h, d := r.Current, r.Hourly, r.Daily
 	hours, days := len(h.Time), len(d.Time)
 	if len(r.TimeZone) > 64 || !zoneRe.MatchString(r.TimeZone) ||
-		r.Units.Temperature != degrees || r.Units.Precipitation != depth ||
+		r.Units.Temperature != "°C" || r.Units.Precipitation != "mm" ||
 		!temperature(c.Temperature) || !code(c.Code) ||
-		hours < 48 || hours > 24*forecastDays+2 || !ascending(h.Time) ||
+		hours < 48 || hours > 24*forecastDays+2 || !steps(h.Time, 2*hour) ||
 		len(h.Temperature) != hours || len(h.RainChance) != hours || len(h.Code) != hours || len(h.IsDay) != hours ||
-		days < 2 || days > forecastDays || !ascending(d.Time) ||
+		days < 2 || days > forecastDays || !steps(d.Time, 26*hour) ||
 		len(d.Code) != days || len(d.High) != days || len(d.Low) != days || len(d.Precipitation) != days ||
 		len(d.RainChance) != days || len(d.Sunrise) != days || len(d.Sunset) != days ||
-		now.Unix() < h.Time[0] || now.Unix() >= h.Time[hours-1] {
+		now.Unix() < h.Time[0] || now.Unix() >= h.Time[hours-1] ||
+		c.Time < h.Time[0] || c.Time > h.Time[hours-1] ||
+		d.Time[0] < h.Time[0]-2*hour || d.Time[0] > h.Time[0]+2*hour {
 		return nil, errInvalid
 	}
 	w := &api.Weather{
 		TimeZone: r.TimeZone,
-		Imperial: imperial,
 		Current:  api.WeatherCurrent{Time: c.Time, Temperature: *c.Temperature, Code: *c.Code, IsDay: c.IsDay == 1},
 	}
 	for i, t := range h.Time {
@@ -308,7 +320,7 @@ func parse(body []byte, imperial bool, now time.Time) (*api.Weather, error) {
 		}
 		// Near the poles the sun can stay up or down all day. Open-Meteo then
 		// gives two equal times, or times a whole day apart.
-		if up := d.Sunset[i] - d.Sunrise[i]; up > 0 && up < 24*60*60 {
+		if up := d.Sunset[i] - d.Sunrise[i]; up > 0 && up < 24*hour && d.Sunrise[i] > t-24*hour && d.Sunset[i] < t+48*hour {
 			day.Sunrise, day.Sunset = d.Sunrise[i], d.Sunset[i]
 		}
 		w.Days = append(w.Days, day)
@@ -316,8 +328,8 @@ func parse(body []byte, imperial bool, now time.Time) (*api.Weather, error) {
 	return w, nil
 }
 
-// temperature accepts anything measured on Earth, in either unit.
-func temperature(v *float64) bool { return v != nil && *v > -150 && *v < 150 }
+// temperature accepts anything measured on Earth.
+func temperature(v *float64) bool { return v != nil && *v > -100 && *v < 70 }
 
 // code accepts WMO weather interpretation codes.
 func code(v *int) bool { return v != nil && *v >= 0 && *v <= 99 }
@@ -333,9 +345,11 @@ func percent(v *float64) *int {
 	return &n
 }
 
-func ascending(ts []int64) bool {
+// steps reports whether times ascend by at most limit, so that none is absurd
+// when one of them is known to be right.
+func steps(ts []int64, limit int64) bool {
 	for i := 1; i < len(ts); i++ {
-		if ts[i] <= ts[i-1] {
+		if d := ts[i] - ts[i-1]; d <= 0 || d > limit {
 			return false
 		}
 	}

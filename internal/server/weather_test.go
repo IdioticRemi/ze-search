@@ -79,6 +79,9 @@ func TestWeatherAPI(t *testing.T) {
 					t.Errorf("%+v, %v", out, err)
 				}
 			}
+			if w := do(h, "GET", "/api/weather", "", map[string]string{"Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
+				t.Errorf("another site: %d", w.Code)
+			}
 			if g.calls != tt.fetches {
 				t.Errorf("%d requests, want %d", g.calls, tt.fetches)
 			}
