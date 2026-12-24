@@ -30,7 +30,7 @@ const DEFAULT_AI_API: AIAdminApi = {
 /** Installation-level AI service configuration (used in `/manage` and none-mode Settings). */
 export function AIAdminSection({
   api = DEFAULT_AI_API,
-  description = "Answers grounded on search results, from any OpenAI-compatible API (OpenAI, OpenRouter, Ollama, LiteLLM…).",
+  description = "Answers grounded on search results, from any OpenAI-compatible API (OpenAI, OpenRouter, Ollama, LiteLLM…). Translations get Polite, Casual and Explain buttons, which send the phrase, its translation and the two languages to it.",
   embedded = false,
   onDirtyChange,
 }: {
@@ -66,7 +66,7 @@ export function AISection() {
     <Section
       id="ai"
       title="AI answers"
-      description="Answers grounded on your search results. Only your question and the top results' titles, URLs and snippets are sent to the installation's configured AI service, and only when an answer is requested."
+      description="Answers grounded on your search results. Only your question and the top results' titles, URLs and snippets are sent to the installation's configured AI service, and only when an answer is requested. On a translation, Polite, Casual and Explain send the phrase, its translation and the two languages, and only when you press one."
     >
       {noneMode && cfgErr && <p className="py-4 text-sm text-danger">Couldn't load AI settings.</p>}
       {noneMode && cfg && <AIForm cfg={cfg} api={DEFAULT_AI_API} />}

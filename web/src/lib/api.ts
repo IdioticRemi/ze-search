@@ -8,6 +8,7 @@ import type {
   AIConfig,
   AIConfigInput,
   AIFollowUpRequest,
+  AITranslationRequest,
   AIModelsRequest,
   AIModelsResponse,
   AlertItemsResponse,
@@ -769,25 +770,25 @@ export function sseParser(onEvent: (e: SSEEvent) => void) {
 }
 
 /**
- * Streams an AI follow-up (same events as aiAnswerURL). Never retries.
- * Aborting `signal` cancels the request, and the server cancels the model
- * call with it. Rejects with ApiError for JSON errors (400, 409…).
+ * Streams server-sent events. Never retries. Aborting `signal` cancels the
+ * request, and the server cancels the model call with it. Rejects with ApiError
+ * for JSON errors (400, 409…). In key mode it sends X-Ze-Profile, and 401/409
+ * stale-tab responses trigger auth invalidation.
  */
-export async function streamAIFollowUp(
-  body: AIFollowUpRequest,
+async function streamEvents(
+  url: string,
+  body: unknown,
   signal: AbortSignal,
   onEvent: (e: SSEEvent) => void,
 ): Promise<void> {
-  const headers: Record<string, string> = {
-    Accept: "text/event-stream",
-    "Content-Type": "application/json",
-  };
+  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
   if (activeProfileHeader) headers["X-Ze-Profile"] = activeProfileHeader;
   let res: Response;
   try {
-    res = await fetch("/api/ai/followup", {
-      method: "POST",
-      body: JSON.stringify(body),
+    res = await fetch(url, {
+      method: body === undefined ? "GET" : "POST",
+      body: body === undefined ? undefined : JSON.stringify(body),
       headers,
       credentials: "same-origin",
       signal,
@@ -796,7 +797,7 @@ export async function streamAIFollowUp(
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw networkError();
   }
-  if (!res.ok) await parse<never>(res, "/api/ai/followup");
+  if (!res.ok) await parse<never>(res, url);
   if (!res.body) throw networkError();
   const reader = res.body.getReader();
   const parser = sseParser(onEvent);
@@ -813,44 +814,22 @@ export async function streamAIFollowUp(
   parser.end();
 }
 
-/**
- * Streams an AI answer over fetch+SSE so X-Ze-Profile is sent in key mode and
- * 401/409 stale-tab responses trigger auth invalidation.
- */
-export async function streamAIAnswer(
-  url: string,
+/** Streams an AI follow-up (same events as aiAnswerURL). */
+export const streamAIFollowUp = (
+  body: AIFollowUpRequest,
   signal: AbortSignal,
   onEvent: (e: SSEEvent) => void,
-): Promise<void> {
-  const headers: Record<string, string> = { Accept: "text/event-stream" };
-  if (activeProfileHeader) headers["X-Ze-Profile"] = activeProfileHeader;
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method: "GET",
-      headers,
-      credentials: "same-origin",
-      signal,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") throw err;
-    throw networkError();
-  }
-  if (!res.ok) await parse<never>(res, "/api/ai/answer");
-  if (!res.body) throw networkError();
-  const reader = res.body.getReader();
-  const parser = sseParser(onEvent);
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      parser.push(value);
-    }
-  } catch (err) {
-    if (signal.aborted) throw err;
-    throw networkError();
-  }
-  parser.end();
-}
+) => streamEvents("/api/ai/followup", body, signal, onEvent);
+
+/** Streams an answer about a translation (see api.AITranslationRequest). */
+export const streamAITranslation = (
+  body: AITranslationRequest,
+  signal: AbortSignal,
+  onEvent: (e: SSEEvent) => void,
+) => streamEvents("/api/ai/translation", body, signal, onEvent);
+
+/** Streams an AI answer from an aiAnswerURL, for key mode: EventSource sends no headers. */
+export const streamAIAnswer = (url: string, signal: AbortSignal, onEvent: (e: SSEEvent) => void) =>
+  streamEvents(url, undefined, signal, onEvent);
 
 export const getVerticals = () => request<VerticalsResponse>("/api/verticals");

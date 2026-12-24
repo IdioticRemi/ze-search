@@ -81,7 +81,7 @@ function Form({ config, api }: { config: TranslateConfig; api: TranslateApi }) {
           setEnabled(v);
           edit();
         }}
-        description="Clear requests, like “translate see you soon to japanese” or a sentence “in french”, are only translated. They go to the service below and not to your search providers, suggestions or AI, and “Search the web” is one press away. When it isn't clear, the search runs as usual with a Translate button."
+        description="Clear requests, like “translate see you soon to japanese” or a sentence “in french”, are only translated. They go to the service below and not to your search providers, suggestions or AI, and “Search the web” is one press away. With AI answers enabled, pressing Polite, Casual or Explain sends the phrase and its translation to your AI endpoint. When it isn't clear, the search runs as usual with a Translate button."
       />
       <div className="py-3">
         <label htmlFor={id} className="text-[0.95rem] text-fg">

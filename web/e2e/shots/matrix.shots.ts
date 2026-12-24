@@ -1049,6 +1049,9 @@ test.describe("shots: translation", () => {
       "translate-readings": "translate where is the nearest bakery to japanese",
       "translate-readings-below": "translate where is the nearest bakery to japanese",
       "translate-readings-word": "translate where is the nearest bakery to japanese",
+      "translate-ai": "translate where is the nearest bakery to japanese",
+      "translate-ai-polite": "translate where is the nearest bakery to japanese",
+      "translate-ai-explain": "translate where is the nearest bakery to japanese",
       "translate-offer": "subtitles in french",
     };
     for (const theme of selectedThemes) {
@@ -1060,7 +1063,17 @@ test.describe("shots: translation", () => {
             await openSettingsSection(page, on.ok() ? "translate" : "japanese");
           } else {
             const q = queries[view as keyof typeof queries];
-            const readings = view.startsWith("translate-readings");
+            const readings = view.startsWith("translate-readings") || view.endsWith("polite");
+            const ai = await page.request.put(`${stack.url}/api/ai/config`, {
+              data: {
+                enabled: view.startsWith("translate-ai"),
+                baseUrl: `${stack.stub}/v1`,
+                model: "stub-model",
+                maxTokens: 0,
+                readPages: false,
+              },
+            });
+            expect(ai.ok()).toBe(true);
             await page.evaluate(
               (v) => localStorage.setItem("ze.readings", v),
               !readings ? "off" : view.endsWith("below") ? "below" : "above",
@@ -1075,6 +1088,13 @@ test.describe("shots: translation", () => {
               ).toBeVisible();
               // A base binary from before readings only has the text.
               const switched = page.getByRole("button", { name: "Readings" });
+              const action = view.endsWith("polite") ? "Polite" : "Explain";
+              const press = page.getByRole("button", { name: action, exact: true });
+              if (view.startsWith("translate-ai-") && (await press.count())) {
+                await press.click();
+                await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(2);
+                await press.blur();
+              }
               if (readings && (await switched.count())) {
                 await expect(page.locator("rt").first()).toBeVisible();
                 if (view.endsWith("word")) {

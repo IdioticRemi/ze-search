@@ -112,6 +112,10 @@ export const VIEW_DEFS = [
   { name: "translate-readings", group: "none-translate", core: false },
   { name: "translate-readings-below", group: "none-translate", core: false },
   { name: "translate-readings-word", group: "none-translate", core: false },
+  // The same, with AI enabled. A base binary from before the actions has none.
+  { name: "translate-ai", group: "none-translate", core: false },
+  { name: "translate-ai-polite", group: "none-translate", core: false },
+  { name: "translate-ai-explain", group: "none-translate", core: false },
   { name: "translate-offer", group: "none-translate", core: false },
   { name: "settings-translate", group: "none-translate", core: false },
 

@@ -239,7 +239,7 @@ func (s *Service) Answer(ctx context.Context, question string, sources []Source,
 // AnswerScoped streams a grounded answer scoped to principal.
 func (s *Service) AnswerScoped(ctx context.Context, scope, question string, sources []Source, emit func(string) error) error {
 	return s.stream(ctx, scope, func(now time.Time) []Message { return BuildMessages(question, sources, now) },
-		func(cfg settings) string { return cacheKey(scope, cfg, question, sources) }, emit)
+		func(cfg settings) string { return cacheKey(scope, cfg, question, sources) }, false, emit)
 }
 
 // FollowUp streams the answer to the last user turn of a follow-up thread
@@ -251,7 +251,7 @@ func (s *Service) FollowUp(ctx context.Context, question string, sources []Sourc
 
 // FollowUpScoped streams a follow-up answer with per-principal admission control.
 func (s *Service) FollowUpScoped(ctx context.Context, scope, question string, sources []Source, turns []Message, emit func(string) error) error {
-	return s.stream(ctx, scope, func(now time.Time) []Message { return BuildConversation(question, sources, turns, now) }, nil, emit)
+	return s.stream(ctx, scope, func(now time.Time) []Message { return BuildConversation(question, sources, turns, now) }, nil, false, emit)
 }
 
 func (s *Service) acquire(ctx context.Context, scope string) (func(), error) {
@@ -319,8 +319,9 @@ func (s *Service) acquire(ctx context.Context, scope string) (func(), error) {
 }
 
 // stream runs one chat completion under the concurrency cap. A non-nil key
-// caches the complete answer under that key.
-func (s *Service) stream(ctx context.Context, scope string, build func(time.Time) []Message, key func(settings) string, emit func(string) error) error {
+// caches the complete answer under that key. With whole set, an answer that the
+// token limit cut off is ErrTruncated instead of a success.
+func (s *Service) stream(ctx context.Context, scope string, build func(time.Time) []Message, key func(settings) string, whole bool, emit func(string) error) error {
 	s.mu.RLock()
 	cfg := s.cfg
 	s.mu.RUnlock()
@@ -352,6 +353,9 @@ func (s *Service) stream(ctx context.Context, scope string, build func(time.Time
 			full.WriteString(delta)
 			return emit(delta)
 		})
+	if errors.Is(err, ErrTruncated) && !whole {
+		err = nil
+	}
 	if err == nil && full.Len() > 0 && key != nil {
 		s.answers.Set(key(cfg), full.String(), answerTTL)
 	}

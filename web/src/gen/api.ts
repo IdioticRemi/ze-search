@@ -301,6 +301,34 @@ export interface TranslateTestResult {
   tookMs: number /* int64 */;
   message?: string;
 }
+export type AITranslationAction = string;
+export const AITranslationPolite: AITranslationAction = "polite";
+export const AITranslationCasual: AITranslationAction = "casual";
+export const AITranslationExplain: AITranslationAction = "explain";
+/**
+ * AITranslationRequest is the body of POST /api/ai/translation. The answer
+ * streams like GET /api/ai/answer, except that "meta" is AITranslationMeta.
+ */
+export interface AITranslationRequest {
+  action: AITranslationAction;
+  phrase: string;
+  translation: string;
+  /**
+   * From is "auto" when nothing detected the language.
+   */
+  from: string;
+  to: string;
+}
+export interface AITranslationMeta {
+  /**
+   * Model is empty in key mode.
+   */
+  model: string;
+  /**
+   * Lang is the language of the answer, or empty if it isn't known.
+   */
+  lang: string;
+}
 
 //////////
 // source: types.go

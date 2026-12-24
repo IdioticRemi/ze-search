@@ -308,7 +308,7 @@ export function ManagePage() {
         <TranslateSection api={manageTranslateApi} />
         <AIAdminSection
           api={manageAIApi}
-          description="Shared OpenAI-compatible AI endpoint available to profiles that choose to use AI answers. Never exposes profile searches or personal settings."
+          description="Shared OpenAI-compatible AI endpoint available to profiles that choose to use AI answers. Translations get Polite, Casual and Explain buttons, which send the phrase, its translation and the two languages to it. Never exposes profile searches or personal settings."
         />
         <p className="text-xs leading-relaxed text-muted">
           Management sessions cannot search, list profiles, view encrypted profile settings, issue

@@ -14,6 +14,14 @@ const stubModel = "stub-model"
 // stubAnswer cites the first two sources the prompt numbered.
 var stubAnswer = []string{"Axum ", "is ", "a ", "Rust ", "web ", "framework ", "[1]. ", "It ", "builds ", "on ", "Tokio ", "[2]."}
 
+// stubTranslationAnswers are for the actions on a translation, by a word that
+// only the prompt of that action has.
+var stubTranslationAnswers = map[string][]string{
+	"polite register": {"一番近い", "パン屋は", "どこに", "ありますか？"},
+	"casual register": {"一番近い", "パン屋は", "どこ？"},
+	"Explain":         {"一番近い (いちばん ちかい) means “nearest”: 一番 makes 近い a superlative.\n\n", "どこですか asks where something is. ", "です keeps the question polite."},
+}
+
 func aiStub() http.Handler {
 	var stalled atomic.Bool
 	mux := http.NewServeMux()
@@ -35,6 +43,11 @@ func aiStub() http.Handler {
 		answer := stubAnswer
 		if len(req.Messages) > 2 {
 			answer = []string{"Tokio provides ", "the async runtime ", "[2]."}
+		}
+		for task, text := range stubTranslationAnswers {
+			if len(req.Messages) == 2 && strings.Contains(req.Messages[0].Content, task) {
+				answer = text
+			}
 		}
 		if !req.Stream {
 			writeJSON(w, map[string]any{"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": strings.Join(answer, "")}, "finish_reason": "stop"}}})

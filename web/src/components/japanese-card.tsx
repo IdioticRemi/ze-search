@@ -26,8 +26,8 @@ export function JMdictCredit() {
 const JAPANESE =
   /([\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}][\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー々]*)/u;
 
-/** English that quotes Japanese words, which need their own language and font. */
-function Mixed({ text }: { text: string }) {
+/** Other text that quotes Japanese words, which need their own language and font. */
+export function Mixed({ text }: { text: string }) {
   return text.split(JAPANESE).map((part, i) =>
     i % 2 ? (
       <span key={i} lang="ja">
