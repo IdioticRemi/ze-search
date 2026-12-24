@@ -92,7 +92,14 @@ func (ix *Index) likeliest(runs []string, kanji []bool, ways [][]string) []strin
 				continue
 			}
 			cost += math.Abs(float64(utf8.RuneCountInString(way[i]))/float64(utf8.RuneCountInString(run)) - 2)
-			if ix.reads(run, way[i]) {
+			// 願い is a word as well, but its い is written out in お願い致します.
+			// Particles and the つ of 五つ星 aren't part of a word like that.
+			next := ""
+			if i+1 < len(runs) {
+				next = hiragana(runs[i+1])
+			}
+			written := next != "" && strings.HasSuffix(way[i], next) && !strings.Contains("はがをにのともへでつ", next)
+			if !written && ix.reads(run, way[i]) {
 				cost -= 10
 			}
 		}

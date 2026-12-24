@@ -36,6 +36,8 @@ func (t token) inflects() bool {
 		t.pos == "助詞" && t.sub == "接続助詞" && slices.Contains([]string{"て", "で", "ちゃ", "じゃ"}, t.text)
 }
 
+var kanjiDigits = strings.NewReplacer("〇", "0", "一", "1", "二", "2", "三", "3", "四", "4", "五", "5", "六", "6", "七", "7", "八", "8", "九", "9")
+
 // digitByDigit matches numbers written like 二〇二六, whose digits aren't read
 // one by one.
 var digitByDigit = regexp.MustCompile(`[〇一二三四五六七八九]{2}`)
@@ -203,13 +205,13 @@ func (a *analysis) strange(i int) bool {
 }
 
 // brokenName reports whether token i is a given name of one kanji with another
-// kanji after it. In 林修 it is the last one.
+// kanji or given name after it, like 進 and 次郎. In 林修 it is the last one.
 func (a *analysis) brokenName(i int) bool {
 	if i < 0 || i+1 >= len(a.tokens) || !a.tokens[i].given {
 		return false
 	}
 	next := a.tokens[i+1]
-	return utf8.RuneCountInString(a.tokens[i].text) == 1 && utf8.RuneCountInString(next.text) == 1 &&
+	return utf8.RuneCountInString(a.tokens[i].text) == 1 && (next.given || utf8.RuneCountInString(next.text) == 1) &&
 		hasKanji(next.text) && next.noun() && next.sub != "接尾" && !next.number()
 }
 
@@ -246,7 +248,9 @@ func correct(tokens []token) []token {
 			reading = "ほか"
 		case t.text == "十分" && slices.Contains([]string{"前", "後"}, next.text):
 			reading = "じゅっぷん" // ten minutes, and otherwise enough
-		case t.text == "大勢" && (next.text == "の" || next.text == "で" || next.pos == "動詞"): // and not たいせい, the trend
+		case t.text == "大勢" && next.text == "に":
+			t.reading, t.sure = "", true // a crowd or the trend
+		case t.text == "大勢" && next.text != "は": // 大勢は決した is たいせい
 			reading = "おおぜい"
 		case t.text == "後" && slices.Contains([]string{"の", "た", "だ", "この", "その"}, before.text):
 			reading = "あと"
@@ -265,8 +269,8 @@ const sentenceEnd = "。！？.!?\n"
 // weather reports whether rain or snow is what falls at token i. 降ります could
 // be おります (to get off) as well.
 func weather(tokens []token, i int) bool {
-	for j := i - 2; j >= max(0, i-4) && !strings.ContainsAny(tokens[j].text, sentenceEnd); j-- {
-		if (tokens[j].text == "雨" || tokens[j].text == "雪") && slices.Contains([]string{"が", "は", "も"}, tokens[j+1].text) {
+	for j := i - 1; j >= max(0, i-4) && tokens[j].text != "を" && !strings.ContainsAny(tokens[j].text, sentenceEnd); j-- {
+		if (strings.HasSuffix(tokens[j].text, "雨") || strings.HasSuffix(tokens[j].text, "雪")) && slices.Contains([]string{"が", "は", "も"}, tokens[j+1].text) {
 			return true
 		}
 	}
@@ -286,6 +290,10 @@ func food(tokens []token, i int) bool {
 		for j := i + step; j >= 0 && j < len(tokens) && j >= i-4 && j <= i+3 && !strings.ContainsAny(tokens[j].text, sentenceEnd); j += step {
 			if is(j) {
 				return true
+			}
+			// 辛い時は料理をする: something else is said from here.
+			if step > 0 && slices.Contains([]string{"は", "が", "も", "、"}, tokens[j].text) {
+				break
 			}
 		}
 	}
@@ -343,6 +351,10 @@ func (a *analysis) number(i int) (int, error) {
 		end++
 	}
 	digits := a.text(i, end)
+	digitwise := end-i > 1 && digitByDigit.MatchString(digits)
+	if digitwise {
+		digits = kanjiDigits.Replace(digits)
+	}
 	last := lastNumeral(digits)
 	counter := token{}
 	if end < len(a.tokens) {
@@ -400,7 +412,6 @@ func (a *analysis) number(i int) (int, error) {
 			number, count, sure = "", "ぶん", true // 三分の一 is a third
 		}
 	}
-	digitwise := digitByDigit.MatchString(digits)
 	for j := i; j < end; j++ {
 		t := a.tokens[j]
 		reading := t.reading
@@ -413,7 +424,7 @@ func (a *analysis) number(i int) (int, error) {
 		case !sure:
 			reading = ""
 		case number != "":
-			reading = number
+			reading = joinSounds(reading, number)
 		}
 		if digitwise {
 			reading = ""
@@ -464,7 +475,7 @@ func (a *analysis) regular(digits string, end, stop int, days bool) (reading str
 		case i+1 < len(number):
 			read = beforeNumber(string(r), string(number[i+1]), read)
 		case before != "":
-			read = before
+			read = joinSounds(read, before)
 		}
 		reading += read
 	}
@@ -562,11 +573,11 @@ func countSound(last, counter, reading string) (number, count string, sure bool)
 	switch {
 	case size == 0:
 		return "", "", true
-	case strings.Contains("四年 四年生 四年間 四時 四時間 四人", last+counter):
+	case strings.Contains("四年 四年生 四年間 四時 四時間 四時半 四人", last+counter):
 		return "よ", reading, true
-	case last+counter == "九時":
+	case last+counter == "九時" || last+counter == "九時半":
 		return "く", reading, true
-	case last+counter == "七時":
+	case last+counter == "七時" || last+counter == "七時半":
 		return "しち", reading, true
 	case h && short != "":
 		return short, string(r+2) + reading[size:], true // ひ, び, ぴ
@@ -583,6 +594,15 @@ func countSound(last, counter, reading string) (number, count string, sure bool)
 		return "", reading, true
 	}
 	return "", reading, !strings.Contains("一三六八十百千", last) || !strings.ContainsRune("かきくけこさしすせそたちつてとはひふへほ", r)
+}
+
+// joinSounds keeps the start of a 百 that changed after the number before it, and
+// takes its end from the counter after it: 三百本 is さんびゃっぽん.
+func joinSounds(afterNumber, beforeCounter string) string {
+	if r, size := utf8.DecodeRuneInString(afterNumber); r == 'び' || r == 'ぴ' {
+		return afterNumber[:size] + strings.TrimPrefix(beforeCounter, "ひ")
+	}
+	return beforeCounter
 }
 
 // afterNumber and beforeNumber join the parts of a number: 三百 is さんびゃく and

@@ -29,7 +29,7 @@ const (
 
 	// SampleReadingsSHA256 is for testdata/ipadic-sample.dict, a small part of
 	// that dictionary for tests and the offline dev stack.
-	SampleReadingsSHA256 = "689e69a8eb3fbf8e59a926c2981f5236679443d8b8b83087fe3284655ee351eb"
+	SampleReadingsSHA256 = "3978c5d7fc5f39fa9210a6d5f3fec1aa1d38579d93c0eb470ce923d4ad09b6af"
 
 	// maxReadingsUnpacked bounds what the file unpacks to (41 MB).
 	maxReadingsUnpacked = 256 << 20
