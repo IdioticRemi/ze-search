@@ -58,6 +58,10 @@ func cleanFrontends(in []api.Frontend) ([]api.Frontend, string) {
 	next := make([]int, len(out))
 	for i, host := range hosts {
 		next[i] = -1
+		// The browser leaves addresses with a port alone, so nothing follows.
+		if u, err := url.Parse(out[i].Origin); err != nil || u.Port() != "" {
+			continue
+		}
 		best := 0
 		for j, f := range out {
 			domain := frontendDomain(f.Site, host)

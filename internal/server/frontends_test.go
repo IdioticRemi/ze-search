@@ -45,7 +45,8 @@ func TestFrontendValidation(t *testing.T) {
 		{"itself", rule("x.com", "https://www.x.com"), ""},
 		{"itself by another name", rule("x.com", "https://twitter.com"), ""},
 		{"loop", rule("a.example", "https://b.example") + "," + rule("b.example", "https://a.example"), ""},
-		{"loop through a subdomain", rule("a.example", "https://m.youtu.be") + "," + rule("youtube.com", "http://a.example"), ""},
+		{"loop through a subdomain", rule("a.example", "https://mobile.twitter.com") + "," + rule("x.com", "http://a.example"), ""},
+		{"port ends a chain", rule("a.example", "https://b.example:81") + "," + rule("b.example", "https://a.example"), rule("a.example", "https://b.example:81") + "," + rule("b.example", "https://a.example")},
 		{"chain", rule("a.example", "https://b.example") + "," + rule("b.example", "https://c.example"), rule("a.example", "https://b.example") + "," + rule("b.example", "https://c.example")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -66,6 +66,7 @@ test.each([
   "https://www.reddit.com/settings",
   "https://www.reddit.com/r/golang/s/AbCdEf1234",
   "https://www.reddit.com/r/golang/comments",
+  "https://www.reddit.com/user/spez/m/sets/",
   "https://x.com/settings",
   "https://x.com/i/spaces/1",
   // Already there, or not a web page

@@ -55,7 +55,7 @@ const REDDIT_PATHS = [
   // Not /r/<sub>/s/<id>: old.reddit.com doesn't open share links.
   /^\/r\/[\w+-]+\/(comments|duplicates)\/\w+(\/|$)/,
   /^\/r\/[\w+-]+\/wiki(\/|$)/,
-  /^\/user\/[\w-]+(\/(submitted|comments))?(\/|$)/,
+  /^\/user\/[\w-]+(\/?|\/(submitted|comments)(\/.*)?)$/,
 ];
 
 function mapReddit(host: string, { pathname, search }: URL): string | null {
@@ -179,7 +179,9 @@ export function useLoadedFrontends(): readonly Frontend[] | undefined {
       const state = qc.getQueryState(prefsQuery.queryKey);
       if (state?.data) return state.data.frontends ?? NONE;
       // Links must keep working when the preferences can't be loaded.
-      const loading = !state || (state.fetchStatus === "fetching" && !state.fetchFailureCount);
+      const loading =
+        !state ||
+        (state.fetchStatus === "fetching" && !state.fetchFailureCount && !state.errorUpdateCount);
       return loading ? undefined : NONE;
     },
   );
