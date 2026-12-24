@@ -98,6 +98,7 @@ export const VIEW_DEFS = [
   { name: "japanese", group: "none-japanese", core: false },
   { name: "japanese-phrase", group: "none-japanese", core: false },
   { name: "settings-japanese", group: "none-japanese", core: false },
+  { name: "japanese-readings", group: "none-japanese", core: false },
 
   // Weather for the home area, with a made-up forecast.
   { name: "weather", group: "none-weather", core: false },
@@ -108,6 +109,9 @@ export const VIEW_DEFS = [
   // Translation service, answered by the stub.
   { name: "translate", group: "none-translate", core: false },
   { name: "translate-dictionary", group: "none-translate", core: false },
+  { name: "translate-readings", group: "none-translate", core: false },
+  { name: "translate-readings-below", group: "none-translate", core: false },
+  { name: "translate-readings-word", group: "none-translate", core: false },
   { name: "translate-offer", group: "none-translate", core: false },
   { name: "settings-translate", group: "none-translate", core: false },
 

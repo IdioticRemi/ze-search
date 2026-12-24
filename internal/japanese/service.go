@@ -1,11 +1,12 @@
 // Package japanese looks up Japanese words and set phrases in JMdict: by
-// kanji, kana, romaji and English meaning.
+// kanji, kana, romaji and English meaning. It also finds how the kanji in a
+// text are read, with kagome and its IPA dictionary.
 //
-// The dictionary is an optional download, off by default. While it is off
+// The dictionaries are an optional download, off by default. While it is off
 // nothing is read, held or fetched. While it is on, the only outbound requests
-// are for the dictionary file itself, about once a month (its licence asks for
-// regular updates) and when an administrator asks. Lookups read a local index
-// file and are never logged.
+// are for the dictionary files themselves: JMdict about once a month (its
+// licence asks for regular updates), the other one once, and both when an
+// administrator asks. Everything is answered from these files and never logged.
 package japanese
 
 import (
@@ -70,6 +71,10 @@ type Options struct {
 	Release, Archive Getter
 	Now              func() time.Time
 	MinWords         int
+	// ReadingsSHA256 is what the dictionary for readings must have.
+	ReadingsSHA256 string
+	// ReadingsIdle is how long that dictionary stays in memory without use.
+	ReadingsIdle time.Duration
 }
 
 // settings are persisted. What is installed is read from the index file.
@@ -78,12 +83,16 @@ type settings struct {
 	CheckedAt time.Time           `json:"checkedAt,omitzero"` // last success
 	FailedAt  time.Time           `json:"failedAt,omitzero"`  // zero after a success
 	Problem   api.JapaneseProblem `json:"problem,omitempty"`
+	// The same for the dictionary for readings, which never changes.
+	ReadingsFailedAt time.Time           `json:"readingsFailedAt,omitzero"`
+	ReadingsProblem  api.JapaneseProblem `json:"readingsProblem,omitempty"`
 }
 
 type Service struct {
 	o Options
 
-	admin sync.Mutex // one SetEnabled at a time
+	admin    sync.Mutex // one SetEnabled at a time
+	readings readings
 
 	mu       sync.RWMutex // guards everything below; lookups hold it for reading
 	settings settings
@@ -112,7 +121,13 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	if o.MinWords == 0 {
 		o.MinWords = DefaultMinWords
 	}
-	s := &Service{o: o}
+	if o.ReadingsSHA256 == "" {
+		o.ReadingsSHA256 = readingsSHA256
+	}
+	if o.ReadingsIdle == 0 {
+		o.ReadingsIdle = readingsIdle
+	}
+	s := &Service{o: o, readings: newReadings(o.ReadingsIdle)}
 	if err := o.Store.Setting(ctx, settingsKey, &s.settings); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, fmt.Errorf("load Japanese dictionary settings: %w", err)
 	}
@@ -133,6 +148,7 @@ func (s *Service) Close() {
 	stopped := s.cancelUpdate()
 	s.mu.Unlock()
 	<-stopped
+	s.readings.release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closeIndex()
@@ -211,7 +227,7 @@ func (s *Service) openIndex() error {
 			return err
 		}
 		if s.settings.FailedAt.IsZero() {
-			s.startUpdate()
+			s.startUpdate(true, false)
 		} else {
 			s.schedule()
 		}
@@ -245,6 +261,10 @@ func (s *Service) Status() api.JapaneseStatus {
 		out.Installed = true
 		out.Date, out.Words, out.SizeBytes = s.index.foot.Date, s.index.foot.Words, s.index.size
 	}
+	if s.settings.Enabled {
+		out.Readings = s.hasReadings()
+		out.ReadingsProblem = s.settings.ReadingsProblem
+	}
 	out.Enabled = s.settings.Enabled
 	out.Updating = s.update != nil
 	if s.settings.Problem != "" {
@@ -255,7 +275,7 @@ func (s *Service) Status() api.JapaneseStatus {
 
 // SetEnabled turns the feature on or off. Turning it on, also when it already
 // is, checks for a newer dictionary in the background. Turning it off deletes
-// the downloaded file.
+// the downloaded files.
 func (s *Service) SetEnabled(ctx context.Context, on bool) error {
 	s.admin.Lock()
 	defer s.admin.Unlock()
@@ -269,7 +289,7 @@ func (s *Service) SetEnabled(ctx context.Context, on bool) error {
 			}
 			s.settings = next
 		}
-		s.startUpdate()
+		s.startUpdate(true, true)
 		return nil
 	}
 	// One lock for the stored setting, the one in memory and the running update,
@@ -283,10 +303,11 @@ func (s *Service) SetEnabled(ctx context.Context, on bool) error {
 	stopped := s.cancelUpdate()
 	s.mu.Unlock()
 	<-stopped
+	s.readings.release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closeIndex()
-	return errors.Join(removeFile(s.path(tempName)), removeFile(s.path(indexName)))
+	return errors.Join(removeFile(s.path(tempName)), removeFile(s.path(indexName)), s.removeReadings(""))
 }
 
 func removeFile(path string) error {
@@ -315,26 +336,40 @@ func (s *Service) schedule() {
 		}
 		return 0
 	}
+	// A bad release stays bad for a while: don't download it every hour.
+	retry := func(p api.JapaneseProblem, installed bool) time.Duration {
+		if installed || p == api.JapaneseProblemInvalid {
+			return retryAfter
+		}
+		return firstRetryAfter
+	}
 	var d time.Duration
 	switch {
-	// A bad release stays bad for a while: don't download it every hour.
-	case !s.settings.FailedAt.IsZero() && (installed || s.settings.Problem == api.JapaneseProblemInvalid):
-		d = wait(s.settings.FailedAt, retryAfter)
 	case !s.settings.FailedAt.IsZero():
-		d = wait(s.settings.FailedAt, firstRetryAfter)
+		d = wait(s.settings.FailedAt, retry(s.settings.Problem, installed))
 	case installed:
 		d = wait(s.settings.CheckedAt, updateEvery)
+	}
+	index, readings := true, false
+	// An installation from before there were readings gets the file for them now.
+	if !s.hasReadings() {
+		var r time.Duration
+		if !s.settings.ReadingsFailedAt.IsZero() {
+			r = wait(s.settings.ReadingsFailedAt, retry(s.settings.ReadingsProblem, false))
+		}
+		index, readings = d <= r, r <= d
+		d = min(d, r)
 	}
 	s.timer = time.AfterFunc(d, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.startUpdate()
+		s.startUpdate(index, readings)
 	})
 }
 
-// startUpdate runs one update in the background unless one is running. Called
-// with mu held.
-func (s *Service) startUpdate() {
+// startUpdate updates one or both dictionaries in the background unless an
+// update is running. Called with mu held.
+func (s *Service) startUpdate(index, readings bool) {
 	if s.update != nil || s.closed || !s.settings.Enabled {
 		return
 	}
@@ -348,7 +383,14 @@ func (s *Service) startUpdate() {
 	go func() {
 		defer close(u.done)
 		defer cancel()
-		err := s.fetchAndInstall(ctx)
+		// One can fail without the other.
+		var indexErr, readingsErr error
+		if index {
+			indexErr = s.fetchAndInstall(ctx)
+		}
+		if readings {
+			readingsErr = s.fetchReadings(ctx)
+		}
 		// Installing takes some 100 MB for a few seconds, once a month. Don't
 		// hold on to it until Go returns it by itself.
 		debug.FreeOSMemory()
@@ -358,7 +400,18 @@ func (s *Service) startUpdate() {
 		if ctx.Err() != nil {
 			return // turned off or shutting down: neither a success nor a failure
 		}
-		s.record(ctx, err)
+		now, v := s.o.Now(), &s.settings
+		if index {
+			if v.FailedAt, v.Problem = outcome(now, indexErr); indexErr == nil {
+				v.CheckedAt = now
+			}
+		}
+		if readings {
+			v.ReadingsFailedAt, v.ReadingsProblem = outcome(now, readingsErr)
+		}
+		if err := s.o.Store.SetSetting(ctx, settingsKey, s.settings); err != nil {
+			slog.Warn("could not store the Japanese dictionary state", "err", err)
+		}
 		s.schedule()
 	}()
 }
@@ -379,18 +432,15 @@ func (s *Service) cancelUpdate() <-chan struct{} {
 	return s.update.done
 }
 
-// record stores the outcome of an update. Called with mu held.
-func (s *Service) record(ctx context.Context, err error) {
+// outcome is what to store about an update; all zero after a success.
+func outcome(now time.Time, err error) (failedAt time.Time, p api.JapaneseProblem) {
 	if err == nil {
-		s.settings.CheckedAt, s.settings.FailedAt, s.settings.Problem = s.o.Now(), time.Time{}, ""
-	} else {
-		s.settings.FailedAt, s.settings.Problem = s.o.Now(), problem(err)
-		// Only fixed public addresses are fetched, so the error has no user data.
-		slog.Warn("Japanese dictionary update failed", "reason", s.settings.Problem, "err", err)
+		return time.Time{}, ""
 	}
-	if err := s.o.Store.SetSetting(ctx, settingsKey, s.settings); err != nil {
-		slog.Warn("could not store the Japanese dictionary state", "err", err)
-	}
+	p = problem(err)
+	// Only fixed public addresses are fetched, so the error has no user data.
+	slog.Warn("Japanese dictionary update failed", "reason", p, "err", err)
+	return now, p
 }
 
 type networkError struct{ error }
@@ -432,26 +482,40 @@ func (s *Service) fetchAndInstall(ctx context.Context) error {
 			return nil
 		}
 	}
-	res, err := s.o.Archive.GetPrefix(ctx, rel.url, nil, func(to *url.URL) error {
+	archive, err := s.download(ctx, rel.url, rel.sha256)
+	if err != nil {
+		return err
+	}
+	defer removeFile(s.path(tempName)) // gone already after a success
+	if err := s.write(ctx, archive, rel.version); err != nil {
+		return err
+	}
+	return s.install(ctx)
+}
+
+// download fetches a file from GitHub and checks it.
+func (s *Service) download(ctx context.Context, from, sum string) ([]byte, error) {
+	res, err := s.o.Archive.GetPrefix(ctx, from, nil, func(to *url.URL) error {
 		if h := to.Hostname(); h != "github.com" && !strings.HasSuffix(h, ".githubusercontent.com") {
 			return fetch.ErrRedirectBlocked
 		}
 		return nil
 	})
 	if err != nil {
-		return failedFetch("download", err)
+		return nil, failedFetch("download", err)
 	}
 	if res.Truncated {
-		return fmt.Errorf("%w: the download is too large", errInvalid)
+		return nil, fmt.Errorf("%w: the download is too large", errInvalid)
 	}
-	if sum := sha256.Sum256(res.Body); hex.EncodeToString(sum[:]) != rel.sha256 {
-		return fmt.Errorf("%w: the checksum doesn't match", errInvalid)
+	if !hasSum(res.Body, sum) {
+		return nil, fmt.Errorf("%w: the checksum doesn't match", errInvalid)
 	}
-	defer removeFile(s.path(tempName)) // gone already after a success
-	if err := s.write(ctx, res.Body, rel.version); err != nil {
-		return err
-	}
-	return s.install(ctx)
+	return res.Body, nil
+}
+
+func hasSum(b []byte, sum string) bool {
+	got := sha256.Sum256(b)
+	return hex.EncodeToString(got[:]) == sum
 }
 
 type release struct{ version, url, sha256 string }

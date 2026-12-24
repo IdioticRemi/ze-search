@@ -45,10 +45,11 @@ const installed = {
   date: "2026-12-21",
   words: 219544,
   sizeBytes: 17251256,
+  readings: true,
 };
 
 test("off: says what turning it on does, and nothing about a dictionary", async () => {
-  await render({ enabled: false, updating: false, installed: false });
+  await render({ enabled: false, updating: false, installed: false, readings: false });
   expect(container.textContent).toContain("GitHub sees this server's address");
   expect(container.querySelector("[role=status]")).toBeNull();
 });
@@ -68,7 +69,18 @@ test("a failed update keeps the previous copy and can be retried", async () => {
 });
 
 test("the first download shows progress without a second button", async () => {
-  await render({ enabled: true, updating: true, installed: false });
+  await render({ enabled: true, updating: true, installed: false, readings: false });
   expect(container.textContent).toContain("Downloading the dictionary…");
   expect(container.textContent).not.toContain("Check for updates");
+});
+
+test("a failed download of the readings leaves lookups alone and can be retried", async () => {
+  const api = await render({ ...installed, readings: false, readingsProblem: "network" });
+  expect(container.textContent).toContain("Readings above kanji: Couldn't download");
+  expect(container.textContent).toContain("219,544 words");
+  const retry = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Try again",
+  )!;
+  await act(async () => retry.click());
+  expect(api.put).toHaveBeenCalledTimes(1);
 });

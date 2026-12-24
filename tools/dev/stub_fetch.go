@@ -27,8 +27,8 @@ var braveFixtures = map[string]string{
 
 // fetchStub answers the untrusted fetches ze-search would otherwise make to
 // the internet (ZE_FETCH_STUB): ECB rates, favicons, result images, and
-// article pages for AI reading and paywall checks, a sample of the Japanese
-// dictionary, plus the APIs of hosted
+// article pages for AI reading and paywall checks, samples of the Japanese
+// dictionaries, plus the APIs of hosted
 // providers (only Brave has fixtures here). Images are generated, one colour
 // per URL, so screenshots show distinct thumbnails.
 func fetchStub(root string) http.Handler {
@@ -55,6 +55,9 @@ func fetchStub(root string) http.Handler {
 				w.Write(archive)
 			}
 			return
+		case strings.HasSuffix(path, "/ipa.dict"):
+			file = "internal/japanese/testdata/ipadic-sample.dict"
+			w.Header().Set("Content-Type", "application/octet-stream")
 		case host == "api.search.brave.com":
 			name, ok := braveFixtures[path]
 			if !ok {

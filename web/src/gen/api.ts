@@ -133,6 +133,10 @@ export interface JapaneseEntry {
   kanji?: string;
   kana: string;
   /**
+   * Ruby is how the word is normally written, with the reading of its kanji.
+   */
+  ruby: RubyText[];
+  /**
    * Romaji is generated from Kana.
    */
   romaji: string;
@@ -181,9 +185,50 @@ export interface JapaneseStatus {
    * Problem says why the last attempt failed; empty after a success.
    */
   problem?: JapaneseProblem;
+  /**
+   * Readings is true when the dictionary for readings above kanji is there.
+   */
+  readings: boolean;
+  /**
+   * ReadingsProblem is like Problem, for that dictionary.
+   */
+  readingsProblem?: JapaneseProblem;
 }
 export interface JapaneseSettingsInput {
   enabled: boolean;
+}
+/**
+ * RubyText is a piece of a word. Reading is hiragana to show over it, and empty
+ * when Text is kana or nothing certain is known.
+ */
+export interface RubyText {
+  text: string;
+  reading?: string;
+}
+/**
+ * ReadingsRequest asks how the kanji in a Japanese text are read.
+ */
+export interface ReadingsRequest {
+  text: string;
+}
+/**
+ * ReadingsAnswer has the whole text, cut into words.
+ */
+export interface ReadingsAnswer {
+  /**
+   * Available is false, without Words, when the dictionary for this isn't
+   * installed.
+   */
+  available: boolean;
+  words: ReadingsWord[];
+}
+export interface ReadingsWord {
+  ruby: RubyText[];
+  /**
+   * Lookup is the dictionary form to look the word up with. It is empty for
+   * particles, punctuation and other languages.
+   */
+  lookup?: string;
 }
 
 //////////

@@ -433,6 +433,11 @@ func (w word) entry(key string) api.JapaneseEntry {
 	}
 	out.Romaji = w.romaji(kana)
 	out.UsuallyKana = kanji.Text != "" && len(senses) > 0 && slices.Contains(senses[0].Usage, "uk")
+	if out.Kanji != "" && !out.UsuallyKana {
+		out.Ruby = ruby(out.Kanji, out.Kana)
+	} else {
+		out.Ruby = []api.RubyText{{Text: out.Kana}}
+	}
 	for _, s := range senses[:min(len(senses), maxSenses)] {
 		out.Senses = append(out.Senses, api.JapaneseSense{
 			PartsOfSpeech: labels(s.Pos, partOfSpeech),

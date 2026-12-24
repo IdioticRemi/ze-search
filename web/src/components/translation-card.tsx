@@ -3,9 +3,10 @@ import { ArrowLeftRight, ArrowRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { TranslateAnswer, Translation } from "../gen/api";
 import { ApiError } from "../lib/api";
-import { headword } from "../lib/japanese";
+import { hasKanji, headword } from "../lib/japanese";
 import { TRANSLATION_LANGUAGES, translationLanguage, translationQuery } from "../lib/translate";
 import { JapaneseEntries } from "./japanese-card";
+import { JapaneseText, ReadingsSwitch } from "./japanese-text";
 import { CopyButton } from "./results";
 import { Select } from "./select";
 
@@ -35,6 +36,8 @@ export default function TranslationCard({
   }, [focus]);
 
   const from = data?.from ?? request.from;
+  const kanji =
+    (from === "ja" && hasKanji(request.text)) || (data?.to === "ja" && hasKanji(data.text));
   // Choosing the language of the other side trades places.
   const setFrom = (next: string) =>
     setRequest((r) => ({ ...r, from: next, to: next === r.to ? otherThan(next, from) : r.to }));
@@ -93,12 +96,18 @@ export default function TranslationCard({
         </p>
       )}
 
-      <p
-        lang={from === "auto" ? undefined : from}
-        className="mb-2 max-h-40 overflow-y-auto [overflow-wrap:anywhere] whitespace-pre-wrap text-fg-soft"
-      >
-        {request.text}
-      </p>
+      <div className="mb-2 max-h-40 overflow-y-auto text-fg-soft">
+        {from === "ja" ? (
+          <JapaneseText key={request.text} text={request.text} />
+        ) : (
+          <p
+            lang={from === "auto" ? undefined : from}
+            className="[overflow-wrap:anywhere] whitespace-pre-wrap"
+          >
+            {request.text}
+          </p>
+        )}
+      </div>
       <p role="status" className="sr-only">
         {isFetching ? "Translating…" : data ? "Translated" : ""}
       </p>
@@ -108,7 +117,13 @@ export default function TranslationCard({
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               {data.engine === "dictionary" ? (
-                <JapaneseEntries entries={data.entries} />
+                <JapaneseEntries entries={data.entries} readingsSwitch={kanji || undefined} />
+              ) : data.to === "ja" ? (
+                <JapaneseText
+                  key={data.text}
+                  text={data.text}
+                  className="text-[1.375rem] font-semibold text-fg"
+                />
               ) : (
                 <p
                   lang={data.to}
@@ -121,10 +136,13 @@ export default function TranslationCard({
             <CopyButton key={translated(data)} text={translated(data)} />
           </div>
           {data.engine === "service" && (
-            <p className="mt-3 text-xs text-muted">
-              Translated by this installation&apos;s translation service. Machine translations can
-              be wrong.
-            </p>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 flex-1 basis-60 text-xs text-muted">
+                Translated by this installation&apos;s translation service. Machine translations can
+                be wrong.
+              </p>
+              {kanji && <ReadingsSwitch />}
+            </div>
           )}
         </>
       ) : isFetching ? (

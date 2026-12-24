@@ -450,7 +450,11 @@ test.describe("shots: Japanese dictionary", () => {
           if (view === "settings-japanese") {
             await openSettingsSection(page, on.ok() ? "japanese" : "tabs");
           } else {
-            const q = view === "japanese" ? "辛い" : "good morning in japanese";
+            await page.evaluate(
+              (v) => localStorage.setItem("ze.readings", v),
+              view === "japanese-readings" ? "above" : "off",
+            );
+            const q = view === "japanese-phrase" ? "good morning in japanese" : "辛い";
             await page.goto(`/search?q=${encodeURIComponent(q)}`);
             await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
             if (on.ok()) {
@@ -1042,6 +1046,9 @@ test.describe("shots: translation", () => {
     const queries = {
       translate: "translate where is the nearest bakery to japanese",
       "translate-dictionary": "good morning in japanese",
+      "translate-readings": "translate where is the nearest bakery to japanese",
+      "translate-readings-below": "translate where is the nearest bakery to japanese",
+      "translate-readings-word": "translate where is the nearest bakery to japanese",
       "translate-offer": "subtitles in french",
     };
     for (const theme of selectedThemes) {
@@ -1053,6 +1060,11 @@ test.describe("shots: translation", () => {
             await openSettingsSection(page, on.ok() ? "translate" : "japanese");
           } else {
             const q = queries[view as keyof typeof queries];
+            const readings = view.startsWith("translate-readings");
+            await page.evaluate(
+              (v) => localStorage.setItem("ze.readings", v),
+              !readings ? "off" : view.endsWith("below") ? "below" : "above",
+            );
             await page.goto(`/search?q=${encodeURIComponent(q)}`);
             await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
             if (on.ok() && view !== "translate-offer") {
@@ -1061,6 +1073,15 @@ test.describe("shots: translation", () => {
                   .getByRole("region", { name: "Translation" })
                   .getByRole("button", { name: "Copy" }),
               ).toBeVisible();
+              // A base binary from before readings only has the text.
+              const switched = page.getByRole("button", { name: "Readings" });
+              if (readings && (await switched.count())) {
+                await expect(page.locator("rt").first()).toBeVisible();
+                if (view.endsWith("word")) {
+                  await page.getByRole("button", { name: "近い" }).click();
+                  await expect(page.getByRole("dialog")).toContainText("near");
+                }
+              }
             }
           }
           await capture(page, outDir, view, theme, vp.name);
