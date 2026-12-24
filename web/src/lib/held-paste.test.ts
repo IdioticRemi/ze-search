@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { insertion, pasteToHold, stillHolds } from "./held-paste";
+import { insertion, pasteToHold, returnedIn, stillHolds } from "./held-paste";
 
 const error = "Error: boom\n    at load (/home/alice/app.js:1:1)";
 const pasted = (text: string, before = "", after = "") => ({ text, before, after });
@@ -23,6 +23,10 @@ test("holds a paste until no piece of it is left", () => {
 
   const labelled = pasteToHold(pasted("example-private-value", "password: "), null)!;
   expect(stillHolds(labelled, "example-private-value")).toBe(true);
+  const short = pasteToHold(pasted("q4Z9p", "password: "), null)!;
+  expect(stillHolds(short, "q4Z9")).toBe(true);
+  expect(stillHolds(short, "cats")).toBe(false);
+  expect(returnedIn(huge, "an ordinary search")).toBe(false);
   expect(pasteToHold(pasted(`!gh ${error}`), null)?.offer?.query).toBe("!gh Error: boom");
   expect(pasteToHold(pasted("rust axum router"), null)).toBeNull();
 });

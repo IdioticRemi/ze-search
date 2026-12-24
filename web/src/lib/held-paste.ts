@@ -17,12 +17,15 @@ export type Insertion = { text: string; before: string; after: string };
 const MAX_COMPARED = 16_000;
 /** Shorter pieces are too common to say anything about the paste. */
 const PIECE = 6;
+/** A pasted password can be shorter than that. */
+const SHORT_PIECE = 3;
 
 function piecesOf(text: string): Set<string> | null {
   if (text.length > MAX_COMPARED) return null;
   const shown = text.replace(/[\r\n]+/g, " ");
   const pieces = new Set<string>();
-  for (let i = 0; i + PIECE <= shown.length; i++) pieces.add(shown.slice(i, i + PIECE));
+  const size = shown.length < PIECE ? SHORT_PIECE : PIECE;
+  for (let i = 0; i + size <= shown.length; i++) pieces.add(shown.slice(i, i + size));
   return pieces;
 }
 
@@ -45,13 +48,18 @@ export function pasteToHold(paste: Insertion, earlier: HeldPaste | null): HeldPa
 
 /** Whether `value` still contains a piece of the held paste. */
 export function stillHolds(held: HeldPaste, value: string): boolean {
-  if (value.trim().length < PIECE) return false;
-  if (held.pieces === null || value.length > MAX_COMPARED) return true;
-  for (let i = 0; i + PIECE <= value.length; i++) {
+  if (held.pieces === null) return value.trim().length >= PIECE;
+  if (value.length > MAX_COMPARED) return true;
+  for (let i = 0; i + SHORT_PIECE <= value.length; i++) {
     if (held.pieces.has(value.slice(i, i + PIECE))) return true;
+    if (held.pieces.has(value.slice(i, i + SHORT_PIECE))) return true;
   }
   return false;
 }
+
+/** Whether undo brought the held paste back into `value`. */
+export const returnedIn = (held: HeldPaste, value: string) =>
+  held.pieces === null ? value.length > MAX_COMPARED : stillHolds(held, value);
 
 /** What one edit put into the box. The caret is left right after it. */
 export function insertion(previous: string, value: string, caret: number): Insertion {

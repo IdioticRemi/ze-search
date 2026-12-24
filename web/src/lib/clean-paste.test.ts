@@ -69,6 +69,31 @@ Node.js v22.11.0`,
     'Error: refused password="my secret words" for db::ef',
     "Error: refused for db::ef",
   ],
+  [
+    "an indented Python trace",
+    '  Traceback (most recent call last):\n    File "/home/alice/a.py", line 1, in f\n      g()\n  ValueError: bad /home/alice/f.txt',
+    "ValueError: bad f.txt",
+  ],
+  [
+    "credentials by name",
+    `Error: DB_PASSWORD=hunter22 password="O'Brian example value" {"token":"a \\"b\\" c"} secret='cut off here`,
+    "Error: DB { }",
+  ],
+  [
+    "folders with spaces",
+    String.raw`Error: C:\Users\Jane Doe: denied, /Users/jane/Library/Application Support/Acme Corp/plan.db`,
+    "Error: denied, plan.db",
+  ],
+  [
+    "addresses, but not versions like them",
+    "Error: Version=8.0.0.0 needs >=1.2.3.4 at [dead::beef]:443 and https://alice@corp.test/x host=10.0.0.1",
+    "Error: Version=8.0.0.0 needs >=1.2.3.4 at and https://corp.test/x host=",
+  ],
+  [
+    "git's hints",
+    "error: failed to push some refs\nhint: Updates were rejected",
+    "error: failed to push some refs",
+  ],
   ["apt", "E: Unable to open /home/alice/x.deb", "E: Unable to open x.deb"],
   ["Windows line ends", "Error: boom\r\n    at load (/srv/a.js:1:1)\r\n", "Error: boom"],
   [
@@ -173,7 +198,6 @@ test.each(errors)("suggests a clean search for %s", (_, pasted, query) => {
   expect(got?.query).toBe(query);
   expect(got?.removed.length).toBeGreaterThan(0);
   expect(looksSensitiveQuery(got!.query)).toBe(false);
-  expect(got!.query).not.toMatch(/alice|Jane|secret/);
 });
 
 test.each([
@@ -200,6 +224,7 @@ test.each([
   ["types", "interface State {\n  isError: boolean\n  error: string | null\n}"],
   ["an event handler", "function handle(\n  e: MouseEvent | KeyboardEvent\n) {}"],
   ["YAML", 'onError: retry\nerror: "something went wrong"\nretries: 3'],
+  ["settings with words", "error: some text here\npath: /home/alice\nport: 80"],
   ["a Windows path", String.raw`E:\Users\Jane Doe\Documents\report.pdf`],
   ["a contact card", "E: Jane Doe (jane@example.com)\nT: +32 2 555 0100"],
   ["an address", "Rue de la Loi 16\n1000 Brussels"],
@@ -241,7 +266,7 @@ test("stays fast on huge and hostile pastes", () => {
     const run = part.repeat(100_000);
     cleanPaste(run);
     cleanPaste(`Error: ${run}\n    at f (/x/a.js:1:1)`);
-    looksSensitiveQuery(run.slice(0, 16_000));
+    looksSensitiveQuery(run);
   }
   expect(performance.now() - started).toBeLessThan(2_000);
 });

@@ -1,5 +1,5 @@
 import { fitQuery } from "./query-limit";
-import { replaceSensitive } from "./sensitive";
+import { CREDENTIAL_NAME, replaceSensitive } from "./sensitive";
 
 /**
  * Turns a pasted error message into a short search without private details.
@@ -94,14 +94,16 @@ function flattened(line: string): string {
     );
     return last ? line.slice(last.index + 1) : "";
   }
-  const frame =
-    / at (?:async )?(?:[^\s()]{1,300} ){0,4}\(?[^\s()]{1,500}:\d+(?::\d+)?\)?(?= |$)/.exec(line);
+  const frame = / at (?:async )?(?:[^\s()]{1,300} ){0,4}\(?[^\s()]{1,500}:\d+:\d+\)?(?= |$)/.exec(
+    line,
+  );
   return frame && TYPED.test(line.replace(WRAPPER, "")) ? line.slice(0, frame.index) : line;
 }
 
 /** The line that says what went wrong, or null when the text isn't an error. */
 function findHeadline(raw: string[]): Headline | null {
   const lines = raw.map((l) => l.trim());
+  const indent = raw.map((l) => l.search(/\S|$/));
   const framed = lines.some((l) => FRAMES.some((re) => re.test(l)));
   const filled = lines.flatMap((l, i) => (l ? [i] : []));
   if (filled.length === 0) return null;
@@ -127,10 +129,13 @@ function findHeadline(raw: string[]): Headline | null {
     }
   }
 
-  // Python prints the exception last, under the frames and without indentation.
+  // Python prints the exception last, indented less than the frames above it.
   const lastFrame = lines.findLastIndex((l) => PYTHON_TRACE.test(l));
   if (lastFrame >= 0) {
-    const i = filled.find((j) => j > lastFrame && /^[A-Za-z_][\w.]{0,300}(?::\s|$)/.test(raw[j]));
+    const limit = indent[lastFrame] + (lines[lastFrame].startsWith("File ") ? 0 : 1);
+    const i = filled.find(
+      (j) => j > lastFrame && indent[j] < limit && /^[A-Za-z_][\w.]{0,300}(?::\s|$)/.test(lines[j]),
+    );
     return i === undefined ? null : at(i);
   }
 
@@ -152,6 +157,10 @@ function findHeadline(raw: string[]): Headline | null {
     return TYPED.test(line) && (framed || (/: \S/.test(line) && !/[{;,]$/.test(line)));
   });
   if (typed !== undefined) return at(typed);
+  // "error: some text" among plain "key: value" lines is a settings file.
+  const rest = filled.filter((i) => !LABELLED.test(lines[i]));
+  if (!framed && rest.length > 0 && rest.every((i) => /^[\w-]{1,80}: \S+$/.test(lines[i])))
+    return null;
   const other = candidates.find(
     (i) => labelled(lines[i]) || (SOURCE_PREFIX.test(lines[i]) && isCompilerLine(lines[i])),
   );
@@ -164,13 +173,15 @@ function isCompilerLine(line: string): boolean {
 }
 
 const PATH_START = String.raw`(?<![\w./\\~@-])`;
-/** A home folder may contain spaces, unlike other unquoted paths. */
-const HOME = String.raw`(?:/(?:home|Users)/|[A-Za-z]:[\\/]Users[\\/])[^\s\\/:"'<>|]{1,64}(?: [^\s\\/:"'<>|]{1,64}){0,2}[\\/]`;
+const NAME = String.raw`[^\s\\/:"'<>|]{1,64}`;
+/** A home folder and the folders in it may contain spaces, unlike other unquoted paths. */
+const HOME = String.raw`(?:/(?:home|Users)/${NAME}(?: ${NAME}){0,2}/|[A-Za-z]:[\\/]Users[\\/]${NAME}(?: ${NAME}){0,2}(?:[\\/]|(?=:|$)))`;
 const ROOT = String.raw`(?:/(?=[^\s/])|~[\\/]|[A-Za-z]:[\\/]|\\\\(?=\w)|\$HOME/|%\w{1,40}%\\)`;
 const POSITION = String.raw`(?::\d+){0,2}`;
 const QUOTED_PATH_RE = new RegExp(String.raw`(["'\x60])(${ROOT}[^"'\x60]{0,1000})\1`, "g");
+const PATH_CHAR = String.raw`[^\s:"'\x60<>|()\[\],;]`;
 const PATH_RE = new RegExp(
-  String.raw`${PATH_START}((?:${HOME}|${ROOT})[^\s:"'\x60<>|()\[\],;]{0,1000})${POSITION}`,
+  String.raw`${PATH_START}(${HOME}(?:${PATH_CHAR}| (?=${NAME}[\\/])){0,1000}|${ROOT}${PATH_CHAR}{0,1000})${POSITION}`,
   "g",
 );
 const HOME_USER_RE = /(?:\/home\/|[\\/]Users[\\/])([\w.-]{3,64})/g;
@@ -188,14 +199,16 @@ function pathName(path: string): string {
   return /^[\w.@+-]{1,80}\.[A-Za-z0-9]{1,8}$/.test(name) ? name : GAP;
 }
 
-/** A quoted value can hold spaces, which replaceSensitive stops at. */
-const QUOTED_SECRET_RE =
-  /\b(?:password|passwd|passphrase|secret|token|api[_-]?key)["']?\s{0,5}[:=]\s{0,5}(["'])[^"']{1,200}\1/gi;
+/** A quoted value can hold anything, or be cut off. */
+const QUOTED_SECRET_RE = new RegExp(
+  String.raw`["']?${CREDENTIAL_NAME}\s{0,5}[:=]\s{0,5}(?:"(?:\\.|[^"\\]){1,500}(?:"|$)|'(?:\\.|[^'\\]){1,500}(?:'|$))`,
+  "gi",
+);
 
-function isIPv6(s: string): boolean {
+function isIPv6(s: string, bracketed: boolean): boolean {
   const colons = s.match(/:/g)?.length ?? 0;
   // "db::ef" is more likely a Rust or C++ name.
-  if (colons < 2 || (colons < 3 && !/\d/.test(s))) return false;
+  if (colons < 2 || (!bracketed && colons < 3 && !/\d/.test(s))) return false;
   try {
     return Boolean(new URL(`http://[${s}]`));
   } catch {
@@ -216,6 +229,9 @@ function redact(text: string, users: string[], removed: Set<string>): string {
       /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/[^\s?#"'<>()]{1,1000})[?#][^\s"'<>()]{0,2000}/gi,
       "$1",
     ),
+  );
+  drop("email or login names", (s) =>
+    s.replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/@:]{1,100}@/gi, "$1"),
   );
   drop("passwords or keys", (s) => replaceSensitive(s.replace(QUOTED_SECRET_RE, GAP), GAP));
   drop("email or login names", (s) =>
@@ -244,13 +260,13 @@ function redact(text: string, users: string[], removed: Set<string>): string {
   drop("IP addresses", (s) =>
     s
       .replace(
-        /(?:\bhttps?:\/\/)?(?<![\w.]|\bv|version |==)(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\.\d)(?::\d{1,5})?(?:\/[^\s"'<>():]{0,1000})?/gi,
+        /(?:\bhttps?:\/\/)?(?<![\w.]|\bv|version[ =:]|[=<>~]=|[~^])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\.\d)(?::\d{1,5})?(?:\/[^\s"'<>():]{0,1000})?/gi,
         GAP,
       )
       .replace(/(?:\bhttps?:\/\/)?\[([0-9A-Fa-f:.]{3,45})\](?::\d{1,5})?/g, (all, ip: string) =>
-        isIPv6(ip) ? GAP : all,
+        isIPv6(ip, true) ? GAP : all,
       )
-      .replace(/(?<![\w:.])[0-9A-Fa-f:]{3,39}(?![\w:])/g, (ip) => (isIPv6(ip) ? GAP : ip)),
+      .replace(/(?<![\w:.])[0-9A-Fa-f:]{3,39}(?![\w:])/g, (ip) => (isIPv6(ip, false) ? GAP : ip)),
   );
   drop("file paths", (s) =>
     s
@@ -280,6 +296,7 @@ function tidy(text: string): string {
   return (
     text
       .replace(/(["'`])\0+\1|\(\0+\)|\[\0+\]|<\0+>/g, GAP)
+      .replace(/: ?\0+(?=:)/g, "")
       // "open <path>: no such file" reads better as "open: no such file".
       .replace(/[ /]?\0+(?=[:,;.)])/g, "")
       .replace(/\/\0+/g, GAP)
@@ -314,7 +331,7 @@ export function cleanPaste(pasted: string, before = "", after = ""): CleanedPast
     .replace(/\u001b\[[\d;]{0,20}[A-Za-z]|\0/g, "")
     .split(/\r\n|\r|\n/)
     .map((l) => {
-      const indent = /^\s/.test(l) ? " " : "";
+      const indent = " ".repeat(Math.min(l.search(/\S|$/), 200));
       return indent + l.slice(0, MAX_LINE).replace(/\s+/g, " ").trim();
     });
   const found = findHeadline(lines);

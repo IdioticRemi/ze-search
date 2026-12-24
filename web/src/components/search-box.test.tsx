@@ -452,6 +452,13 @@ test("held text never leaves through a debounce or a bang lookup", async () => {
   await wait();
   expect(container.textContent).not.toContain("Search for just the error?");
 
+  // Replacing text that starts the same hides part of what was inserted.
+  await typeInto(input, "Error: ab");
+  await typeInto(input, "Error: /home/alice/app.js");
+  await wait();
+  expect(container.textContent).toContain("Search for just the error?");
+  await typeInto(input, "cats");
+
   // An ordinary paste that shares a word with it brings nothing back.
   await typeInto(input, "app.js:1 loader");
   await wait();

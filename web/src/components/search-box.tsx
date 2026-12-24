@@ -41,6 +41,7 @@ import { looksSensitiveQuery } from "../lib/sensitive";
 import {
   insertion,
   pasteToHold,
+  returnedIn,
   stillHolds,
   type HeldPaste,
   type Insertion,
@@ -99,12 +100,17 @@ const withoutBang = (s: string) =>
     .trim()
     .replace(/^![^\s!]*(\s+|$)/, "")
     .replace(/(^|\s+)![^\s!]*$/, "");
-/** Bangs redirect to another site, so the server's query limit doesn't apply. `!ai` stays here. */
+/** Bangs redirect to another site, so the server's query limit doesn't apply. */
 const redirects = (s: string) => {
   const text = s.trim();
   const last = text.slice(text.lastIndexOf(" ") + 1);
-  if (/^!ai(?:\s|$)/i.test(text) || /^!ai$/i.test(last)) return false;
   return /^![^\s!]/.test(text) || /^![^\s!]+$/.test(last);
+};
+/** The server drops `!ai` and searches for the rest itself. */
+const withoutAI = (s: string) => {
+  const text = s.trim();
+  if (/^!ai(?:\s|$)/i.test(text)) return text.slice(3).trim();
+  return /\s!ai$/i.test(text.slice(-4)) ? text.slice(0, -4).trim() : text;
 };
 /** A completed leading bang ("!yt cats" → "yt"), confirmed once a space follows. */
 const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
@@ -165,13 +171,15 @@ export function SearchBox({
   // Undo can bring back a paste that was already replaced.
   const pastHeld = useRef<HeldPaste[]>([]);
   const [warning, setWarning] = useState<string | null>(null);
+  const holds = useRef(0);
   const pasteRef = useRef<Insertion | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const choiceRef = useRef<HTMLButtonElement>(null);
   const offer = held?.offer ?? null;
   const asking = offer !== null || warning !== null;
-  const excess = excessChars(typed.trim());
-  const tooLong = excess > 0 && !chip && !redirects(typed);
+  const searched = withoutAI(typed);
+  const excess = excessChars(searched);
+  const tooLong = excess > 0 && !chip && !redirects(searched);
   /** Nothing about the text may leave the browser before it is submitted. */
   const quiet = useMemo(
     () => asking || held !== null || excess > 0 || looksSensitiveQuery(typed),
@@ -377,6 +385,7 @@ export function SearchBox({
   function activateChip(bang: Bang | null, rest: string) {
     latestInsert.current++;
     setChip(bang);
+    setWarning(null);
     setValue(rest);
     setTyped(rest);
     setSelectedOption(null);
@@ -399,11 +408,17 @@ export function SearchBox({
     const inserted = paste || edit.text.length >= 8 ? edit : null;
     const undone = inputType.startsWith("history");
     const candidate =
-      held ?? (undone ? pastHeld.current.findLast((past) => stillHolds(past, v)) : null);
+      held ?? (undone ? pastHeld.current.findLast((past) => returnedIn(past, v)) : null);
     // Only what was there before counts, so new text can't match by chance.
     const rest = inserted && !undone ? `${edit.before}\n${edit.after}` : v;
     const earlier = candidate && stillHolds(candidate, rest) ? candidate : null;
-    const hold = (inserted && pasteToHold(inserted, earlier)) ?? earlier;
+    // Replacing text that starts or ends the same makes the edit look shorter than it was.
+    const whole = !paste && inserted ? { text: v, before: "", after: "" } : null;
+    const hold =
+      (inserted && pasteToHold(inserted, earlier)) ??
+      (whole && pasteToHold(whole, earlier)) ??
+      earlier;
+    if (hold) holds.current++;
     if (hold && hold !== held) pastHeld.current = [...pastHeld.current.slice(-4), hold];
     setHeld(hold);
     setWarning(null);
@@ -421,8 +436,10 @@ export function SearchBox({
       activateChip(known, v.replace(/^!\S+\s+/, ""));
       return;
     }
+    const before = holds.current;
     void resolveBang(trigger).then((bang) => {
-      if (!bang) return;
+      // An offer made in the meantime already includes the bang.
+      if (!bang || holds.current !== before) return;
       const input = inputRef.current?.value ?? "";
       // Only if the user hasn't changed the bang in the meantime.
       if (leadingBang(input) === trigger) activateChip(bang, input.replace(/^!\S+\s+/, ""));
@@ -433,6 +450,7 @@ export function SearchBox({
     if (!chip) return;
     const text = keepTrigger ? `!${chip.trigger}${value ? ` ${value}` : ""}` : value;
     setChip(null);
+    setWarning(null);
     setValue(text);
     setTyped(text);
     setSelectedOption(null);
@@ -475,7 +493,7 @@ export function SearchBox({
   /** Searches unless the text is too long or looks like a credential. */
   function check(q: string) {
     const text = q.trim();
-    if (!chip && !redirects(text) && excessChars(text) > 0) {
+    if (!chip && !redirects(withoutAI(text)) && excessChars(withoutAI(text)) > 0) {
       setOpen(true);
       inputRef.current?.focus();
     } else if (looksSensitiveQuery(text)) {
