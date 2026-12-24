@@ -484,8 +484,28 @@ func TestKeyModeAccessMatrixAndIsolation(t *testing.T) {
 		}
 	}
 	// Cross-site GET /search must redirect to / without resolving custom bangs or rendering ?q=.
-	if rec := env.do("GET", "/search?q=!priv+test", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
-		t.Fatalf("cross-site GET /search = %d loc=%q, want 303 /", rec.Code, rec.Header().Get("Location"))
+	// So must every other spelling the app's router takes for /search.
+	for _, p := range []string{"/search", "/search/", "/Search", "/SEARCH/", "/search%2F", "/%73earch", "/%53earch/"} {
+		for _, q := range []string{"!priv+test", "cats"} {
+			for _, site := range []string{"cross-site", "same-site"} {
+				if rec := env.do("GET", p+"?q="+q, nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": site}); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+					t.Errorf("%s GET %s?q=%s = %d loc=%q, want 303 /", site, p, q, rec.Code, rec.Header().Get("Location"))
+				}
+			}
+		}
+		// A link opened by the user still works, and never under another profile.
+		if rec := env.do("GET", p+"?q=cats", nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "none"}); rec.Code != http.StatusOK {
+			t.Errorf("direct GET %s = %d, want 200", p, rec.Code)
+		}
+		if rec := env.do("GET", p+"?q=cats&_p="+issuedB.ProfileID, nil, []*http.Cookie{cookieA}, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+			t.Errorf("%s _p mismatch = %d loc=%q, want 303 /", p, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	// Other pages keep loading from a cross-site link.
+	for _, p := range []string{"/", "/saved", "/settings", "/searching", "/search/more"} {
+		if rec := env.do("GET", p, nil, []*http.Cookie{cookieA}, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusOK {
+			t.Errorf("cross-site GET %s = %d, want 200", p, rec.Code)
+		}
 	}
 	// Cross-site GET /suggest returns empty list without touching bangs or upstream even when Suggestions=true.
 	prefsSug := store.NewMemberPrefs()

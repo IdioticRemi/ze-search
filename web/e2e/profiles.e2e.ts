@@ -88,6 +88,52 @@ test("the owner claims their profile once, and the key signs in on another devic
   await other.close();
 });
 
+test("a link on another website can't start a search as me, however it spells the address", async ({
+  page,
+  stack,
+}) => {
+  const searches = async () =>
+    ((await (await fetch(`${stack.stub}/stub/requests`)).json()) as Record<string, number>)[
+      "/search"
+    ] ?? 0;
+  const paths = ["/search", "/search/", "/Search"];
+  // Another loopback name is another site to the browser.
+  const other = new URL(stack.url);
+  other.hostname = other.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  other.pathname = "/other-site";
+  await given("I'm signed in, and another website links to searches here", async () => {
+    await claimOwner(page, stack);
+    // The shared guard fetches pages itself, without the Sec-Fetch-Site header a
+    // browser sends. Nothing here redirects off this stack, so let them through.
+    await page.route(`${stack.url}/**`, (route) => route.continue());
+    await page.route(other.href, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: paths.map((p) => `<a href="${stack.url}${p}?q=rust+axum">${p}</a><br>`).join(""),
+      }),
+    );
+  });
+  for (const path of paths) {
+    await when(`I follow its link to ${path}`, async () => {
+      await page.goto(other.href);
+      await page.getByRole("link", { name: path, exact: true }).click();
+    });
+    await then("I land on the home page and nothing is searched", async () => {
+      await expect(searchBox(page)).toBeVisible();
+      await expect(page).toHaveURL(`${stack.url}/`);
+      await expect(searchBox(page)).toHaveValue("");
+      expect(await searches()).toBe(0);
+    });
+  }
+  await when("I open one of those addresses myself", async () => {
+    await page.goto("/search/?q=rust+axum");
+  });
+  await then("it searches", async () => {
+    await expect(docsRs(page)).toBeVisible();
+    expect(await searches()).toBeGreaterThan(0);
+  });
+});
+
 test("a site rule made by one profile is invisible to another profile", async ({
   page,
   newContext,
