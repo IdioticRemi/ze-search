@@ -764,7 +764,7 @@ function AuthenticatedSearchPage({
       <h1 className="sr-only">Search results for &quot;{q}&quot;</h1>
       <header className="sticky top-0 z-20 border-b border-line bg-bg">
         <div className="safe-area-x group/header mx-auto flex max-w-[80rem] items-center gap-3 py-2.5 [--page-gutter:0.75rem] sm:[--page-gutter:1.5rem] md:gap-8">
-          <div className="shrink-0 max-md:group-has-[textarea:focus]/header:hidden md:w-40">
+          <div className="shrink-0 max-md:group-has-[form:focus-within]/header:hidden md:w-40">
             <Logo />
           </div>
           <div className="min-w-0 flex-1 md:max-w-[44rem]">

@@ -10,16 +10,18 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type FocusEvent,
   type KeyboardEvent,
   type Ref,
 } from "react";
+import { flushSync } from "react-dom";
 import type { Bang } from "../gen/api";
 import { boundSearchURL, fetchSuggestions, searchBangs, searchQueryString } from "../lib/api";
 import { hasBang } from "../lib/format";
 import {
   clearSearchHistory,
   dedupeRemoteSuggestions,
-  looksSensitiveQuery,
   matchHistoryEntries,
   recordSearchHistory,
   removeSearchHistoryEntry,
@@ -34,11 +36,22 @@ import {
 } from "../lib/instant";
 import { convert } from "../lib/instant/currency";
 import { definitionSummary } from "../lib/instant/define";
+import { excessChars, tooLongText } from "../lib/query-limit";
+import { looksSensitiveQuery } from "../lib/sensitive";
+import {
+  insertion,
+  pasteToHold,
+  returnedIn,
+  stillHolds,
+  type HeldPaste,
+  type Insertion,
+} from "../lib/held-paste";
 import { definitionQuery, prefsQuery, ratesQuery, usePrefs } from "../lib/queries";
 import { bangLookupQuery } from "../lib/shortcuts";
 import { hasOpenModal } from "../lib/overlays";
 import { DefinitionCard } from "./definition-card";
 import { Favicon } from "./favicon";
+import { PasteOffer, SensitiveWarning } from "./paste-guard";
 
 export type SearchBoxHandle = {
   /** Activates a bang (shown as a chip) and focuses the field. */
@@ -87,6 +100,18 @@ const withoutBang = (s: string) =>
     .trim()
     .replace(/^![^\s!]*(\s+|$)/, "")
     .replace(/(^|\s+)![^\s!]*$/, "");
+/** Bangs redirect to another site, so the server's query limit doesn't apply. */
+const redirects = (s: string) => {
+  const text = s.trim();
+  const last = text.slice(text.lastIndexOf(" ") + 1);
+  return /^![^\s!]/.test(text) || /^![^\s!]+$/.test(last);
+};
+/** The server drops `!ai` and searches for the rest itself. */
+const withoutAI = (s: string) => {
+  const text = s.trim();
+  if (/^!ai(?:\s|$)/i.test(text)) return text.slice(3).trim();
+  return /\s!ai$/i.test(text.slice(-4)) ? text.slice(0, -4).trim() : text;
+};
 /** A completed leading bang ("!yt cats" → "yt"), confirmed once a space follows. */
 const leadingBang = (s: string) => /^!([^\s!]+)\s/.exec(s)?.[1];
 
@@ -141,6 +166,26 @@ export function SearchBox({
   // input without changing the suggestion source.
   const [typed, setTyped] = useState(initial);
 
+  // A pasted error or credential stays in the browser until the user searches.
+  const [held, setHeld] = useState<HeldPaste | null>(null);
+  // Undo can bring back a paste that was already replaced.
+  const pastHeld = useRef<HeldPaste[]>([]);
+  const [warning, setWarning] = useState<string | null>(null);
+  const holds = useRef(0);
+  const pasteRef = useRef<Insertion | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const choiceRef = useRef<HTMLButtonElement>(null);
+  const offer = held?.offer ?? null;
+  const asking = offer !== null || warning !== null;
+  const searched = withoutAI(typed);
+  const excess = excessChars(searched);
+  const tooLong = excess > 0 && !chip && !redirects(searched);
+  /** Nothing about the text may leave the browser before it is submitted. */
+  const quiet = useMemo(
+    () => asking || held !== null || excess > 0 || looksSensitiveQuery(typed),
+    [asking, held, excess, typed],
+  );
+
   const bangPrefix = chip ? undefined : bangToken(typed);
   const bangMode = bangPrefix !== undefined;
   const debounced = useDebounced(typed.trim(), bangMode ? 50 : 120);
@@ -153,19 +198,21 @@ export function SearchBox({
     prefs.suggestions &&
     debounced.length > 0 &&
     !hasBang(debounced) &&
-    !looksSensitiveQuery(debounced);
+    !quiet;
+  // Until typing pauses, `debounced` is older text that may since have been held or removed.
+  const settled = debounced === typed.trim();
   const { data: suggestions = [] } = useQuery({
     queryKey: ["suggest", debounced],
     queryFn: ({ signal }) => fetchSuggestions(debounced, signal),
-    enabled: suggestEnabled,
+    enabled: suggestEnabled && settled,
     staleTime: 10 * 60_000,
     placeholderData: (prev) => prev,
   });
-  const bangEnabled = open && bangMode && debouncedBang !== undefined;
+  const bangEnabled = open && bangMode && debouncedBang !== undefined && !quiet;
   const { data: bangs = [] } = useQuery({
     queryKey: ["bangs", "suggest", debouncedBang ?? ""],
     queryFn: ({ signal }) => searchBangs(`!${debouncedBang ?? ""}`, 6, signal),
-    enabled: bangEnabled,
+    enabled: bangEnabled && settled,
     staleTime: 10 * 60_000,
     placeholderData: (prev) => prev,
   });
@@ -175,17 +222,19 @@ export function SearchBox({
   const local = useMemo(
     () =>
       chip ||
+      asking ||
       bangMode ||
       typed.trimStart().startsWith("!") ||
       hasBang(typed) ||
       (initial.trim() !== "" && typed.trim() === initial.trim())
         ? null
         : instantAnswer(typed, deviceContext()),
-    [typed, chip, bangMode, initial],
+    [typed, chip, asking, bangMode, initial],
   );
   const currency =
     local ||
     chip ||
+    quiet ||
     bangMode ||
     hasBang(typed) ||
     (initial.trim() !== "" && typed.trim() === initial.trim())
@@ -216,6 +265,7 @@ export function SearchBox({
     local ||
     currency ||
     chip ||
+    quiet ||
     bangMode ||
     hasBang(typed) ||
     (initial.trim() !== "" && typed.trim() === initial.trim())
@@ -231,16 +281,21 @@ export function SearchBox({
     defineWord && settledWord === defineWord && defined?.groups.length ? defined : null;
   // Announce settled answers only, not one per keystroke.
   const announced = useDebounced(
-    open && instant
-      ? `= ${instant.result}${instant.detail ? `. ${instant.detail}` : ""}`
-      : open && definition
-        ? definitionSummary(definition)
-        : "",
+    open && offer
+      ? `This looks like an error message. Suggested search: ${offer.query}. Press Enter to choose.`
+      : open && tooLong
+        ? tooLongText(excess)
+        : open && instant
+          ? `= ${instant.result}${instant.detail ? `. ${instant.detail}` : ""}`
+          : open && definition
+            ? definitionSummary(definition)
+            : "",
     500,
   );
 
   const historyEligible =
     open &&
+    !asking &&
     !chip &&
     !bangMode &&
     !typed.trimStart().startsWith("!") &&
@@ -330,6 +385,7 @@ export function SearchBox({
   function activateChip(bang: Bang | null, rest: string) {
     latestInsert.current++;
     setChip(bang);
+    setWarning(null);
     setValue(rest);
     setTyped(rest);
     setSelectedOption(null);
@@ -341,8 +397,37 @@ export function SearchBox({
     });
   }
 
-  function update(v: string) {
+  function update(raw: string, inputType = "") {
     if (panelRef.current) panelRef.current.scrollTop = 0;
+    let v = raw;
+    const paste = pasteRef.current;
+    pasteRef.current = null;
+    // Drops and a phone keyboard's clipboard button insert text without a paste event.
+    const caret = inputRef.current?.selectionEnd ?? v.length;
+    const edit = paste ?? insertion(displayedValue, v, caret);
+    const inserted = paste || edit.text.length >= 8 ? edit : null;
+    const undone = inputType.startsWith("history");
+    const candidate =
+      held ?? (undone ? pastHeld.current.findLast((past) => returnedIn(past, v)) : null);
+    // Only what was there before counts, so new text can't match by chance.
+    const rest = inserted && !undone ? `${edit.before}\n${edit.after}` : v;
+    const earlier = candidate && stillHolds(candidate, rest) ? candidate : null;
+    // Replacing text that starts or ends the same makes the edit look shorter than it was,
+    // and a path that arrives in one go wasn't typed.
+    const replaced = edit.before.length + edit.after.length < displayedValue.length;
+    const typing = inputType === "insertCompositionText" || inputType === "insertReplacementText";
+    const whole =
+      !paste && !earlier && !typing && edit.text.length > 1 && (replaced || /[\\/]/.test(edit.text))
+        ? { text: v, before: "", after: "" }
+        : null;
+    const hold =
+      (inserted && pasteToHold(inserted, earlier)) ??
+      (whole && pasteToHold(whole, earlier)) ??
+      earlier;
+    if (hold) holds.current++;
+    if (hold && hold !== held) pastHeld.current = [...pastHeld.current.slice(-4), hold];
+    setHeld(hold);
+    setWarning(null);
     v = v.replace(/[\r\n]+/g, " ");
     setValue(v);
     setTyped(v);
@@ -350,15 +435,17 @@ export function SearchBox({
     setPreviewOption(null);
     setOpen(true);
     // "!yt " typed by hand: confirm the trigger, then turn it into a chip.
-    const trigger = chip ? undefined : leadingBang(v);
-    if (!trigger) return;
+    const trigger = chip || hold ? undefined : leadingBang(v);
+    if (!trigger || looksSensitiveQuery(v)) return;
     const known = bangs.find((b) => b.trigger === trigger.toLowerCase());
     if (known) {
       activateChip(known, v.replace(/^!\S+\s+/, ""));
       return;
     }
+    const before = holds.current;
     void resolveBang(trigger).then((bang) => {
-      if (!bang) return;
+      // An offer made in the meantime already includes the bang.
+      if (!bang || holds.current !== before) return;
       const input = inputRef.current?.value ?? "";
       // Only if the user hasn't changed the bang in the meantime.
       if (leadingBang(input) === trigger) activateChip(bang, input.replace(/^!\S+\s+/, ""));
@@ -369,6 +456,7 @@ export function SearchBox({
     if (!chip) return;
     const text = keepTrigger ? `!${chip.trigger}${value ? ` ${value}` : ""}` : value;
     setChip(null);
+    setWarning(null);
     setValue(text);
     setTyped(text);
     setSelectedOption(null);
@@ -397,10 +485,37 @@ export function SearchBox({
     },
   }));
 
+  /** Shows the open question and moves to its first button. */
+  function ask() {
+    flushSync(() => setOpen(true));
+    choiceRef.current?.focus();
+  }
+
   function submit(q: string) {
+    if (offer) ask();
+    else check(q);
+  }
+
+  /** Searches unless the text is too long or looks like a credential. */
+  function check(q: string) {
     const text = q.trim();
+    if (!chip && !redirects(withoutAI(text)) && excessChars(withoutAI(text)) > 0) {
+      setOpen(true);
+      inputRef.current?.focus();
+    } else if (looksSensitiveQuery(text)) {
+      setValue(text);
+      setTyped(text);
+      setSelectedOption(null);
+      setPreviewOption(null);
+      setWarning(text);
+      ask();
+    } else send(text);
+  }
+
+  function send(text: string) {
     const query = chip ? `!${chip.trigger}${text ? ` ${text}` : ""}` : text;
     if (!query) return;
+    setWarning(null);
     setOpen(false);
     setSelectedOption(null);
     setPreviewOption(null);
@@ -416,6 +531,27 @@ export function SearchBox({
     setTyped(text);
     recordSearchHistory(historyOwner, query);
     void navigate({ to: "/search", search: { q: query, type, lens } });
+  }
+
+  function keepOriginal() {
+    if (held) setHeld({ ...held, offer: null });
+    inputRef.current?.focus();
+  }
+
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const el = e.currentTarget;
+    pasteRef.current = {
+      text: e.clipboardData.getData("text/plain"),
+      before: el.value.slice(0, el.selectionStart),
+      after: el.value.slice(el.selectionEnd),
+    };
+    // The change event follows at once; without one, nothing was pasted.
+    setTimeout(() => (pasteRef.current = null));
+  }
+
+  function closeUnlessInside(e: FocusEvent) {
+    if (formRef.current?.contains(e.relatedTarget)) return;
+    setOpen(false);
   }
 
   function hoverOption(o: Option) {
@@ -525,12 +661,18 @@ export function SearchBox({
   const lg = size === "lg";
   const showList =
     open &&
-    (options.length > 0 || instant !== null || definition !== null || historyError !== null);
+    (asking ||
+      tooLong ||
+      options.length > 0 ||
+      instant !== null ||
+      definition !== null ||
+      historyError !== null);
   const target = chip ? `Search ${chip.name}` : lensName ? `Search in ${lensName}` : null;
   const placeholder = target ?? (lg ? "Search the web" : "Search");
 
   return (
     <form
+      ref={formRef}
       role="search"
       action="/search"
       method="get"
@@ -543,11 +685,15 @@ export function SearchBox({
       <div
         className={[
           "group grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 border bg-surface transition-[border-color,box-shadow,border-radius] sm:flex sm:items-center",
-          "border-line-strong shadow-[var(--ze-shadow-sm)] focus-within:border-link/55 focus-within:shadow-[var(--ze-shadow-lg)] focus-within:ring-4 focus-within:ring-link/12",
+          "focus-within:border-link/55 focus-within:shadow-[var(--ze-shadow-lg)] focus-within:ring-4 focus-within:ring-link/12",
           lg
             ? "rounded-2xl py-3.5 pr-2.5 pl-5 sm:h-14 sm:py-0"
             : "rounded-xl py-[9px] pr-1.5 pl-3.5 sm:h-11 sm:py-0",
           lg && chip ? "gap-y-2" : "",
+          // The focus may be on the question's buttons, below.
+          showList && asking
+            ? "border-link/55 shadow-[var(--ze-shadow-lg)] ring-4 ring-link/12"
+            : "border-line-strong shadow-[var(--ze-shadow-sm)]",
           showList
             ? "rounded-b-none border-b-transparent [clip-path:inset(-48px_-48px_0_-48px)]"
             : "",
@@ -593,7 +739,13 @@ export function SearchBox({
           aria-activedescendant={
             safeActive >= 0 && showList ? `${listId}-${safeActive}` : undefined
           }
-          aria-describedby={showList && instant ? `${listId}-instant` : undefined}
+          aria-describedby={
+            showList && tooLong && !asking
+              ? `${listId}-long`
+              : showList && instant
+                ? `${listId}-instant`
+                : undefined
+          }
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
@@ -602,7 +754,9 @@ export function SearchBox({
           autoFocus={autoFocus}
           placeholder={placeholder}
           value={displayedValue}
-          onChange={(e) => update(e.target.value)}
+          aria-invalid={tooLong || undefined}
+          onPaste={onPaste}
+          onChange={(e) => update(e.target.value, (e.nativeEvent as Partial<InputEvent>).inputType)}
           onFocus={() => {
             if (suppressAutoFocusOpen.current) {
               suppressAutoFocusOpen.current = false;
@@ -614,9 +768,10 @@ export function SearchBox({
             suppressAutoFocusOpen.current = false;
             if (!open) setOpen(true);
           }}
-          onBlur={() => {
+          onBlur={(e) => {
             suppressAutoFocusOpen.current = false;
-            setOpen(false);
+            if (asking) closeUnlessInside(e);
+            else setOpen(false);
             setSelectedOption(null);
             setPreviewOption(null);
             setHistoryError(null);
@@ -677,6 +832,41 @@ export function SearchBox({
         ].join(" ")}
       >
         <div aria-hidden className={`mb-1 h-px bg-line ${lg ? "mx-5" : "mx-3.5"}`} />
+        {warning !== null ? (
+          <SensitiveWarning
+            lg={lg}
+            firstRef={choiceRef}
+            onBlur={closeUnlessInside}
+            onEdit={() => {
+              setWarning(null);
+              inputRef.current?.focus();
+            }}
+            onSearch={() => send(warning)}
+          />
+        ) : offer ? (
+          <PasteOffer
+            lg={lg}
+            firstRef={choiceRef}
+            offer={offer}
+            tooLong={tooLong}
+            onBlur={closeUnlessInside}
+            onLeave={() => inputRef.current?.focus()}
+            onSearch={() => {
+              setHeld(null);
+              setValue(offer.query);
+              setTyped(offer.query);
+              check(offer.query);
+            }}
+            onKeep={keepOriginal}
+          />
+        ) : tooLong ? (
+          <p
+            id={`${listId}-long`}
+            className={`py-1.5 text-sm text-danger ${lg ? "px-5" : "px-3.5"}`}
+          >
+            {tooLongText(excess)}
+          </p>
+        ) : null}
         {historyError && (
           <div role="alert" className={`pb-1 text-[0.75rem] text-danger ${lg ? "px-5" : "px-3.5"}`}>
             {historyError}
