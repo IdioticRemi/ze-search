@@ -16,9 +16,9 @@ const Auto = "auto"
 // Languages are the ones offered, like the results languages in Settings.
 var Languages = []string{"en", "fr", "nl", "de", "es", "it", "pt", "ja"}
 
-// maxRecognized is in bytes. It is above the longest search, so that a request
+// MaxRecognized is in bytes. It is above the longest search, so that a request
 // that is too long gets a fitting message.
-const maxRecognized = 16 << 10
+const MaxRecognized = 16 << 10
 
 // Request is a query that could ask for a translation.
 type Request struct {
@@ -77,11 +77,11 @@ var phrasings = []phrasing{
 	{
 		code: "en", from: "from",
 		names: []string{"english", "french", "dutch", "german", "spanish", "italian", "portuguese", "japanese"},
-		verb:  []string{enVerb + `(.+?) (?:in|to|into) {to}`, enVerb + `(?:(?:this|the following)(?: [a-z]+)? )?(?:from {from} )?(?:in|to|into) {to} ?: ?(.+)`},
+		verb:  []string{enVerb + `(?:(?:this|the following)(?: [a-z]+)? )?(?:from {from} )?(?:in|to|into) {to} ?: ?(.+)`, enVerb + `(.+?) (?:in|to|into) {to}`},
 		tail:  []string{enVerb + `(?:from {from} )?(?:in|to|into) {to} (.+)`},
 		ask:   []string{enSay + `(.+?) in {to}`, `{to} (?:word|phrase) for (.+)`},
 		say:   regexp.MustCompile(`(?i)^(?:how (?:do|would|can) (?:you|i|we) say|how to say|what is the word for|\S+ (?:word|phrase) for)$`),
-		words: "the a an is are am i you we he she they my your to of and it this that not do does have has with for please where what how me at will be",
+		words: "the a an is are am i you we he she they my your to of and it this that not do does have has with for please where what how me at will be as",
 		sentence: regexp.MustCompile(`^(?:` + strings.Join([]string{
 			`(?:(?:yes|no|hello|hi|hey|sorry|thanks|please|excuse me|but|and|so),? )?(?:i|you|we|he|she|they|it)(?:'(?:s|m|d|ll|ve|re)| (?:am|are|is|was|were|will|won't|would|can|can't|cannot|could|couldn't|have|haven't|has|had|do|don't|does|doesn't|did|didn't|need|want|like|love|feel|think|know|hope|must|should|may|might|got|lost|forgot|came|went|live|work|miss|wish|agree|understand)) \S.*`,
 			`i \S+ (?:you|him|her|them|it|the|my|a|an|to|in|at|from) \S.*`,
@@ -107,11 +107,11 @@ var phrasings = []phrasing{
 	{
 		code: "fr", from: "(?:de l['’]|du|de|depuis l['’]|depuis le)",
 		names: []string{"anglais", "fran[cç]ais", "n[ée]erlandais", "allemand", "espagnol", "italien", "portugais", "japonais"},
-		verb:  []string{frVerb + `(.+?) (?:en|vers le |vers l['’]|vers|au) ?{to}`, frVerb + `(?:ceci |cette phrase |ce texte )?(?:en|vers le|au) {to} ?: ?(.+)`},
+		verb:  []string{frVerb + `(?:ceci |cette phrase |ce texte )?(?:en|vers le|au) {to} ?: ?(.+)`, frVerb + `(.+?) (?:en|vers le |vers l['’]|vers|au) ?{to}`},
 		tail:  []string{frVerb + `(?:en|vers le|au) {to} (.+)`},
 		ask:   []string{frSay + `(.+?) en {to}`},
 		say:   regexp.MustCompile(`(?i)^comment (?:dit[- ]on|on dit|dire|se dit)$`),
-		words: "le la les un une des je tu nous vous est et de du pas que qui mon ma mes dans pour avec ce sont il elle au j ai ou comment t aime bonjour bonsoir merci bonne nuit salut",
+		words: "le la les un une des je tu nous vous est et de du pas que qui mon ma mes dans pour avec ce sont il elle au j ai ou comment t aime a me te va es bonjour bonsoir merci bonne nuit salut",
 		sentence: regexp.MustCompile(`^(?:` + strings.Join([]string{
 			`(?:(?:oui|non|bonjour|salut|desolee?|pardon|merci|excusez-moi|mais|et),? )?(?:je |j'|tu |nous |vous |ils |elles |on |il (?:est|fait|faut|a|y a|pleut|va|n)\b|elle (?:est|a|va|n)\b|c'est |ce n'est |ca |est-ce que |qu'est-ce que )\S.*`,
 			`(?:(?:ou|quand|combien|quelle heure|que|qui) )?\S+-(?:t-)?(?:vous|tu|je|il|elle|nous|on|ils|elles)(?: .*)?`,
@@ -125,7 +125,7 @@ var phrasings = []phrasing{
 		code: "nl", from: "(?:van het|uit het|van)",
 		names: []string{"engels", "frans", "nederlands", "duits", "spaans", "italiaans", "portugees", "japans"},
 		verb: []string{
-			nlVerb + `(.+?) (?:naar|in)(?: het)? {to}`, nlVerb + `(?:dit |deze zin |deze tekst )?(?:naar|in)(?: het)? {to} ?: ?(.+)`,
+			nlVerb + `(?:dit |deze zin |deze tekst )?(?:naar|in)(?: het)? {to} ?: ?(.+)`, nlVerb + `(.+?) (?:naar|in)(?: het)? {to}`,
 			nlAsk + `(.+?) (?:naar|in)(?: het)? {to} vertalen`, nlAsk + `(.+?) vertalen (?:naar|in)(?: het)? {to}`,
 		},
 		tail:  []string{nlVerb + `(?:naar|in)(?: het)? {to} (.+)`},
@@ -134,7 +134,7 @@ var phrasings = []phrasing{
 		words: "de het een ik jij je wij we en van niet dat dit met voor mijn naar zijn u waar hoe is ben hou goedemorgen goedenavond dank wel bedankt",
 		sentence: regexp.MustCompile(`^(?:` + strings.Join([]string{
 			`(?:(?:ja|nee|hallo|hoi|sorry|bedankt|maar|en),? )?(?:ik|jij|je|u|hij|zij|ze|wij|we|jullie|het is|dit is|dat is|er is|er zijn) \S+ \S.*`,
-			`(?:(?:hoe|waar|wanneer|hoe laat|wat|hoeveel) )?(?:is|ben|bent|zijn|gaat|heb|hebt|heeft|kunt|mag|wil|wilt|kost|kosten|spreekt|spreek) (?:ik|jij|je|u|hij|zij|ze|wij|we|jullie|het|dit|dat|er|de|deze)\b.*`,
+			`(?:(?:hoe|waar|wanneer|hoe laat|wat|hoeveel) )?(?:is|ben|bent|zijn|gaat|heb|hebt|heeft|kunt|mag|wil|wilt|kost|kosten|spreekt|spreek) (?:ik|jij|je|u|hij|zij|ze|wij|we|jullie|het|dit|dat|er|de|deze|mijn|onze|uw)\b.*`,
 			`kan ik (?:u |je |met |hier )?(?:\S+ )*(?:hebben|betalen|krijgen|helpen|zien|proberen|bestellen|zitten)`,
 			`(?:de|het|mijn|onze|uw|jouw) \S.* (?:is|zijn|was|waren|heeft|hebben) \S.*`,
 			`(?:goede?(?:morgen|middag|navond|nacht)|goeiemorgen|dank (?:je|u)(?: wel)?|dankjewel|dankuwel|bedankt|alsjeblieft|alstublieft|tot (?:ziens|morgen|straks|later)|welterusten|slaap lekker|eet smakelijk|gefeliciteerd|hoe gaat het(?: met (?:je|u|jou))?|veel succes|geen probleem|graag gedaan)(?:,? (?:allemaal|mevrouw|meneer|voor .+|mijn \S+))?`,
@@ -145,7 +145,7 @@ var phrasings = []phrasing{
 		code: "de", from: "(?:aus dem|vom|von)",
 		names: []string{"englisch(?:en?)?", "franz(?:ö|oe|o)sisch(?:en?)?", "niederl(?:ä|ae|a)ndisch(?:en?)?", "deutsch(?:en?)?", "spanisch(?:en?)?", "italienisch(?:en?)?", "portugiesisch(?:en?)?", "japanisch(?:en?)?"},
 		verb: []string{
-			deVerb + `(.+?) (?:ins|auf|nach|in) {to}`, deVerb + `(?:das |dies |diesen satz |diesen text )?(?:ins|auf|nach|in) {to} ?: ?(.+)`,
+			deVerb + `(?:das |dies |diesen satz |diesen text )?(?:ins|auf|nach|in) {to} ?: ?(.+)`, deVerb + `(.+?) (?:ins|auf|nach|in) {to}`,
 			deAsk + `(.+?) (?:ins|auf|nach|in) {to} (?:ü|ue|u)bersetzen`, deAsk + `(.+?) (?:ü|ue|u)bersetzen (?:ins|auf|nach|in) {to}`,
 		},
 		tail:  []string{deVerb + `(?:ins|auf|nach|in) {to} (.+)`},
@@ -155,7 +155,7 @@ var phrasings = []phrasing{
 		sentence: regexp.MustCompile(`^(?:` + strings.Join([]string{
 			`(?:(?:ja|nein|hallo|entschuldigung|danke|aber|und),? )?(?:ich|du|wir|ihr|er ist|sie ist|sie sind|es ist|es gibt|das ist) \S+ \S.*`,
 			`ich \S+ \S+`,
-			`(?:(?:wie|wo|wann|was|wie spat|wie viel) )?(?:ist|bin|bist|sind|geht|haben|habe|hast|hat|kannst|konnen|darf|mochten|sprechen|sprichst|kostet) (?:ich|du|er|sie|wir|ihr|es|das|der|die)\b.*`,
+			`(?:(?:wie|wo|wann|was|wie spat|wie viel) )?(?:ist|bin|bist|sind|geht|haben|habe|hast|hat|kannst|konnen|darf|mochten|sprechen|sprichst|kostet) (?:ich|du|er|sie|wir|ihr|es|das|der|die|mein\w*|unser\w*|ihre?)\b.*`,
 			`kann ich (?:\S+ )*(?:haben|bezahlen|zahlen|bekommen|sehen|helfen|probieren|bestellen|sitzen)`,
 			`(?:der|die|das|mein|meine|unser|unsere|ihre?) \S.* (?:ist|sind|war|waren|hat|haben) \S.*`,
 			`wie heiss(?:t du|en sie)`, `ich heisse \S+`, `wie geht's`,
@@ -179,6 +179,7 @@ var (
 	// media are looked for in a language far more often than as a word.
 	media    = words(`books|movies|films|shows|series|episodes|news|subtitles|captions|music|songs|lyrics|anime|manga|comics|games|novels|magazines|newspapers|podcasts|radio|tv|television|audio|keyboards?|fonts?|wikipedia|websites?|apps?|lessons|courses?|classes|recipes|stories|poems|articles|jobs|videos|audiobooks|names|bible|dub|grammar|alphabet|numbers`)
 	operator = regexp.MustCompile(`(?i)(?:^|\s)(?:!\S|-\S|(?:site|filetype|intitle|inurl|lang):)|https?://|www\.`)
+	spaces   = regexp.MustCompile(`[\s\p{Z}]+`)
 	link     = regexp.MustCompile(`(?i)^(?:site:|https?://|www\.)\S+$`)
 	courtesy = regexp.MustCompile(`(?i),? (?:please|pls|svp|stp|s['’]il (?:te|vous) pla[iî]t|alsjeblieft|alstublieft|aub|bitte)$`)
 	opened   = regexp.MustCompile(`^` + quoted + `.+` + quoted[:len(quoted)-1] + `’」』]$`)
@@ -268,12 +269,7 @@ func (c compiled) language(name string) string {
 // StartsWithVerb reports whether text being typed is going to ask for a
 // translation: "translate " with the space, in any of the languages.
 func StartsWithVerb(q string) bool {
-	return starts.MatchString(strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return ' '
-		}
-		return r
-	}, norm.NFC.String(q)))
+	return starts.MatchString(spaces.ReplaceAllString(norm.NFC.String(q), " "))
 }
 
 // MayAsk is for searches that are too long: it reports whether one starts like a
@@ -288,28 +284,35 @@ func MayAsk(q string) bool {
 // Recognize decides from its shape alone whether a query asks for a
 // translation. It returns false for what is certainly something else.
 func Recognize(q string) (Request, bool) {
-	if len(q) > maxRecognized || !utf8.ValidString(q) {
+	if len(q) > MaxRecognized || !utf8.ValidString(q) {
 		return Request{}, false
 	}
 	q = strings.TrimSpace(strings.TrimRight(strings.Join(strings.Fields(norm.NFC.String(q)), " "), "?？!！。. "))
-	q = strings.TrimRight(courtesy.ReplaceAllString(q, ""), "?？!！。., ")
+	if r, matched, ok := recognize(q); matched {
+		return r, ok
+	}
+	// After the text, "please" belongs to it: "translate to french: yes please".
+	r, _, ok := recognize(strings.TrimRight(courtesy.ReplaceAllString(q, ""), "?？!！。., "))
+	return r, ok
+}
+
+func recognize(q string) (_ Request, matched, ok bool) {
 	for _, c := range compiledPhrasings {
 		for _, p := range c.patterns {
 			m := p.re.FindStringSubmatch(q)
 			if m == nil {
 				continue
 			}
-			if r, ok := c.request(q, m[p.text], c.language(m[p.to]), c.language(m[p.from]), p.kind); ok {
-				return r, true
-			}
-			return Request{}, false
+			before := q[:p.re.FindStringSubmatchIndex(q)[2*p.text]]
+			r, ok := c.request(before, m[p.text], c.language(m[p.to]), c.language(m[p.from]), p.kind)
+			return r, true, ok
 		}
 	}
-	return Request{}, false
+	return Request{}, false, false
 }
 
-func (c compiled) request(q, raw, to, from string, kind patternKind) (Request, bool) {
-	if kind != verbForm && operator.MatchString(raw) || link.MatchString(unquote(raw)) {
+func (c compiled) request(before, raw, to, from string, kind patternKind) (Request, bool) {
+	if kind == askForm && operator.MatchString(raw) || link.MatchString(unquote(raw)) {
 		return Request{}, false
 	}
 	if kind != askForm {
@@ -339,7 +342,6 @@ func (c compiled) request(q, raw, to, from string, kind patternKind) (Request, b
 	case tailForm:
 		r.Clear = c.reads(folded, to) && !vetoed(folded)
 	case askForm:
-		before, _, _ := strings.Cut(q, raw)
 		said := c.say.MatchString(strings.TrimSpace(before)) && !tools.MatchString(folded) && !media.MatchString(folded)
 		r.Clear = said || japanese && to != "ja" || c.reads(folded, to) && !vetoed(folded)
 		r.Word = !media.MatchString(folded) && !HasJapanese(r.Text)
@@ -435,7 +437,8 @@ func guess(folded, fallback string) string {
 	switch {
 	case best == "" || counts[fallback] == counts[best]:
 		return fallback
-	case tie || counts[best] == 1:
+	// The lists of the other languages share words with French and English.
+	case tie || counts[best] == 1 || counts[fallback] > 0 && more[best] != "":
 		return Auto
 	}
 	return best

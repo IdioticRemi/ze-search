@@ -255,7 +255,8 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 		// The browser cuts other long searches itself. This one it left whole,
 		// because only the end says whether it asks for a translation.
 		tr := s.translation(in)
-		if tr != nil && tr.Held || !in.web && s.canTranslate() && translate.StartsWithVerb(in.text) {
+		unknown := translate.StartsWithVerb(in.text) || len(in.text) > translate.MaxRecognized
+		if tr != nil && tr.Held || !in.web && s.canTranslate() && unknown {
 			writeError(w, http.StatusBadRequest, "invalid_query", "this text is too long to translate here; try a shorter part of it")
 			return in, false
 		}

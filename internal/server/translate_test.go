@@ -232,6 +232,7 @@ func TestLongText(t *testing.T) {
 	}{
 		{"i am here, " + long + "in japanese？", true, 400, 0},
 		{"translate " + long, true, 400, 0},
+		{"i am here, " + strings.Repeat(long, 30) + "in japanese", true, 400, 0},
 		{"translate " + long + "to japanese", false, 200, 1},
 		{long + "written in english", true, 200, 1},
 		{long + "written in english", false, 200, 1},

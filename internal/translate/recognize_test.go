@@ -1,6 +1,10 @@
 package translate
 
-import "testing"
+import (
+	"os"
+	"regexp"
+	"testing"
+)
 
 func TestRecognize(t *testing.T) {
 	// clear: held back. word: held back if a dictionary has it. offer: searched,
@@ -41,6 +45,16 @@ func TestRecognize(t *testing.T) {
 		{"how do you say passport in french", "clear", "passport", "en", "fr"},
 		{"hoe zeg je paspoort in het frans", "clear", "paspoort", "nl", "fr"},
 		{"wie sagt man Reisepass auf englisch", "clear", "Reisepass", "de", "en"},
+		{"translate to french my link is https://example.com/map", "clear", "my link is https://example.com/map", "en", "fr"},
+		{"translate this to spanish: my kids speak in english", "clear", "my kids speak in english", "en", "es"},
+		{"translate to french: yes please", "clear", "yes please", "en", "fr"},
+		{"translate to japanese: please", "clear", "please", "en", "ja"},
+		{"traduis il a faim en anglais", "clear", "il a faim", "fr", "en"},
+		{"traduis tu me manques en anglais", "clear", "tu me manques", "fr", "en"},
+		{"translate as soon as possible to french", "clear", "as soon as possible", "en", "fr"},
+		{"vertaal naar het japans waar is mijn paspoort", "clear", "waar is mijn paspoort", "nl", "ja"},
+		{"übersetze ins japanische wo ist mein reisepass", "clear", "wo ist mein reisepass", "de", "ja"},
+		{"how do you say you in french", "clear", "you", "en", "fr"},
 		// Japanese text.
 		{"猫 in english", "clear", "猫", "ja", "en"},
 		{"明日は雨が降ると思います。 in english", "clear", "明日は雨が降ると思います。", "ja", "en"},
@@ -161,11 +175,35 @@ func TestOrdinarySearchesAreNotClear(t *testing.T) {
 func TestStartsWithVerb(t *testing.T) {
 	for q, want := range map[string]bool{
 		"translate ": true, " Translate good": true, "please translate x": true, "traduire b": true,
-		"traduis ": true, "vertaal g": true, "vertalen ": true, "übersetze g": true, "translate\u00a0x": true, "U\u0308bersetze x": true, "kun je vertalen x": true, "Übersetzen ": true, "ubersetzen x": true,
+		"traduis ": true, "vertaal g": true, "vertalen ": true, "übersetze g": true, "translate\u00a0x": true, "U\u0308bersetze x": true, "kun je vertalen x": true, "please  translate x": true, "Übersetzen ": true, "ubersetzen x": true,
 		"translate": false, "translated books": false, "translation of x": false, "google translate x": false, "": false,
 	} {
 		if got := StartsWithVerb(q); got != want {
 			t.Errorf("StartsWithVerb(%q) = %v", q, got)
+		}
+	}
+}
+
+// The browser must leave every long text whole that MayAsk could be about, so it
+// needs all the names that requests can end with.
+func TestBrowserKnowsTheLanguageNames(t *testing.T) {
+	source, err := os.ReadFile("../../web/src/lib/translate.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`const LANGUAGE_NAME =\s*/(.+)/i;`).FindSubmatch(source)
+	if m == nil {
+		t.Fatal("LANGUAGE_NAME not found")
+	}
+	browser := regexp.MustCompile("(?i)" + string(m[1]))
+	for _, name := range []string{
+		"english", "french", "dutch", "german", "spanish", "italian", "portuguese", "japanese",
+		"anglais", "français", "francais", "néerlandais", "neerlandais", "allemand", "espagnol", "italien", "portugais", "japonais",
+		"engels", "frans", "nederlands", "duits", "spaans", "italiaans", "portugees", "japans",
+		"englisch", "französisch", "franzoesisch", "niederländisch", "deutsch", "spanisch", "italienisch", "portugiesisch", "japanisch",
+	} {
+		if !MayAsk("some text in "+name) || !browser.MatchString(name) {
+			t.Errorf("%s: server %v, browser %v", name, MayAsk("some text in "+name), browser.MatchString(name))
 		}
 	}
 }

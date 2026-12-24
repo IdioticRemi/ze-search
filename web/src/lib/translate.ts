@@ -20,7 +20,7 @@ const MAX_QUERY = 512;
 const VERB =
   /^\s*(?:(?:please|(?:can|could|would) you|peux-tu|pouvez-vous|tu peux|vous pouvez|(?:kun|kan|wil) je|(?:kunt|kan|wilt) u|kannst du|k(?:ö|oe|o)nnen sie|k(?:ö|oe|o)nntest du)\s+(?:(?:please|me|bitte)\s+)?)?(?:translate|traduire|traduis|traduisez|traduit|vertaal|vertalen|(?:ü|ue|u)bersetz(?:en|e)?)\s/iu;
 const LANGUAGE_NAME =
-  /english|french|dutch|german|spanish|italian|portuguese|japanese|anglais|fran[cç]ais|n[ée]erlandais|allemand|espagnol|portugais|japonais|engels|frans|nederlands|duits|spaans|portugees|japans|englisch|franz(?:ö|oe|o)sisch|niederl(?:ä|ae|a)ndisch|deutsch|spanisch|portugiesisch|japanisch/i;
+  /english|french|dutch|german|spanish|italian|italien|italiaans|portuguese|japanese|anglais|fran[cç]ais|n[ée]erlandais|allemand|espagnol|portugais|japonais|engels|frans|nederlands|duits|spaans|portugees|japans|englisch|franz(?:ö|oe|o)sisch|niederl(?:ä|ae|a)ndisch|deutsch|spanisch|portugiesisch|japanisch/i;
 
 /**
  * Searches are cut to the server's limit, except what could be a translation
