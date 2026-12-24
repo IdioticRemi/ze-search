@@ -185,15 +185,15 @@ func TestUpdate(t *testing.T) {
 }
 
 func TestTestButton(t *testing.T) {
-	both := true
+	back := "The station is nearby."
 	s, upstream := newService(t, func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]string
 		json.NewDecoder(r.Body).Decode(&in)
 		switch {
 		case in["target_lang"] == "JA":
 			answer(w, "駅は近くにあります。", "EN")
-		case both:
-			answer(w, "The station is nearby.", "JA")
+		case back != "":
+			answer(w, back, "JA")
 		default:
 			http.Error(w, "no model", 500)
 		}
@@ -205,8 +205,9 @@ func TestTestButton(t *testing.T) {
 	if sample, err := s.Test(context.Background(), upstream.URL); err != nil || sample != "駅は近くにあります。" || s.Config().URL != "" {
 		t.Errorf("= %q %v %+v", sample, err, s.Config())
 	}
-	both = false
-	if _, err := s.Test(context.Background(), upstream.URL); !errors.Is(err, ErrFailed) {
-		t.Errorf("one direction only: %v", err)
+	for _, back = range []string{"", "駅は近くにあります。"} {
+		if _, err := s.Test(context.Background(), upstream.URL); !errors.Is(err, ErrFailed) {
+			t.Errorf("one direction only, back %q: %v", back, err)
+		}
 	}
 }

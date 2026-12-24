@@ -251,6 +251,20 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 		}
 		in.bounds = &b
 	}
+	if len(in.text) > maxQueryLen && utf8.ValidString(in.text) && translate.MayAsk(in.text) {
+		// The browser cuts other long searches itself. This one it left whole,
+		// because only the end says whether it asks for a translation.
+		tr := s.translation(in)
+		if tr != nil && tr.Held || !in.web && s.canTranslate() && translate.StartsWithVerb(in.text) {
+			writeError(w, http.StatusBadRequest, "invalid_query", "this text is too long to translate here; try a shorter part of it")
+			return in, false
+		}
+		cut := maxQueryLen
+		for !utf8.RuneStart(in.text[cut]) {
+			cut--
+		}
+		in.text = strings.TrimSpace(in.text[:cut])
+	}
 	if code, msg := checkSearchText(in); code != "" {
 		writeError(w, http.StatusBadRequest, code, msg)
 		return in, false
@@ -263,9 +277,6 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 func checkSearchText(in searchInput) (code, msg string) {
 	if in.text == "" {
 		return "missing_query", "q is required"
-	}
-	if _, ok := translate.Recognize(in.text); ok && len(in.text) > maxQueryLen {
-		return "invalid_query", "this text is too long to translate here; try a shorter part of it"
 	}
 	if len(in.text) > maxQueryLen || !utf8.ValidString(in.text) {
 		return "invalid_query", "query too long or not valid UTF-8"
@@ -585,7 +596,7 @@ func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 							list = append(list, "!"+b.Trigger)
 						}
 					}
-				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions && !looksSensitive(q) && !translate.StartsWithVerb(q) {
+				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions && !looksSensitive(q) && !translate.StartsWithVerb(q) && !s.asksToTranslate(q) {
 					if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
 						list = got
 					}

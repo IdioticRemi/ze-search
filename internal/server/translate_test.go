@@ -64,7 +64,13 @@ func newTranslateEnv(t *testing.T, service, dictionary bool) *translateEnv {
 			http.Error(w, "can't translate secretphrase", http.StatusInternalServerError)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": "<b>翻訳</b>", "source_lang": "AUTO"})
+		var in map[string]string
+		json.NewDecoder(r.Body).Decode(&in)
+		text := "<b>翻訳</b>"
+		if in["target_lang"] == "EN" {
+			text = "translation"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": text, "source_lang": "AUTO"})
 	}))
 	t.Cleanup(upstream.Close)
 	tr, err := translate.NewService(ctx, e.srv.store)
@@ -129,7 +135,7 @@ func TestClearTranslationsReachNobody(t *testing.T) {
 	do(e.h, "GET", "/api/ai/answer?q="+url.QueryEscape(q), "", nil)
 	body, _ := json.Marshal(api.AIFollowUpRequest{Q: q, Messages: []api.AITurn{{Role: "assistant", Content: "a"}, {Role: "user", Content: "b"}}})
 	do(e.h, "POST", "/api/ai/followup", string(body), nil)
-	for _, typed := range []string{"translate ", "translate my secretphrase", q, "traduire bonjour", "vertaal hallo", "übersetze hallo"} {
+	for _, typed := range []string{"translate ", "translate my secretphrase", "translate\u00a0my secretphrase", "U\u0308bersetze secretphrase", q, "where is my secretphrase in japanese", "猫 in english", "cat in japanese", "traduire bonjour", "vertaal hallo", "übersetze hallo"} {
 		if w := do(e.h, "GET", "/suggest?q="+url.QueryEscape(typed), "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "[]") {
 			t.Errorf("suggest %q = %d %s", typed, w.Code, w.Body)
 		}
@@ -169,6 +175,10 @@ func TestWhatIsHeldBack(t *testing.T) {
 		{"cat in japanese", "", false, false, ""},
 		{"what's up in japanese", "", false, true, "held"},
 		{"japanese word for cat", "", false, true, "held"},
+		{"passport in japanese", "", true, true, "offer"},
+		{"how do you say passport in japanese", "", true, true, "held"},
+		{"translate voy a ir a casa to english", "", true, false, "held"},
+		{"translate vou a casa a pé to english", "", true, false, "held"},
 		{"cat in japanese", "&type=images", true, true, "search"},
 		{"cat in japanese", "&type=maps", true, true, "held"},
 		{"猫 in english", "", false, true, "held"},
@@ -206,6 +216,31 @@ func TestWhatIsHeldBack(t *testing.T) {
 		}
 		if want := strings.TrimPrefix(tc.want, "search"); state != want || searched != wantSearched {
 			t.Errorf("%q%s (service %v, dictionary %v) = %q with %d searches, want %q", tc.query, tc.params, tc.service, tc.dictionary, state, searched, tc.want)
+		}
+	}
+}
+
+// Only requests are refused for their length: the browser leaves deciding to the
+// server when a long text names a language at its end.
+func TestLongText(t *testing.T) {
+	long := strings.Repeat("some long text ", 45)
+	for _, tc := range []struct {
+		query    string
+		service  bool
+		code     int
+		searches int
+	}{
+		{"i am here, " + long + "in japanese？", true, 400, 0},
+		{"translate " + long, true, 400, 0},
+		{"translate " + long + "to japanese", false, 200, 1},
+		{long + "written in english", true, 200, 1},
+		{long + "written in english", false, 200, 1},
+		{long, true, 400, 0}, // the browser cuts these
+	} {
+		e := newTranslateEnv(t, tc.service, false)
+		w := do(e.h, "GET", "/api/search?q="+url.QueryEscape(tc.query), "", nil)
+		if w.Code != tc.code || e.searches() != tc.searches || len(e.web.last.Text) > maxQueryLen {
+			t.Errorf("%.20s…%s (service %v) = %d with %d searches", tc.query, tc.query[len(tc.query)-12:], tc.service, w.Code, e.searches())
 		}
 	}
 }
@@ -252,7 +287,7 @@ func TestTranslateAPI(t *testing.T) {
 	if code, out, _ := ask("en", "ja", "where is my secretphrase"); code != 200 || out.Text != "<b>翻訳</b>" || out.Entries == nil {
 		t.Errorf("service = %d %+v", code, out)
 	}
-	for _, bad := range [][3]string{{"en", "en", "x"}, {"en", "xx", "x"}, {"en", "auto", "x"}, {"", "ja", "x"}, {"en", "ja", " "}, {"en", "ja", strings.Repeat("あ", 513)}} {
+	for _, bad := range [][3]string{{"en", "en", "x"}, {"en", "xx", "x"}, {"en", "auto", "x"}, {"", "ja", "x"}, {"en", "ja", " "}, {"en", "ja", strings.Repeat("あ", translate.MaxText+1)}} {
 		if code, _, _ := ask(bad[0], bad[1], bad[2]); code != 400 {
 			t.Errorf("%.20q = %d", bad, code)
 		}

@@ -10,6 +10,7 @@ import (
 // stubTranslations are for the phrases of journeys and screenshots.
 var stubTranslations = map[string]string{
 	"the station is nearby.":         "駅は近くにあります。",
+	"駅は近くにあります。":                     "The station is nearby.",
 	"where is the nearest bakery":    "一番近いパン屋はどこですか？",
 	"一番近いパン屋はどこですか？":                 "Where is the nearest bakery?",
 	"my luggage has not arrived yet": "荷物がまだ届いていません。",

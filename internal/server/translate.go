@@ -48,7 +48,7 @@ func (s *Server) translation(in searchInput) *api.Translation {
 	switch {
 	case r.Clear:
 		out.Held = service || len(s.dictionary(r.From, r.To, r.Text)) > 0
-	case r.Word && r.From == "en" && r.To == "ja":
+	case r.Word && r.Phrasing == "en" && r.To == "ja":
 		for _, text := range []string{r.Whole, r.Text} {
 			if text != "" && s.defines(text) {
 				out.Text, out.Held = text, true
@@ -68,6 +68,13 @@ func (s *Server) translation(in searchInput) *api.Translation {
 		return nil
 	}
 	return out
+}
+
+// asksToTranslate reports whether nothing would be searched for q. Opening the
+// search box above a translation asks for suggestions for exactly that text.
+func (s *Server) asksToTranslate(q string) bool {
+	t := s.translation(searchInput{text: q, vertical: provider.VerticalWeb})
+	return t != nil && t.Held
 }
 
 // defines reports whether the dictionary has text as a meaning. Romaji doesn't
@@ -92,7 +99,8 @@ func (s *Server) dictionary(from, to, text string) []api.JapaneseEntry {
 	switch {
 	case from == "ja" && to == "en" && japanese.HasJapanese(text):
 		r.Kind = japanese.ToEnglish
-	case from == "en" && to == "ja" && s.defines(text):
+	// "die" could be German. The dictionary knows better.
+	case (from == "en" || from == translate.Auto) && to == "ja" && s.defines(text):
 		r.Kind = japanese.ToJapanese
 	case from == "en" && to == "ja":
 		r.Kind = japanese.RomajiWord // "translate arigatou to japanese"
@@ -112,14 +120,14 @@ func (s *Server) dictionary(from, to, text string) []api.JapaneseEntry {
 func (s *Server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var in api.TranslateRequest
-	if err := decodeJSONMax(r, &in, 8<<10); err != nil {
+	if err := decodeJSONMax(r, &in, 32<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid request")
 		return
 	}
 	text := strings.TrimSpace(in.Text)
 	switch {
 	case text == "" || utf8.RuneCountInString(text) > translate.MaxText:
-		writeError(w, http.StatusBadRequest, "bad_text", "text must have 1 to 512 characters")
+		writeError(w, http.StatusBadRequest, "bad_text", "text must have 1 to 2000 characters")
 		return
 	case in.From != translate.Auto && !slices.Contains(translate.Languages, in.From), !slices.Contains(translate.Languages, in.To), in.From == in.To:
 		writeError(w, http.StatusBadRequest, "bad_language", "choose two different languages from the list")

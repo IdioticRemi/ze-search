@@ -31,8 +31,9 @@ const (
 	settingsKey = "translate"
 	defaultPath = "/deeplx"
 
-	// MaxText is in characters. A search can't be longer than 512 bytes.
-	MaxText = 512
+	// MaxText is in characters. Swapping sends a translation back, which can be
+	// a good deal longer than any search.
+	MaxText = 2000
 	// maxAnswer bounds a response: a translation and some metadata.
 	maxAnswer = 64 << 10
 	// timeout leaves room for loading a model, which takes about a second.
@@ -159,8 +160,14 @@ func (s *Service) Test(ctx context.Context, raw string) (sample string, err erro
 	if !HasJapanese(ja) {
 		return "", ErrFailed
 	}
-	_, _, err = s.ask(ctx, addr, testTimeout, "ja", "en", ja)
-	return ja, err
+	en, _, err := s.ask(ctx, addr, testTimeout, "ja", "en", ja)
+	if err != nil {
+		return "", err
+	}
+	if HasJapanese(en) {
+		return "", ErrFailed
+	}
+	return ja, nil
 }
 
 func (s *Service) ask(ctx context.Context, addr string, limit time.Duration, from, to, text string) (translation, detected string, err error) {
