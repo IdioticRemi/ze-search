@@ -59,3 +59,29 @@ type TranslateTestResult struct {
 	TookMs  int64  `json:"tookMs"`
 	Message string `json:"message,omitempty"`
 }
+
+type AITranslationAction string
+
+const (
+	AITranslationPolite  AITranslationAction = "polite"
+	AITranslationCasual  AITranslationAction = "casual"
+	AITranslationExplain AITranslationAction = "explain"
+)
+
+// AITranslationRequest is the body of POST /api/ai/translation. The answer
+// streams like GET /api/ai/answer, except that "meta" is AITranslationMeta.
+type AITranslationRequest struct {
+	Action      AITranslationAction `json:"action"`
+	Phrase      string              `json:"phrase"`
+	Translation string              `json:"translation"`
+	// From is "auto" when nothing detected the language.
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type AITranslationMeta struct {
+	// Model is empty in key mode.
+	Model string `json:"model"`
+	// Lang is the language of the answer, or empty if it isn't known.
+	Lang string `json:"lang"`
+}

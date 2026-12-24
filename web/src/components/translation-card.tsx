@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftRight, ArrowRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { TranslateAnswer, Translation } from "../gen/api";
+import { aiStatusQuery } from "../lib/ai";
 import { ApiError } from "../lib/api";
 import { hasKanji, headword } from "../lib/japanese";
 import { TRANSLATION_LANGUAGES, translationLanguage, translationQuery } from "../lib/translate";
@@ -9,11 +10,18 @@ import { JapaneseEntries } from "./japanese-card";
 import { JapaneseText, ReadingsSwitch } from "./japanese-text";
 import { CopyButton } from "./results";
 import { Select } from "./select";
+import { TranslationAI } from "./translation-ai";
 
 const DETECT = { value: "auto", label: "Detect language" };
 
 const translated = (a: TranslateAnswer) =>
   a.engine === "dictionary" ? headword(a.entries[0]) : a.text;
+
+/** In the language that was asked for, unlike the headword of a Japanese word. */
+const translationForAI = (a: TranslateAnswer) =>
+  a.engine === "dictionary" && a.to !== "ja"
+    ? a.entries[0].senses[0].meanings.join("; ")
+    : translated(a);
 
 /** Loaded when a translation is shown. The text stays in memory. */
 export default function TranslationCard({
@@ -30,6 +38,8 @@ export default function TranslationCard({
     to: translation.to,
   });
   const { data, error, isFetching, refetch } = useQuery(translationQuery(request));
+  // Only asks whether AI is configured.
+  const ai = useQuery(aiStatusQuery).data?.enabled;
   const card = useRef<HTMLElement>(null);
   useEffect(() => {
     if (focus) card.current?.focus();
@@ -143,6 +153,18 @@ export default function TranslationCard({
               </p>
               {kanji && <ReadingsSwitch />}
             </div>
+          )}
+          {ai && (
+            <TranslationAI
+              key={JSON.stringify([request, data.from, translationForAI(data)])}
+              translation={{
+                phrase: request.text,
+                translation: translationForAI(data),
+                from,
+                to: data.to,
+              }}
+              readingsSwitch={!kanji && !data.entries.some((e) => e.ruby.some((r) => r.reading))}
+            />
           )}
         </>
       ) : isFetching ? (

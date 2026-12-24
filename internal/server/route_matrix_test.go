@@ -197,6 +197,7 @@ func TestRouteAccessMatrixExhaustive(t *testing.T) {
 		{pattern: "GET /api/ai/status", class: routeProfile},
 		{pattern: "GET /api/ai/answer", path: "/api/ai/answer?q=why", class: routeProfile},
 		{pattern: "POST /api/ai/followup", class: routeProfile},
+		{pattern: "POST /api/ai/translation", class: routeProfile},
 		{pattern: "GET /api/bangs", path: "/api/bangs?q=w", class: routeProfile},
 		{pattern: "GET /api/bangs/lookup", path: "/api/bangs/lookup?t=w", class: routeProfile},
 		{pattern: "GET /api/bangs/custom", class: routeProfile},

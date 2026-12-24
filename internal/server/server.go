@@ -162,6 +162,7 @@ func (s *Server) registerRoutes(mux routeMux) {
 	mux.HandleFunc("GET /api/ai/status", s.requireProfile(s.handleGetAIStatus))
 	mux.HandleFunc("GET /api/ai/answer", s.requireProfile(s.handleAIAnswer))
 	mux.HandleFunc("POST /api/ai/followup", s.requireProfile(s.handleAIFollowUp))
+	mux.HandleFunc("POST /api/ai/translation", s.requireProfile(s.handleAITranslation))
 	mux.HandleFunc("GET /api/bangs", s.requireProfile(s.handleSearchBangs))
 	mux.HandleFunc("GET /api/bangs/lookup", s.requireProfile(s.handleLookupBang))
 	mux.HandleFunc("GET /api/bangs/custom", s.requireProfile(s.handleListCustomBangs))

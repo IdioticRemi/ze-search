@@ -18,6 +18,7 @@ import (
 	"github.com/IdioticRemi/ze-search/internal/pages"
 	"github.com/IdioticRemi/ze-search/internal/provider"
 	"github.com/IdioticRemi/ze-search/internal/secrets"
+	"github.com/IdioticRemi/ze-search/internal/translate"
 )
 
 // GET /api/ai/status — profile-safe AI availability flags.
@@ -224,6 +225,64 @@ func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// maxAITranslationBody fits the longest valid request, even if every
+// character is escaped.
+const maxAITranslationBody = 128 << 10
+
+// POST /api/ai/translation — asks for a polite or casual version of a
+// translation, or for an explanation. It never searches, and sends the AI
+// endpoint nothing but the phrase, its translation and their languages.
+func (s *Server) handleAITranslation(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var in api.AITranslationRequest
+	if err := decodeJSONMax(r, &in, maxAITranslationBody); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", "invalid request")
+		return
+	}
+	in.Phrase, in.Translation = strings.TrimSpace(in.Phrase), strings.TrimSpace(in.Translation)
+	switch in.Action {
+	case api.AITranslationPolite, api.AITranslationCasual, api.AITranslationExplain:
+	default:
+		writeError(w, http.StatusBadRequest, "bad_action", "unknown action")
+		return
+	}
+	switch {
+	case in.Phrase == "" || in.Translation == "":
+		writeError(w, http.StatusBadRequest, "bad_text", "phrase and translation are required")
+		return
+	case utf8.RuneCountInString(in.Phrase) > translate.MaxText || utf8.RuneCountInString(in.Translation) > ai.MaxTranslationChars:
+		writeError(w, http.StatusBadRequest, "bad_text", "This is too long to send to the AI.")
+		return
+	case in.From != translate.Auto && !slices.Contains(translate.Languages, in.From), !slices.Contains(translate.Languages, in.To):
+		writeError(w, http.StatusBadRequest, "bad_language", "unknown language")
+		return
+	}
+	if !s.ai.Ready() {
+		writeError(w, http.StatusConflict, "ai_disabled", "AI answers are not enabled")
+		return
+	}
+	ctx, cancelStream := s.watchStreamSession(r)
+	defer cancelStream()
+	valid := func() bool { return s.sessionStillValid(ctx, r) }
+	if !valid() {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "session was revoked; sign in again")
+		return
+	}
+	meta := api.AITranslationMeta{Model: s.shownModel(), Lang: ai.TranslationLanguage(in)}
+	streamAnswer(ctx, s.keyMode(), valid, startEvents(w), meta, true, "ai translation failed", func(emit func(string) error) error {
+		return s.ai.TranslationScoped(ctx, s.principalScope(r), in, emit)
+	})
+}
+
+// shownModel is empty in key mode: installation AI configuration (model name,
+// endpoint URL, API key) is operator-owned there and hidden from profiles.
+func (s *Server) shownModel() string {
+	if s.keyMode() {
+		return ""
+	}
+	return s.ai.Model()
+}
+
 // watchStreamSession cancels an open AI stream context promptly when the
 // initiating profile session is revoked (e.g. CLI recovery, key rotation,
 // logout or profile deletion), aborting the upstream LLM request as well.
@@ -315,13 +374,7 @@ func followUpTurns(msgs []api.AITurn) ([]ai.Message, string) {
 // the first MaxSources results, skipping sites tagged Unreliable. First
 // answers and follow-ups share it so citation numbers can't drift apart.
 func (s *Server) aiSources(ctx context.Context, r *http.Request, in searchInput) ([]ai.Source, api.AIAnswerMeta, error) {
-	model := s.ai.Model()
-	if s.keyMode() {
-		// Installation AI configuration (model name, endpoint URL, API key) is
-		// operator-owned in key mode and hidden from personal profiles.
-		model = ""
-	}
-	meta := api.AIAnswerMeta{Model: model, Sources: []api.AISource{}}
+	meta := api.AIAnswerMeta{Model: s.shownModel(), Sources: []api.AISource{}}
 	resp, err := s.runSearch(ctx, r, in, true)
 	if err != nil {
 		return nil, meta, err
@@ -399,7 +452,7 @@ func startEvents(w http.ResponseWriter) sendEvent {
 // streamAnswer sends meta (unless already sent), then the model's deltas,
 // then done or error. In key mode, valid() re-verifies the session before
 // flushing events so CLI recovery or key rotation terminates open streams.
-func streamAnswer(ctx context.Context, keyMode bool, valid func() bool, send sendEvent, meta api.AIAnswerMeta, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
+func streamAnswer(ctx context.Context, keyMode bool, valid func() bool, send sendEvent, meta any, sendMeta bool, logMsg string, run func(emit func(string) error) error) {
 	if valid != nil && !valid() {
 		return
 	}

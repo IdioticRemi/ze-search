@@ -6,6 +6,7 @@ const box = (page: Page) => page.getByRole("combobox", { name: "Search", exact: 
 const result = (page: Page) => page.getByRole("link", { name: "axum - Rust - Docs.rs" });
 const searchTheWeb = (page: Page) => page.getByRole("link", { name: "Search the web" });
 const PHRASE = "translate where is the nearest bakery to japanese?";
+const POLITE = "一番近いパン屋はどこにありますか？";
 const ANSWER = "一番近いパン屋はどこですか？";
 const at = (q: string, rest = "") => `/search?q=${encodeURIComponent(q)}${rest}`;
 
@@ -23,6 +24,19 @@ async function reached(stack: Stack) {
     ai: sum((p) => p === "/v1/chat/completions"),
     translations: sum((p) => p === "/deeplx"),
   };
+}
+
+async function enableAI(page: Page, stack: Stack, enabled = true) {
+  const ai = await page.request.put(`${stack.url}/api/ai/config`, {
+    data: {
+      enabled,
+      baseUrl: `${stack.stub}/v1`,
+      model: "stub-model",
+      maxTokens: 0,
+      readPages: false,
+    },
+  });
+  expect(ai.ok()).toBe(true);
 }
 
 async function setUp(page: Page, stack: Stack) {
@@ -43,16 +57,7 @@ test("a clear request is translated without asking anyone else", async ({ page, 
     await section.getByRole("button", { name: "Save" }).click();
     await expect(section.getByText("Saved")).toBeVisible();
     await expect(section.getByRole("textbox")).toHaveValue(`${stack.stub}/deeplx`);
-    const ai = await page.request.put(`${stack.url}/api/ai/config`, {
-      data: {
-        enabled: true,
-        baseUrl: `${stack.stub}/v1`,
-        model: "stub-model",
-        maxTokens: 0,
-        readPages: false,
-      },
-    });
-    expect(ai.ok()).toBe(true);
+    await enableAI(page, stack);
   });
   const before = await reached(stack);
   await when("I open the request from the address bar", async () => {
@@ -81,6 +86,15 @@ test("a clear request is translated without asking anyone else", async ({ page, 
     const now = await reached(stack);
     expect({ ...now, translations: 0 }).toEqual({ ...before, translations: 0 });
   });
+  await when("I press Polite", async () => {
+    await card(page).getByRole("button", { name: "Polite" }).click();
+  });
+  await then("that is one AI request, and still no search", async () => {
+    await expect(card(page).getByText(POLITE)).toBeVisible();
+    const now = await reached(stack);
+    expect(now.ai).toBe(before.ai + 1);
+    expect(now.searches).toBe(before.searches);
+  });
   await when("I press Search the web", async () => {
     await searchTheWeb(page).click();
   });
@@ -90,7 +104,7 @@ test("a clear request is translated without asking anyone else", async ({ page, 
     await expect(page.getByRole("button", { name: /^Translate “where is/ })).toBeVisible();
     const now = await reached(stack);
     expect(now.searches - before.searches).toBe(1);
-    expect(now.ai).toBe(before.ai);
+    expect(now.ai).toBe(before.ai + 1);
   });
   await when("I go Back", async () => {
     await page.goBack();
@@ -240,5 +254,112 @@ test("the card is light on a slow phone", async ({ page, stack }) => {
     expect(scripts.filter((p) => p.includes("translation-card")).length).toBeGreaterThan(0);
     expect(scripts.filter((p) => /\.(wasm|bin|onnx|spm|gz|zst|idx)$/.test(p))).toEqual([]);
     expect(bytes).toBeLessThan(3_000_000);
+  });
+});
+
+test("on a phone, AI gives a polite, casual or explained version when asked", async ({
+  page,
+  stack,
+}) => {
+  const press = (name: string) => card(page).getByRole("button", { name, exact: true }).click();
+  const output = (name: string) => card(page).getByRole("group", { name: `${name} by AI` });
+  const sent: unknown[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/ai/translation")) sent.push(r.postDataJSON());
+  });
+  await given("a phone, a translation service, readings and AI", async () => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const japanese = `${stack.url}/api/japanese/settings`;
+    await page.request.put(japanese, { data: { enabled: true } });
+    await expect
+      .poll(async () => (await (await page.request.get(japanese)).json()).readings)
+      .toBe(true);
+    await setUp(page, stack);
+    await enableAI(page, stack);
+    await page.goto(at(PHRASE));
+    await expect(card(page).getByText(ANSWER)).toBeVisible();
+    await card(page).getByRole("button", { name: "Readings" }).click();
+    expect((await reached(stack)).ai).toBe(0);
+  });
+  await when("I press Casual", () => press("Casual"));
+  await then("a labelled casual version shows below the translation", async () => {
+    await expect(output("Casual version")).toContainText("stub-model");
+    await expect(output("Casual version").locator("rt")).toHaveText(["いちばん", "ちか", "や"]);
+    await expect(card(page).locator("p[lang=ja]")).toHaveCount(2);
+    expect(sent).toEqual([
+      {
+        action: "casual",
+        phrase: "where is the nearest bakery",
+        translation: ANSWER,
+        from: "en",
+        to: "ja",
+      },
+    ]);
+    expect((await reached(stack)).ai).toBe(1);
+  });
+  await when("I copy it", async () => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await output("Casual version").getByRole("button", { name: "Copy" }).click();
+  });
+  await then("the clipboard has it without readings", async () => {
+    await expect(output("Casual version").getByRole("button", { name: "Copied" })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "一番近いパン屋はどこ？",
+    );
+  });
+  await when("I press Explain, and Casual again", async () => {
+    await press("Explain");
+    await expect(output("Explanation")).toContainText("means “nearest”");
+    await press("Casual");
+    await expect(output("Casual version")).toBeVisible();
+  });
+  await then("each action made one request, and nothing overflows", async () => {
+    expect((await reached(stack)).ai).toBe(2);
+    expect((await reached(stack)).searches).toBe(0);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+  await when("I translate it to another language", async () => {
+    await card(page).getByRole("combobox", { name: "To" }).click();
+    await page.getByRole("option", { name: "French" }).click();
+    await expect(card(page).getByText("[FR] where is the nearest bakery")).toBeVisible();
+  });
+  await then("the AI answers are gone", async () => {
+    await expect(card(page).getByText("by AI")).toHaveCount(0);
+    expect((await reached(stack)).ai).toBe(2);
+  });
+  await when("I stop an answer", async () => {
+    await page.goto(at("translate my zz-ai-stop greeting to french"));
+    await press("Polite");
+    await expect(output("Polite version")).toContainText("一番近い");
+    await output("Polite version").getByRole("button", { name: "Stop generating" }).click();
+  });
+  await then("what came stays, and I can ask again", async () => {
+    await expect(output("Polite version").getByText("Stopped.")).toBeVisible();
+    await expect(output("Polite version")).toBeFocused();
+    expect((await reached(stack)).ai).toBe(3);
+    await output("Polite version").getByRole("button", { name: "Ask again" }).click();
+    await expect(output("Polite version")).toContainText(POLITE);
+    expect((await reached(stack)).ai).toBe(4);
+  });
+  await when("the endpoint fails", async () => {
+    await page.goto(at("translate my zz-ai-error greeting to french"));
+    await press("Explain");
+  });
+  await then("the card says so, and the translation stays", async () => {
+    await expect(output("Explanation").getByRole("alert")).toContainText("reported an error");
+    await expect(card(page).getByText("[FR] my zz-ai-error greeting")).toBeVisible();
+  });
+  await when("AI is turned off", async () => {
+    await enableAI(page, stack, false);
+    const status = page.waitForResponse((r) => r.url().endsWith("/api/ai/status"));
+    await page.goto(at(PHRASE));
+    await status;
+    await expect(card(page).getByRole("button", { name: "Copy" })).toBeVisible();
+  });
+  await then("the actions are gone", async () => {
+    await expect(card(page).getByRole("button", { name: "Polite" })).toHaveCount(0);
   });
 });
