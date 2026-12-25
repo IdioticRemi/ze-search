@@ -91,7 +91,22 @@ func TestRecognize(t *testing.T) {
 		{"translate: 猫 to english", "clear", "猫", "ja", "en"},
 		{"please translate「どうぞ」", "clear", "どうぞ", "ja", "en"},
 		{"行こう！", "offer", "行こう！", "ja", "en"},
+		// Tool words inside something said or quoted.
+		{"「今なら無料」を英語に翻訳", "clear", "今なら無料", "ja", "en"},
+		{"What's your name?を日本語に翻訳", "clear", "What's your name?", "auto", "ja"},
+		// Links belong to a sentence, search operators don't.
+		{"「詳しくはhttps://example.comをご覧ください」を英語に翻訳", "clear", "詳しくはhttps://example.comをご覧ください", "ja", "en"},
+		{"translate こんにちは site:example.com", "", "", "", ""},
+		{"translate https://ja.wikipedia.org/wiki/ねこ", "", "", "", ""},
+		// A colon after the verb.
+		{"translate: Tシャツ to french", "clear", "Tシャツ", "ja", "fr"},
+		{"translate：どうぞ", "clear", "どうぞ", "ja", "en"},
+		{"traduire: どうぞ en anglais", "clear", "どうぞ", "ja", "en"},
+		{"traduire「どうぞ」", "clear", "どうぞ", "ja", "fr"},
+		{"わかった", "offer", "わかった", "ja", "en"},
 		// Searches for a translator, or for something translated.
+		{"無料で英語に翻訳", "offer", "無料で", "ja", "en"},
+		{"ブラウザで英語に翻訳", "offer", "ブラウザで", "ja", "en"},
 		{"日本語 から 英語に翻訳", "", "", "", ""},
 		{"ウクライナ語を英語に翻訳", "", "", "", ""},
 		{"日本語から英語に翻訳", "", "", "", ""},

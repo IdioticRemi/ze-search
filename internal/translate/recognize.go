@@ -202,13 +202,7 @@ var (
 		}
 		return regexp.MustCompile(`(?i)(?:` + strings.Join(names, "|") + "|" + languageNames + `|英訳)`)
 	}()
-	starts = func() *regexp.Regexp {
-		verbs := []string{enVerb, frVerb, nlAsk + nlVerb, deAsk + deVerb}
-		for i, verb := range verbs {
-			verbs[i] = strings.TrimSuffix(verb, " ") + `[ :]`
-		}
-		return regexp.MustCompile(`(?i)^\s*(?:` + strings.Join(verbs, "|") + `)`)
-	}()
+	starts = regexp.MustCompile(`(?i)^\s*(?:` + strings.Join([]string{enVerb, frVerb, nlAsk + nlVerb, deAsk + deVerb}, "|") + `)`)
 )
 
 type pattern struct {
