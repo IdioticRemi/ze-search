@@ -27,7 +27,7 @@ export function mayAskForJapanese(q: string): boolean {
   if (words) {
     return (
       /\b(?:japanese|english)\b|日本語|英語|英訳/i.test(s) ||
-      (/^translate\b/i.test(s) && SCRIPT.test(s))
+      (/\btranslate\b/i.test(s) && SCRIPT.test(s))
     );
   }
   return SCRIPT.test(s) || ROMAJI.test(s);

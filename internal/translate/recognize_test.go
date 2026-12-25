@@ -82,7 +82,18 @@ func TestRecognize(t *testing.T) {
 		{"translate 写真を撮ってもいいですか？", "clear", "写真を撮ってもいいですか？", "ja", "en"},
 		{"写真を撮ってもいいですか？を英語に翻訳", "clear", "写真を撮ってもいいですか？", "ja", "en"},
 		{"translate Google Mapsで見てください", "clear", "Google Mapsで見てください", "ja", "en"},
+		{"translate 名前", "clear", "名前", "ja", "en"},
+		{"translate 自動車", "clear", "自動車", "ja", "en"},
+		{"translate メールを送った", "clear", "メールを送った", "ja", "en"},
+		{"「メールを送った」を英語に翻訳", "clear", "メールを送った", "ja", "en"},
+		{"translate 詳しくはhttps://example.comをご覧ください", "clear", "詳しくはhttps://example.comをご覧ください", "ja", "en"},
+		{"何してるの英語で", "clear", "何してる", "ja", "en"},
+		{"translate: 猫 to english", "clear", "猫", "ja", "en"},
+		{"please translate「どうぞ」", "clear", "どうぞ", "ja", "en"},
+		{"行こう！", "offer", "行こう！", "ja", "en"},
 		// Searches for a translator, or for something translated.
+		{"日本語 から 英語に翻訳", "", "", "", ""},
+		{"ウクライナ語を英語に翻訳", "", "", "", ""},
 		{"日本語から英語に翻訳", "", "", "", ""},
 		{"韓国語を英語に翻訳", "", "", "", ""},
 		{"文章を英語に翻訳", "offer", "文章", "ja", "en"},
@@ -223,6 +234,7 @@ func TestStartsWithVerb(t *testing.T) {
 	for q, want := range map[string]bool{
 		"translate ": true, " Translate good": true, "please translate x": true, "traduire b": true,
 		"traduis ": true, "vertaal g": true, "vertalen ": true, "übersetze g": true, "translate\u00a0x": true, "U\u0308bersetze x": true, "kun je vertalen x": true, "please  translate x": true, "translate\u0085x": true, "Übersetzen ": true, "ubersetzen x": true,
+		"translate: x": true, "translate:どうぞ": true, "translateどうぞ": true, "please translate「どうぞ": true,
 		"translate": false, "translated books": false, "translation of x": false, "google translate x": false, "": false,
 	} {
 		if got := StartsWithVerb(q); got != want {

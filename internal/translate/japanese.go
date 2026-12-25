@@ -18,7 +18,7 @@ const (
 	please        = `(?:して(?:ください|下さい|くれ)?|する|す)?`
 	// otherNames are not offered, but are translated from: "韓国語を英語に翻訳" is
 	// a search for a translator.
-	otherNames = `韓国語|中国語|ロシア語|アラビア語|タイ語|ベトナム語|インドネシア語|ヒンディー語|ラテン語|ギリシャ語|トルコ語|外国語`
+	otherNames = `韓国語|中国語|ロシア語|アラビア語|タイ語|ベトナム語|インドネシア語|ヒンディー語|ラテン語|ギリシャ語|トルコ語|外国語|[\p{Katakana}ー]+語`
 )
 
 var (
@@ -31,7 +31,7 @@ var (
 			}
 			return strings.Join(names, "|")
 		}() + `))$`)
-	gluedVerb = regexp.MustCompile(`(?i)^(translate)([「『` + japaneseScript + `])`)
+	gluedVerb = regexp.MustCompile(`(?i)^(` + strings.TrimSuffix(enVerb, " ") + `)(?: ?: ?| ?)([「『` + japaneseScript + `])`)
 
 	// どうぞ。英語で
 	gluedAsk = regexp.MustCompile(`([。、！？!?」』…])((?:(?:` + languageNames + `)(?:で|訳)|英訳)$)`)
@@ -42,18 +42,19 @@ var (
 	japaneseSay = regexp.MustCompile(`^(.+?)(?:は|って|を) ?(` + languageNames + `)で(?:は)? ?(?:何|なん)(?:(?:と|て)(?:言う|いう|言います|いいます)(?:の|んですか|か)?|ですか|だろう)?$`)
 	// 猫 英語で, 猫は英語で, お疲れ様です英語で, 猫の英訳: also how things are
 	// searched for.
-	japaneseAsk = regexp.MustCompile(`^(.+?)( |の|は|を|)(?:(` + languageNames + `)(?:で|訳)|英訳)$`)
+	japaneseAsk = regexp.MustCompile(`^(.+?)( |の|は|を|)(?:(` + languageNames + `)(で|訳)|英訳)$`)
 
 	// sourceName is "日本語から" at the end of a text.
-	sourceName   = regexp.MustCompile(`(?:を ?)?(` + languageNames + `|` + otherNames + `)から$`)
+	sourceName   = regexp.MustCompile(`(?:を ?)?(` + languageNames + `|` + otherNames + `) ?から$`)
 	languageName = regexp.MustCompile(`^(?:` + languageNames + `|` + otherNames + `)$`)
-	// japaneseTools is like tools, for text in Japanese.
-	japaneseTools = regexp.MustCompile(`(?i)pdf|文章|テキスト|音声|名前|論文|漫画|マンガ|アニメ|メール|ブラウザ|自動|deepl|google|グーグル|ファイル|サイト|ページ|動画|アプリ|画像|写真|文書|書類|字幕|ソフト|ツール|無料`)
+	// japaneseTools is like tools, for text in Japanese. It is the last word
+	// of what is looked for: "名前を教えて" isn't about names.
+	japaneseTools = regexp.MustCompile(`(?i)(?:pdf|ファイル|サイト|ページ|動画|アプリ|画像|写真|文書|書類|字幕|ソフト|ツール|文章|テキスト|音声|名前|論文|漫画|マンガ|アニメ|メール|ブラウザ|deepl|google|グーグル|自動|無料)$`)
 
 	// sentenceEnd is how sentences end, and searches rarely do.
 	sentenceEnd = regexp.MustCompile(`(?:です|でした|ます|ました|ません|ましょう|ください|下さい|だよ|だね|だった|んだ|だろう|でしょう|と思う|ている|てる|たい)[かねよ]{0,2}$`)
 	// clause is a topic, object or subject with something said about it.
-	clause = regexp.MustCompile(`.[はをが].{2,}|ない$`)
+	clause = regexp.MustCompile(`.[はをが].{2,}|ない$|った$`)
 
 	// bareVerbs ask for a translation without saying into which language. It is
 	// the language of the verb.
@@ -90,9 +91,9 @@ func isSentence(text string) bool {
 }
 
 // forTool reports whether text names what a translator is looked for, as in
-// "PDFを英語に翻訳". A sentence may well mention such a thing.
+// "PDFを英語に翻訳".
 func forTool(text string) bool {
-	return !isSentence(text) && (japaneseTools.MatchString(text) || tools.MatchString(fold(text)))
+	return japaneseTools.MatchString(text) || !HasJapanese(text) && tools.MatchString(fold(text))
 }
 
 // inJapanese recognises requests that are phrased in Japanese.
@@ -106,7 +107,7 @@ func inJapanese(q string) (Request, bool) {
 	} else if m := japaneseAsk.FindStringSubmatch(q); m != nil {
 		text, name = m[1], m[3]
 		// "の英訳" mostly looks for a published translation of a work.
-		listed = m[2] == "の"
+		listed = m[2] == "の" && m[4] != "で"
 		// Without anything in between, only after a sentence.
 		if m[2] == "" && !isSentence(text) {
 			return Request{}, false
@@ -150,17 +151,17 @@ func withoutLanguage(q string) (Request, bool) {
 			continue
 		}
 		text := unquote(m[1])
-		// Latin words can be part of a sentence: "Google Mapsで見てください".
-		japanese := allJapanese(text) || hasKana(text) && isSentence(text)
-		if japanese && !forTool(text) && !operator.MatchString(text) {
+		// Hiragana makes it something said, whatever else it has in it: Latin
+		// words, a link. Without, "translate -猫" is a search.
+		if hasHiragana(text) || allJapanese(text) && !operator.MatchString(text) {
 			return Request{Text: text, From: "ja", To: code, Phrasing: code, Clear: true, Word: true, Unnamed: true}, true
 		}
 	}
 	return Request{}, false
 }
 
-func hasKana(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana) })
+func hasHiragana(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Hiragana, r) })
 }
 
 // sentence recognises a Japanese sentence searched on its own, which may well be
@@ -168,10 +169,9 @@ func hasKana(s string) bool {
 // be generous. typed still has the punctuation at its end.
 func sentence(typed, q string) (Request, bool) {
 	text := unquote(q)
-	hiragana := strings.ContainsFunc(text, func(r rune) bool { return unicode.Is(unicode.Hiragana, r) })
-	punctuated := utf8.RuneCountInString(text) >= 4 && strings.ContainsAny(typed, "。、！？!?")
+	punctuated := utf8.RuneCountInString(text) >= 3 && strings.ContainsAny(typed, "。、！？!?")
 	// A search for a translator, which inJapanese turned down, is not a sentence.
-	if !hiragana || operator.MatchString(text) || japaneseVerb.MatchString(text) || !punctuated && !sentenceEnd.MatchString(text) && !clause.MatchString(text) {
+	if !hasHiragana(text) || StartsWithVerb(q) || operator.MatchString(text) || japaneseVerb.MatchString(text) || !punctuated && !sentenceEnd.MatchString(text) && !clause.MatchString(text) {
 		return Request{}, false
 	}
 	return Request{Text: text, From: "ja", To: "en", Phrasing: "ja", Bare: true, Unnamed: true}, true
