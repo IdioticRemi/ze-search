@@ -559,7 +559,7 @@ func (s *Store) SetPrefs(ctx context.Context, userID int64, p api.Prefs) error {
 
 // PreservePrefs marks fields an update omitted, which keep their stored value.
 type PreservePrefs struct {
-	TagLists, ArticlePaywallCheck, Shortcuts, Peek, Frontends, Weather bool
+	TagLists, ArticlePaywallCheck, Shortcuts, Peek, Frontends, Weather, TranslateTo bool
 }
 
 func (k PreservePrefs) apply(p *api.Prefs, current api.Prefs) {
@@ -580,6 +580,9 @@ func (k PreservePrefs) apply(p *api.Prefs, current api.Prefs) {
 	}
 	if k.Weather {
 		p.Weather = current.Weather
+	}
+	if k.TranslateTo {
+		p.TranslateTo = current.TranslateTo
 	}
 }
 

@@ -35,6 +35,11 @@ type Request struct {
 	// Whole is set when a question that was left out of Text could belong to it,
 	// as in "what's up in japanese".
 	Whole string
+	// Unnamed is set when no target language is named, so that the profile's can
+	// take the place of To.
+	Unnamed bool
+	// Bare is set when nothing asks for a translation: a sentence on its own.
+	Bare bool
 }
 
 // phrasing is how one language asks for a translation. {to} stands for the name
@@ -195,7 +200,7 @@ var (
 		for _, p := range phrasings {
 			names = append(names, p.names...)
 		}
-		return regexp.MustCompile(`(?i)(?:` + strings.Join(names, "|") + `)`)
+		return regexp.MustCompile(`(?i)(?:` + strings.Join(names, "|") + "|" + languageNames + `|英訳)`)
 	}()
 	starts = regexp.MustCompile(`(?i)^\s*(?:` + strings.Join([]string{enVerb, frVerb, nlAsk + nlVerb, deAsk + deVerb}, "|") + `)`)
 )
@@ -268,7 +273,7 @@ func (c compiled) language(name string) string {
 // StartsWithVerb reports whether text being typed is going to ask for a
 // translation: "translate " with the space, in any of the languages.
 func StartsWithVerb(q string) bool {
-	return starts.MatchString(strings.Join(strings.Fields(norm.NFC.String(q+"|")), " "))
+	return starts.MatchString(unglue(strings.Join(strings.Fields(norm.NFC.String(q+"|")), " ")))
 }
 
 // MayAsk is for searches that are too long: it reports whether one starts like a
@@ -286,7 +291,8 @@ func Recognize(q string) (Request, bool) {
 	if len(q) > MaxRecognized || !utf8.ValidString(q) {
 		return Request{}, false
 	}
-	q = strings.TrimSpace(strings.TrimRight(strings.Join(strings.Fields(norm.NFC.String(q)), " "), "?？!！。. "))
+	typed := strings.Join(strings.Fields(norm.NFC.String(q)), " ")
+	q = strings.TrimSpace(strings.TrimRight(typed, "?？!！。. "))
 	r, kind, ok := recognize(q)
 	// After a colon, "please" belongs to the text: "translate to french: yes
 	// please". Anywhere else it is for us: "how do you say cat in french please".
@@ -295,10 +301,18 @@ func Recognize(q string) (Request, bool) {
 			return polite, true
 		}
 	}
+	if !ok {
+		r, ok = sentence(typed, q)
+	}
+	// Trimmed off above, but it tells a question from a statement.
+	if end := strings.TrimSpace(typed[len(strings.TrimRight(typed, "?？!！。. ")):]); r.Unnamed && strings.ContainsAny(end, "?？!！") {
+		r.Text += end
+	}
 	return r, ok
 }
 
 func recognize(q string) (Request, patternKind, bool) {
+	q = unglue(q)
 	for _, c := range compiledPhrasings {
 		for _, p := range c.patterns {
 			m := p.re.FindStringSubmatch(q)
@@ -309,6 +323,12 @@ func recognize(q string) (Request, patternKind, bool) {
 			r, ok := c.request(before, m[p.text], c.language(m[p.to]), c.language(m[p.from]), p.kind)
 			return r, p.kind, ok
 		}
+	}
+	if r, ok := inJapanese(q); ok {
+		return r, verbForm, true
+	}
+	if r, ok := withoutLanguage(q); ok {
+		return r, verbForm, true
 	}
 	return Request{}, 0, false
 }

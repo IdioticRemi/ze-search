@@ -228,6 +228,9 @@ type Prefs struct {
 	AIOnQuestion bool      `json:"aiOnQuestion"`
 	PlacesInWeb  bool      `json:"placesInWeb"`
 	HomeArea     *HomeArea `json:"homeArea,omitempty"`
+	// TranslateTo is the language to translate into when a request names none.
+	// Empty follows the request: the language of its verb, or else English.
+	TranslateTo string `json:"translateTo"`
 	// Weather allows sending the rounded home area to Open-Meteo on demand. Off
 	// by default.
 	Weather bool `json:"weather"`

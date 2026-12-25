@@ -24,7 +24,12 @@ export function mayAskForJapanese(q: string): boolean {
     .trim();
   if (!s || s.startsWith("!")) return false;
   const words = /\s/.test(s);
-  if (words) return /\b(?:japanese|english)\b/i.test(s);
+  if (words) {
+    return (
+      /\b(?:japanese|english)\b|日本語|英語|英訳/i.test(s) ||
+      (/\btranslate\b/i.test(s) && SCRIPT.test(s))
+    );
+  }
   return SCRIPT.test(s) || ROMAJI.test(s);
 }
 

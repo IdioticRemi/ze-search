@@ -590,7 +590,13 @@ export const peekPage = (url: string, signature: string, signal: AbortSignal) =>
   });
 
 /** Omitted optional fields keep their stored value. */
-type OptionalPrefs = "articlePaywallCheck" | "peek" | "shortcuts" | "frontends" | "weather";
+type OptionalPrefs =
+  | "articlePaywallCheck"
+  | "peek"
+  | "shortcuts"
+  | "frontends"
+  | "weather"
+  | "translateTo";
 export type PrefsUpdate = Omit<Prefs, OptionalPrefs> & Partial<Pick<Prefs, OptionalPrefs>>;
 
 /** Result links wait for the preferences, so a stalled request must fail. */

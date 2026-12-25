@@ -254,7 +254,7 @@ func (s *Server) parseSearchInput(w http.ResponseWriter, r *http.Request) (searc
 	if len(in.text) > maxQueryLen && utf8.ValidString(in.text) && translate.MayAsk(in.text) {
 		// The browser cuts other long searches itself. This one it left whole,
 		// because only the end says whether it asks for a translation.
-		tr := s.translation(in)
+		tr := s.translation(in, "") // any language holds it the same
 		unknown := translate.StartsWithVerb(in.text) || len(in.text) > translate.MaxRecognized
 		if tr != nil && tr.Held || !in.web && s.canTranslate() && unknown {
 			writeError(w, http.StatusBadRequest, "invalid_query", "this text is too long to translate here; try a shorter part of it")
@@ -301,12 +301,6 @@ func (s *Server) runSearch(ctx context.Context, r *http.Request, in searchInput,
 }
 
 func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in searchInput, forAI bool) (*api.SearchResponse, paywall.Policy, error) {
-	// Every search and AI answer passes here, so this is what keeps a clear
-	// translation request from all providers.
-	translation := s.translation(in)
-	if translation != nil && translation.Held {
-		return &api.SearchResponse{Query: in.text, Results: []api.Result{}, Answers: []api.Answer{}, Suggestions: []string{}, Corrections: []string{}, Degraded: []api.Degraded{}, Translation: translation}, paywall.Policy{}, nil
-	}
 	p := s.principal(r)
 	uid := p.userID
 	prefs, err := s.store.Prefs(ctx, uid)
@@ -316,6 +310,12 @@ func (s *Server) runSearchWithPolicy(ctx context.Context, r *http.Request, in se
 		}
 		slog.Error("load prefs", "err", err)
 		prefs = store.DefaultPrefs()
+	}
+	// Every search and AI answer passes here, so this is what keeps a clear
+	// translation request from all providers.
+	translation := s.translation(in, prefs.TranslateTo)
+	if translation != nil && translation.Held {
+		return &api.SearchResponse{Query: in.text, Results: []api.Result{}, Answers: []api.Answer{}, Suggestions: []string{}, Corrections: []string{}, Degraded: []api.Degraded{}, Translation: translation}, paywall.Policy{}, nil
 	}
 	rules, err := s.store.DomainRules(ctx, uid)
 	if err != nil {
@@ -597,7 +597,7 @@ func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
 							list = append(list, "!"+b.Trigger)
 						}
 					}
-				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions && !looksSensitive(q) && !translate.StartsWithVerb(q) && !s.asksToTranslate(q) {
+				} else if q != "" && len(q) <= maxQueryLen && !strings.HasPrefix(t, "!") && prefs.Suggestions && !looksSensitive(q) && !translate.StartsWithVerb(q) && !s.asksToTranslate(q, prefs.TranslateTo) {
 					if got, err := s.search.SuggestScoped(r.Context(), p.profileID, q); err == nil {
 						list = got
 					}
@@ -736,6 +736,10 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if p.TranslateTo != "" && !slices.Contains(translate.Languages, p.TranslateTo) {
+		writeError(w, http.StatusBadRequest, "invalid_prefs", "invalid translation language")
+		return
+	}
 	if p.TagEffects == nil {
 		p.TagEffects = make(map[api.DomainTag]api.TagEffect)
 	}
@@ -745,7 +749,7 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Tabs opened before newer prefs existed, or unrelated settings saves, omit
-	// tagLists / articlePaywallCheck / shortcuts / peek / frontends / weather: preserve stored values atomically in the
+	// tagLists / articlePaywallCheck / shortcuts / peek / frontends / weather / translateTo: preserve stored values atomically in the
 	// store write transaction so concurrent cross-device opt-outs are never lost.
 	var fields map[string]json.RawMessage
 	json.Unmarshal(raw, &fields)
@@ -753,6 +757,7 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 	_, hasPaywallCheck := fields["articlePaywallCheck"]
 	_, hasPeek := fields["peek"]
 	_, hasWeather := fields["weather"]
+	_, hasTranslateTo := fields["translateTo"]
 	if hasPaywallCheck && !validArticlePaywallCheck(p.ArticlePaywallCheck) {
 		writeError(w, http.StatusBadRequest, "invalid_prefs", "invalid article paywall check setting")
 		return
@@ -787,7 +792,7 @@ func (s *Server) handlePutPrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	saved, err := s.store.UpdatePrefs(r.Context(), s.userID(r), p, store.PreservePrefs{TagLists: !hasTagLists, ArticlePaywallCheck: !hasPaywallCheck, Shortcuts: !hasShortcuts, Peek: !hasPeek, Frontends: !hasFrontends, Weather: !hasWeather})
+	saved, err := s.store.UpdatePrefs(r.Context(), s.userID(r), p, store.PreservePrefs{TagLists: !hasTagLists, ArticlePaywallCheck: !hasPaywallCheck, Shortcuts: !hasShortcuts, Peek: !hasPeek, Frontends: !hasFrontends, Weather: !hasWeather, TranslateTo: !hasTranslateTo})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not save preferences")
 		return

@@ -595,6 +595,11 @@ export interface Prefs {
   placesInWeb: boolean;
   homeArea?: HomeArea;
   /**
+   * TranslateTo is the language to translate into when a request names none.
+   * Empty follows the request: the language of its verb, or else English.
+   */
+  translateTo: string;
+  /**
    * Weather allows sending the rounded home area to Open-Meteo on demand. Off
    * by default.
    */

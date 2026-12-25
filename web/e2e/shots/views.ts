@@ -117,6 +117,9 @@ export const VIEW_DEFS = [
   { name: "translate-ai-polite", group: "none-translate", core: false },
   { name: "translate-ai-explain", group: "none-translate", core: false },
   { name: "translate-offer", group: "none-translate", core: false },
+  { name: "translate-offer-japanese", group: "none-translate", core: false },
+  // The service is still working on it.
+  { name: "translate-waiting", group: "none-translate", core: false },
   { name: "settings-translate", group: "none-translate", core: false },
 
   // Private profile / key mode views.

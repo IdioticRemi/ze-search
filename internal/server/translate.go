@@ -37,9 +37,15 @@ func (s *Server) canTranslate() bool { return s.translate != nil && s.translate.
 // installation can give, and whether that is so clear that nothing should be
 // searched. It asks nobody: the rules and the dictionary are local.
 //
+// into is the profile's language for requests that name none, if it has one.
+//
 // It returns nil for every other search.
-func (s *Server) translation(in searchInput) *api.Translation {
+func (s *Server) translation(in searchInput, into string) *api.Translation {
 	r, ok := translate.Recognize(in.text)
+	// The dictionary only goes between English and Japanese.
+	if ok && r.Unnamed && into != "" && into != r.From && s.canTranslate() {
+		r.To = into
+	}
 	if !ok || r.From == r.To {
 		return nil
 	}
@@ -72,8 +78,8 @@ func (s *Server) translation(in searchInput) *api.Translation {
 
 // asksToTranslate reports whether nothing would be searched for q. Opening the
 // search box above a translation asks for suggestions for exactly that text.
-func (s *Server) asksToTranslate(q string) bool {
-	t := s.translation(searchInput{text: q, vertical: provider.VerticalWeb})
+func (s *Server) asksToTranslate(q, into string) bool {
+	t := s.translation(searchInput{text: q, vertical: provider.VerticalWeb}, into)
 	return t != nil && t.Held
 }
 

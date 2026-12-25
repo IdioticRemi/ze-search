@@ -1053,6 +1053,8 @@ test.describe("shots: translation", () => {
       "translate-ai-polite": "translate where is the nearest bakery to japanese",
       "translate-ai-explain": "translate where is the nearest bakery to japanese",
       "translate-offer": "subtitles in french",
+      "translate-offer-japanese": "どうぞお気軽にご覧下さい",
+      "translate-waiting": "translate どうぞ zz-slow。 to french",
     };
     for (const theme of selectedThemes) {
       await page.evaluate((t) => localStorage.setItem("ze.theme", t), theme);
@@ -1080,7 +1082,10 @@ test.describe("shots: translation", () => {
             );
             await page.goto(`/search?q=${encodeURIComponent(q)}`);
             await expect(page.getByRole("main").getByRole("link").first()).toBeVisible();
-            if (on.ok() && view !== "translate-offer") {
+            if (view === "translate-waiting") {
+              // Long enough for the message about a service that is starting.
+              await page.waitForTimeout(2500);
+            } else if (on.ok() && !view.startsWith("translate-offer")) {
               await expect(
                 page
                   .getByRole("region", { name: "Translation" })

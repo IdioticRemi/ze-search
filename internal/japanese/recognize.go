@@ -62,7 +62,7 @@ func Recognize(q string) Request {
 	if m := japaneseFor.FindStringSubmatch(q); m != nil {
 		return Request{Kind: ToJapanese, Text: unquote(m[1])}
 	}
-	if r, ok := translate.Recognize(q); ok {
+	if r, ok := translate.Recognize(q); ok && !r.Bare {
 		switch {
 		// The dictionary is in English: "chat en japonais" isn't about chatting.
 		case r.To == "ja" && r.Phrasing == "en":

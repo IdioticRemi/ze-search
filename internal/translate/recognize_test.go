@@ -66,6 +66,74 @@ func TestRecognize(t *testing.T) {
 		{"猫 en français", "clear", "猫", "ja", "fr"},
 		{"猫 in het nederlands", "clear", "猫", "ja", "nl"},
 		{"猫 auf deutsch", "clear", "猫", "ja", "de"},
+		// Typed without spaces, or without a language.
+		{"translate どうぞお気軽にご覧下さい。in english", "clear", "どうぞお気軽にご覧下さい。", "ja", "en"},
+		{"どうぞお気軽にご覧下さい。in english", "clear", "どうぞお気軽にご覧下さい。", "ja", "en"},
+		{"translate どうぞお気軽にご覧下さいin english", "clear", "どうぞお気軽にご覧下さい", "ja", "en"},
+		{"translate「どうぞ」to english", "clear", "どうぞ", "ja", "en"},
+		{"猫in french", "clear", "猫", "ja", "fr"},
+		{"translate どうぞお気軽にご覧下さい。", "clear", "どうぞお気軽にご覧下さい", "ja", "en"},
+		{"translate 明日は学校に行く？", "clear", "明日は学校に行く？", "ja", "en"},
+		{"ここにいて!in english", "clear", "ここにいて!", "ja", "en"},
+		{"ここにいて。in english please", "clear", "ここにいて。", "ja", "en"},
+		{"どうぞお気軽にご覧下さい。英語で", "clear", "どうぞお気軽にご覧下さい。", "ja", "en"},
+		{"お疲れ様です英語で", "clear", "お疲れ様です", "ja", "en"},
+		{"猫は英語で何ですか", "clear", "猫", "ja", "en"},
+		{"translate 写真を撮ってもいいですか？", "clear", "写真を撮ってもいいですか？", "ja", "en"},
+		{"写真を撮ってもいいですか？を英語に翻訳", "clear", "写真を撮ってもいいですか？", "ja", "en"},
+		{"translate Google Mapsで見てください", "clear", "Google Mapsで見てください", "ja", "en"},
+		{"translate 名前", "clear", "名前", "ja", "en"},
+		{"translate 自動車", "clear", "自動車", "ja", "en"},
+		{"translate メールを送った", "clear", "メールを送った", "ja", "en"},
+		{"「メールを送った」を英語に翻訳", "clear", "メールを送った", "ja", "en"},
+		{"translate 詳しくはhttps://example.comをご覧ください", "clear", "詳しくはhttps://example.comをご覧ください", "ja", "en"},
+		{"何してるの英語で", "clear", "何してる", "ja", "en"},
+		{"translate: 猫 to english", "clear", "猫", "ja", "en"},
+		{"please translate「どうぞ」", "clear", "どうぞ", "ja", "en"},
+		{"行こう！", "offer", "行こう！", "ja", "en"},
+		// Tool words inside something said or quoted.
+		{"「今なら無料」を英語に翻訳", "clear", "今なら無料", "ja", "en"},
+		{"What's your name?を日本語に翻訳", "clear", "What's your name?", "auto", "ja"},
+		// Links belong to a sentence, search operators don't.
+		{"「詳しくはhttps://example.comをご覧ください」を英語に翻訳", "clear", "詳しくはhttps://example.comをご覧ください", "ja", "en"},
+		{"translate こんにちは site:example.com", "", "", "", ""},
+		{"translate https://ja.wikipedia.org/wiki/ねこ", "", "", "", ""},
+		// A colon after the verb.
+		{"translate: Tシャツ to french", "clear", "Tシャツ", "ja", "fr"},
+		{"translate：どうぞ", "clear", "どうぞ", "ja", "en"},
+		{"traduire: どうぞ en anglais", "clear", "どうぞ", "ja", "en"},
+		{"traduire「どうぞ」", "clear", "どうぞ", "ja", "fr"},
+		{"わかった", "offer", "わかった", "ja", "en"},
+		// Searches for a translator, or for something translated.
+		{"無料で英語に翻訳", "offer", "無料で", "ja", "en"},
+		{"ブラウザで英語に翻訳", "offer", "ブラウザで", "ja", "en"},
+		{"日本語 から 英語に翻訳", "", "", "", ""},
+		{"ウクライナ語を英語に翻訳", "", "", "", ""},
+		{"日本語から英語に翻訳", "", "", "", ""},
+		{"韓国語を英語に翻訳", "", "", "", ""},
+		{"文章を英語に翻訳", "offer", "文章", "ja", "en"},
+		{"吾輩は猫であるの英訳", "offer", "吾輩は猫である", "ja", "en"},
+		{"translate -犬 猫", "", "", "", ""},
+		{"今日は暑い", "offer", "今日は暑い", "ja", "en"},
+		{"どこに行くの?", "offer", "どこに行くの?", "ja", "en"},
+		{"translate: どうぞ", "clear", "どうぞ", "ja", "en"},
+		{"traduire 猫", "clear", "猫", "ja", "fr"},
+		// Asked in Japanese.
+		{"どうぞを英語に翻訳して", "clear", "どうぞ", "ja", "en"},
+		{"猫を英訳", "clear", "猫", "ja", "en"},
+		{"猫は英語で何と言う？", "clear", "猫", "ja", "en"},
+		{"helloを日本語に翻訳", "clear", "hello", "auto", "ja"},
+		{"お疲れ様です 英語で", "clear", "お疲れ様です", "ja", "en"},
+		{"猫 英語で", "offer", "猫", "ja", "en"},
+		{"PDFファイルを英語に翻訳", "offer", "PDFファイル", "ja", "en"},
+		{"日本語を英語に翻訳", "", "", "", ""},
+		// Sentences on their own.
+		{"どうぞお気軽にご覧下さい", "offer", "どうぞお気軽にご覧下さい", "ja", "en"},
+		{"明日は雨が降るらしい。", "offer", "明日は雨が降るらしい", "ja", "en"},
+		{"東京 天気", "", "", "", ""},
+		{"進撃の巨人", "", "", "", ""},
+		{"translate pdf", "", "", "", ""},
+
 		// Phrases and sentences.
 		{"good morning in japanese", "clear", "good morning", "en", "ja"},
 		{"how do you say thank you very much in french", "clear", "thank you very much", "en", "fr"},
@@ -181,6 +249,7 @@ func TestStartsWithVerb(t *testing.T) {
 	for q, want := range map[string]bool{
 		"translate ": true, " Translate good": true, "please translate x": true, "traduire b": true,
 		"traduis ": true, "vertaal g": true, "vertalen ": true, "übersetze g": true, "translate\u00a0x": true, "U\u0308bersetze x": true, "kun je vertalen x": true, "please  translate x": true, "translate\u0085x": true, "Übersetzen ": true, "ubersetzen x": true,
+		"translate: x": true, "translate:どうぞ": true, "translateどうぞ": true, "please translate「どうぞ": true,
 		"translate": false, "translated books": false, "translation of x": false, "google translate x": false, "": false,
 	} {
 		if got := StartsWithVerb(q); got != want {
@@ -206,6 +275,7 @@ func TestBrowserKnowsTheLanguageNames(t *testing.T) {
 		"anglais", "français", "francais", "néerlandais", "neerlandais", "allemand", "espagnol", "italien", "portugais", "japonais",
 		"engels", "frans", "nederlands", "duits", "spaans", "italiaans", "portugees", "japans",
 		"englisch", "französisch", "franzoesisch", "niederländisch", "deutsch", "spanisch", "italienisch", "portugiesisch", "japanisch",
+		"英語", "フランス語", "オランダ語", "ドイツ語", "スペイン語", "イタリア語", "ポルトガル語", "日本語", "英訳",
 	} {
 		if !MayAsk("some text in "+name) || !browser.MatchString(name) {
 			t.Errorf("%s: server %v, browser %v", name, MayAsk("some text in "+name), browser.MatchString(name))
