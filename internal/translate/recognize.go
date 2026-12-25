@@ -202,7 +202,13 @@ var (
 		}
 		return regexp.MustCompile(`(?i)(?:` + strings.Join(names, "|") + "|" + languageNames + `|英訳)`)
 	}()
-	starts = regexp.MustCompile(`(?i)^\s*(?:` + strings.Join([]string{enVerb, frVerb, nlAsk + nlVerb, deAsk + deVerb}, "|") + `)`)
+	starts = func() *regexp.Regexp {
+		verbs := []string{enVerb, frVerb, nlAsk + nlVerb, deAsk + deVerb}
+		for i, verb := range verbs {
+			verbs[i] = strings.TrimSuffix(verb, " ") + `[ :]`
+		}
+		return regexp.MustCompile(`(?i)^\s*(?:` + strings.Join(verbs, "|") + `)`)
+	}()
 )
 
 type pattern struct {
@@ -273,7 +279,7 @@ func (c compiled) language(name string) string {
 // StartsWithVerb reports whether text being typed is going to ask for a
 // translation: "translate " with the space, in any of the languages.
 func StartsWithVerb(q string) bool {
-	return starts.MatchString(strings.Join(strings.Fields(norm.NFC.String(q+"|")), " "))
+	return starts.MatchString(unglue(strings.Join(strings.Fields(norm.NFC.String(q+"|")), " ")))
 }
 
 // MayAsk is for searches that are too long: it reports whether one starts like a
@@ -282,7 +288,7 @@ func StartsWithVerb(q string) bool {
 // like any other search.
 func MayAsk(q string) bool {
 	end := []rune(norm.NFC.String(q[max(0, len(q)-400):]))
-	return StartsWithVerb(unglue(q)) || anyName.MatchString(string(end[max(0, len(end)-60):]))
+	return StartsWithVerb(q) || anyName.MatchString(string(end[max(0, len(end)-60):]))
 }
 
 // Recognize decides from its shape alone whether a query asks for a
@@ -292,7 +298,7 @@ func Recognize(q string) (Request, bool) {
 		return Request{}, false
 	}
 	typed := strings.Join(strings.Fields(norm.NFC.String(q)), " ")
-	q = unglue(strings.TrimSpace(strings.TrimRight(typed, "?？!！。. ")))
+	q = strings.TrimSpace(strings.TrimRight(typed, "?？!！。. "))
 	r, kind, ok := recognize(q)
 	// After a colon, "please" belongs to the text: "translate to french: yes
 	// please". Anywhere else it is for us: "how do you say cat in french please".
@@ -302,12 +308,17 @@ func Recognize(q string) (Request, bool) {
 		}
 	}
 	if !ok {
-		return sentence(typed, q)
+		r, ok = sentence(typed, q)
+	}
+	// Trimmed off above, but it tells a question from a statement.
+	if end := strings.TrimSpace(typed[len(strings.TrimRight(typed, "?？!！。. ")):]); r.Unnamed && strings.ContainsAny(end, "?？!！") {
+		r.Text += end
 	}
 	return r, ok
 }
 
 func recognize(q string) (Request, patternKind, bool) {
+	q = unglue(q)
 	for _, c := range compiledPhrasings {
 		for _, p := range c.patterns {
 			m := p.re.FindStringSubmatch(q)

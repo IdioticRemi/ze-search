@@ -555,7 +555,11 @@ function SearchSection() {
         description="For requests that name no language, like “translate どうぞ” or a Japanese sentence on its own."
         value={prefs.translateTo || "auto"}
         onChange={(v) => update({ translateTo: v === "auto" ? "" : v })}
-        options={[{ value: "auto", label: "Automatic" }, ...TRANSLATION_LANGUAGES]}
+        options={[
+          { value: "auto", label: "Automatic" },
+          // Only Japanese is understood without a language, so not into itself.
+          ...TRANSLATION_LANGUAGES.filter((l) => l.value !== "ja"),
+        ]}
       />
       <Switch
         label="Open results in a new tab"

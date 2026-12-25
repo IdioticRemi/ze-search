@@ -42,7 +42,8 @@ func (s *Server) canTranslate() bool { return s.translate != nil && s.translate.
 // It returns nil for every other search.
 func (s *Server) translation(in searchInput, into string) *api.Translation {
 	r, ok := translate.Recognize(in.text)
-	if ok && r.Unnamed && into != "" && into != r.From {
+	// The dictionary only goes between English and Japanese.
+	if ok && r.Unnamed && into != "" && into != r.From && s.canTranslate() {
 		r.To = into
 	}
 	if !ok || r.From == r.To {

@@ -123,9 +123,10 @@ export default function TranslationCard({
           </p>
         )}
       </div>
-      <p role="status" className="sr-only">
-        {data && !isFetching ? "Translated" : ""}
-      </p>
+      {/* Always there, so that what appears in it is announced. */}
+      <div role="status">
+        {isFetching ? <Waiting /> : data ? <span className="sr-only">Translated</span> : null}
+      </div>
 
       {data ? (
         <>
@@ -173,7 +174,10 @@ export default function TranslationCard({
           )}
         </>
       ) : isFetching ? (
-        <Waiting />
+        <div aria-hidden className="space-y-2.5 pt-2 pb-1">
+          <div className="h-7 w-3/5 animate-pulse rounded bg-line" />
+          <div className="h-7 w-2/5 animate-pulse rounded bg-line [animation-delay:200ms]" />
+        </div>
       ) : (
         <div role="alert" className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <p className="text-fg">
@@ -205,18 +209,12 @@ function Waiting() {
     return () => clearTimeout(timer);
   }, []);
   return (
-    <div className="py-1">
-      <p role="status" className="flex items-center gap-2 text-sm text-fg-soft">
-        <Loader2 aria-hidden className="size-4 shrink-0 animate-spin text-accent" />
-        {slow
-          ? "Still translating. The translation service may be starting up, which can take a little while."
-          : "Translating…"}
-      </p>
-      <div aria-hidden className="mt-3 space-y-2.5">
-        <div className="h-7 w-3/5 animate-pulse rounded bg-line" />
-        <div className="h-7 w-2/5 animate-pulse rounded bg-line [animation-delay:200ms]" />
-      </div>
-    </div>
+    <p className="flex items-center gap-2 py-1 text-sm text-fg-soft">
+      <Loader2 aria-hidden className="size-4 shrink-0 animate-spin text-accent" />
+      {slow
+        ? "Translating… The translation service may be starting up, which can take a little while."
+        : "Translating…"}
+    </p>
   );
 }
 

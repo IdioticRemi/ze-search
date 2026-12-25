@@ -1159,12 +1159,12 @@ function AuthenticatedSearchPage({
                     </div>
                   )}
 
-                  {/* The dictionary has answered already when it has entries. */}
+                  {/* The dictionary has answered already, in English or Japanese. */}
                   {web &&
                     translation &&
                     !held &&
                     !japaneseQ.isLoading &&
-                    !japaneseQ.data?.entries.length && (
+                    (!japaneseQ.data?.entries.length || !["en", "ja"].includes(translation.to)) && (
                       <div className="mb-6">
                         <TranslationOffer key={q} translation={translation} />
                       </div>

@@ -73,6 +73,23 @@ func TestRecognize(t *testing.T) {
 		{"translate「どうぞ」to english", "clear", "どうぞ", "ja", "en"},
 		{"猫in french", "clear", "猫", "ja", "fr"},
 		{"translate どうぞお気軽にご覧下さい。", "clear", "どうぞお気軽にご覧下さい", "ja", "en"},
+		{"translate 明日は学校に行く？", "clear", "明日は学校に行く？", "ja", "en"},
+		{"ここにいて!in english", "clear", "ここにいて!", "ja", "en"},
+		{"ここにいて。in english please", "clear", "ここにいて。", "ja", "en"},
+		{"どうぞお気軽にご覧下さい。英語で", "clear", "どうぞお気軽にご覧下さい。", "ja", "en"},
+		{"お疲れ様です英語で", "clear", "お疲れ様です", "ja", "en"},
+		{"猫は英語で何ですか", "clear", "猫", "ja", "en"},
+		{"translate 写真を撮ってもいいですか？", "clear", "写真を撮ってもいいですか？", "ja", "en"},
+		{"写真を撮ってもいいですか？を英語に翻訳", "clear", "写真を撮ってもいいですか？", "ja", "en"},
+		{"translate Google Mapsで見てください", "clear", "Google Mapsで見てください", "ja", "en"},
+		// Searches for a translator, or for something translated.
+		{"日本語から英語に翻訳", "", "", "", ""},
+		{"韓国語を英語に翻訳", "", "", "", ""},
+		{"文章を英語に翻訳", "offer", "文章", "ja", "en"},
+		{"吾輩は猫であるの英訳", "offer", "吾輩は猫である", "ja", "en"},
+		{"translate -犬 猫", "", "", "", ""},
+		{"今日は暑い", "offer", "今日は暑い", "ja", "en"},
+		{"どこに行くの?", "offer", "どこに行くの?", "ja", "en"},
 		{"translate: どうぞ", "clear", "どうぞ", "ja", "en"},
 		{"traduire 猫", "clear", "猫", "ja", "fr"},
 		// Asked in Japanese.
@@ -82,7 +99,6 @@ func TestRecognize(t *testing.T) {
 		{"helloを日本語に翻訳", "clear", "hello", "auto", "ja"},
 		{"お疲れ様です 英語で", "clear", "お疲れ様です", "ja", "en"},
 		{"猫 英語で", "offer", "猫", "ja", "en"},
-		{"吾輩は猫であるの英訳", "offer", "吾輩は猫である", "ja", "en"},
 		{"PDFファイルを英語に翻訳", "offer", "PDFファイル", "ja", "en"},
 		{"日本語を英語に翻訳", "", "", "", ""},
 		// Sentences on their own.
@@ -232,6 +248,7 @@ func TestBrowserKnowsTheLanguageNames(t *testing.T) {
 		"anglais", "français", "francais", "néerlandais", "neerlandais", "allemand", "espagnol", "italien", "portugais", "japonais",
 		"engels", "frans", "nederlands", "duits", "spaans", "italiaans", "portugees", "japans",
 		"englisch", "französisch", "franzoesisch", "niederländisch", "deutsch", "spanisch", "italienisch", "portugiesisch", "japanisch",
+		"英語", "フランス語", "オランダ語", "ドイツ語", "スペイン語", "イタリア語", "ポルトガル語", "日本語", "英訳",
 	} {
 		if !MayAsk("some text in "+name) || !browser.MatchString(name) {
 			t.Errorf("%s: server %v, browser %v", name, MayAsk("some text in "+name), browser.MatchString(name))
