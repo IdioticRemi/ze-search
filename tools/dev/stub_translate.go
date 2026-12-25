@@ -15,6 +15,8 @@ var stubTranslations = map[string]string{
 	"一番近いパン屋はどこですか？":                 "Where is the nearest bakery?",
 	"my luggage has not arrived yet": "荷物がまだ届いていません。",
 	"je voudrais deux billets":       "切符を二枚お願いします。",
+	"どうぞお気軽にご覧下さい。":                  "Please feel free to look around.",
+	"どうぞお気軽にご覧下さい":                   "Please feel free to look around.",
 }
 
 // translateStub speaks the DeepLX API, like MTranServer. Texts containing one
@@ -59,7 +61,7 @@ func (s *translateStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	text, ok := stubTranslations[strings.ToLower(in.Text)]
-	if !ok || in.Target != "JA" && in.Source != "JA" {
+	if !ok || in.Target != "JA" && (in.Source != "JA" || in.Target != "EN") {
 		text = "[" + in.Target + "] " + in.Text
 	}
 	writeJSON(w, map[string]any{"code": http.StatusOK, "data": text, "source_lang": in.Source, "target_lang": in.Target})

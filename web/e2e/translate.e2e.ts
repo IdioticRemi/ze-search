@@ -172,7 +172,8 @@ test("a slow or failing service never blocks the page", async ({ page, stack }) 
     await page.goto(at("translate my zz-slow greeting to french"));
   });
   await then("the page is there while the card waits", async () => {
-    await expect(card(page).getByText("Translating…")).toBeAttached();
+    await expect(card(page).getByText("Translating…")).toBeVisible();
+    await expect(card(page).getByText("may be starting up")).toBeVisible();
     await expect(searchTheWeb(page)).toBeVisible();
     await stack.release();
     await expect(card(page).getByText("[FR] my zz-slow greeting")).toBeVisible();
@@ -215,6 +216,38 @@ test("ordinary searches still search, with a Translate button", async ({ page, s
   await then("it is only a search", async () => {
     await expect(result(page)).toBeVisible();
     await expect(page.getByRole("button", { name: /^Translate/ })).toHaveCount(0);
+  });
+});
+
+test("Japanese needs no spaces, and goes into the profile's language", async ({ page, stack }) => {
+  const sentence = "どうぞお気軽にご覧下さい";
+  await given("a translation service", () => setUp(page, stack));
+  await when("I end a Japanese sentence and keep typing in English", async () => {
+    await page.goto(at(`translate ${sentence}。in english`));
+  });
+  await then("it is translated, not searched", async () => {
+    await expect(card(page).getByText("Please feel free to look around.")).toBeVisible();
+    expect((await reached(stack)).searches).toBe(0);
+  });
+  await when("I search the sentence on its own", async () => {
+    await page.goto(at(sentence));
+  });
+  await then("it is searched, with a Translate button", async () => {
+    await expect(page.getByRole("button", { name: `Translate “${sentence}”` })).toBeVisible();
+    expect((await reached(stack)).searches).toBe(1);
+  });
+  await when("I choose to translate into French", async () => {
+    await page.goto("/settings#search");
+    const saved = page.waitForResponse(
+      (r) => r.url().endsWith("/api/prefs") && r.request().method() === "PUT",
+    );
+    await page.getByRole("combobox", { name: "Translate into" }).click();
+    await page.getByRole("option", { name: "French" }).click();
+    await saved;
+    await page.goto(at(`translate ${sentence}`));
+  });
+  await then("a request that names no language goes into French", async () => {
+    await expect(card(page).getByText(`[FR] ${sentence}`)).toBeVisible();
   });
 });
 

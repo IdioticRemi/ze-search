@@ -66,6 +66,32 @@ func TestRecognize(t *testing.T) {
 		{"猫 en français", "clear", "猫", "ja", "fr"},
 		{"猫 in het nederlands", "clear", "猫", "ja", "nl"},
 		{"猫 auf deutsch", "clear", "猫", "ja", "de"},
+		// Typed without spaces, or without a language.
+		{"translate どうぞお気軽にご覧下さい。in english", "clear", "どうぞお気軽にご覧下さい。", "ja", "en"},
+		{"どうぞお気軽にご覧下さい。in english", "clear", "どうぞお気軽にご覧下さい。", "ja", "en"},
+		{"translate どうぞお気軽にご覧下さいin english", "clear", "どうぞお気軽にご覧下さい", "ja", "en"},
+		{"translate「どうぞ」to english", "clear", "どうぞ", "ja", "en"},
+		{"猫in french", "clear", "猫", "ja", "fr"},
+		{"translate どうぞお気軽にご覧下さい。", "clear", "どうぞお気軽にご覧下さい", "ja", "en"},
+		{"translate: どうぞ", "clear", "どうぞ", "ja", "en"},
+		{"traduire 猫", "clear", "猫", "ja", "fr"},
+		// Asked in Japanese.
+		{"どうぞを英語に翻訳して", "clear", "どうぞ", "ja", "en"},
+		{"猫を英訳", "clear", "猫", "ja", "en"},
+		{"猫は英語で何と言う？", "clear", "猫", "ja", "en"},
+		{"helloを日本語に翻訳", "clear", "hello", "auto", "ja"},
+		{"お疲れ様です 英語で", "clear", "お疲れ様です", "ja", "en"},
+		{"猫 英語で", "offer", "猫", "ja", "en"},
+		{"吾輩は猫であるの英訳", "offer", "吾輩は猫である", "ja", "en"},
+		{"PDFファイルを英語に翻訳", "offer", "PDFファイル", "ja", "en"},
+		{"日本語を英語に翻訳", "", "", "", ""},
+		// Sentences on their own.
+		{"どうぞお気軽にご覧下さい", "offer", "どうぞお気軽にご覧下さい", "ja", "en"},
+		{"明日は雨が降るらしい。", "offer", "明日は雨が降るらしい", "ja", "en"},
+		{"東京 天気", "", "", "", ""},
+		{"進撃の巨人", "", "", "", ""},
+		{"translate pdf", "", "", "", ""},
+
 		// Phrases and sentences.
 		{"good morning in japanese", "clear", "good morning", "en", "ja"},
 		{"how do you say thank you very much in french", "clear", "thank you very much", "en", "fr"},

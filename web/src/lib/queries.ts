@@ -54,6 +54,7 @@ export const DEFAULT_PREFS: Prefs = {
   frontends: [],
   currencyRates: true,
   placesInWeb: true,
+  translateTo: "",
 };
 
 export function sameResultScope(
@@ -247,7 +248,7 @@ function showPendingPrefs(qc: QueryClient, st: PrefsWriteState) {
 /**
  * Serialized optimistic preference update with server-confirmed rollback and
  * cross-device opt-out preservation (articlePaywallCheck, peek, shortcuts,
- * frontends and weather are only included when explicitly patched, so unrelated saves on another device
+ * frontends, weather and translateTo are only included when explicitly patched, so unrelated saves on another device
  * cannot re-enable them or bring back an old list).
  * Each mutation binds its own auth epoch and profile ID synchronously at call time
  * so queued saves from a prior profile can never adopt a new profile's header.
@@ -268,6 +269,7 @@ export function useUpdatePrefs() {
       if (patch.articlePaywallCheck === undefined) delete payload.articlePaywallCheck;
       if (patch.peek === undefined) delete payload.peek;
       if (patch.weather === undefined) delete payload.weather;
+      if (patch.translateTo === undefined) delete payload.translateTo;
       if (patch.shortcuts === undefined) delete payload.shortcuts;
       if (patch.frontends === undefined) delete payload.frontends;
       return profileId ? putPrefs(payload, profileId) : putPrefs(payload);

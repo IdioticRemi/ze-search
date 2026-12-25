@@ -78,6 +78,7 @@ import {
 } from "../lib/device";
 import { Select } from "../components/select";
 import { isSearchLanguage, LANGUAGES } from "../lib/languages";
+import { TRANSLATION_LANGUAGES } from "../lib/translate";
 import { RULE_ACTIONS } from "../lib/site-rules";
 import { domainInput } from "../lib/site-tags";
 import { SiteTagsSettings } from "../components/site-tags-settings";
@@ -548,6 +549,13 @@ function SearchSection() {
         value={prefs.language}
         onChange={(v) => update({ language: v })}
         options={languageOptions}
+      />
+      <SelectRow
+        label="Translate into"
+        description="For requests that name no language, like “translate どうぞ” or a Japanese sentence on its own."
+        value={prefs.translateTo || "auto"}
+        onChange={(v) => update({ translateTo: v === "auto" ? "" : v })}
+        options={[{ value: "auto", label: "Automatic" }, ...TRANSLATION_LANGUAGES]}
       />
       <Switch
         label="Open results in a new tab"
